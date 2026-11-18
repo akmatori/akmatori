@@ -19,6 +19,7 @@ import (
 	"github.com/akmatori/mcp-gateway/internal/tools/clickhouse"
 	"github.com/akmatori/mcp-gateway/internal/tools/events"
 	"github.com/akmatori/mcp-gateway/internal/tools/gitea"
+	"github.com/akmatori/mcp-gateway/internal/tools/github"
 	"github.com/akmatori/mcp-gateway/internal/tools/googledrive"
 	"github.com/akmatori/mcp-gateway/internal/tools/grafana"
 	"github.com/akmatori/mcp-gateway/internal/tools/httpconnector"
@@ -86,6 +87,8 @@ type Registry struct {
 	jiraLimit        *ratelimit.Limiter
 	giteaTool        *gitea.GiteaTool
 	giteaLimit       *ratelimit.Limiter
+	githubTool       *github.GitHubTool
+	githubLimit      *ratelimit.Limiter
 	googleDriveTool  *googledrive.Tool
 	googleDriveLimit *ratelimit.Limiter
 	incidentsTool    *incidents.IncidentsTool
@@ -193,6 +196,9 @@ func (r *Registry) RegisterAllTools() {
 	// Register Gitea tools (rate limiter created inside)
 	r.registerGiteaTools()
 
+	// Register GitHub tools (rate limiter created inside)
+	r.registerGitHubTools()
+
 	// Register Google Drive tools (rate limiter created inside)
 	r.registerGoogleDriveTools()
 
@@ -246,6 +252,9 @@ func (r *Registry) Stop() {
 	if r.jiraTool != nil {
 		r.jiraTool.Stop()
 	}
+	if r.githubTool != nil {
+		r.githubTool.Stop()
+	}
 	if r.giteaTool != nil {
 		r.giteaTool.Stop()
 	}
@@ -276,6 +285,7 @@ var builtInToolNamespaces = map[string]bool{
 	"kubernetes":       true,
 	"jira":             true,
 	"gitea":            true,
+	"github":           true,
 	"google_drive":     true,
 	"git_repo":         true,
 	"incidents":        true,

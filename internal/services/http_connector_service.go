@@ -14,7 +14,7 @@ import (
 var reservedToolNamespaces = []string{
 	"ssh", "zabbix", "victoria_metrics", "catchpoint",
 	"postgresql", "grafana", "pagerduty", "clickhouse",
-	"netbox", "kubernetes", "jira", "gitea", "google_drive", "git_repo",
+	"netbox", "kubernetes", "jira", "gitea", "github", "google_drive", "git_repo",
 	"incidents", "proposals", "events", "runbooks", "memory",
 	"telegram",
 }
