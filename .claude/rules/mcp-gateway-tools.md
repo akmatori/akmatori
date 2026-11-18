@@ -172,6 +172,17 @@ Gitea (Forgejo speaks the same API): `gitea_url` drops a trailing `/api/v1`; `Au
 diff from `pulls/{n}.diff`, files from `/raw/`; listings page by `X-Total-Count` (Gitea may cap the
 page size), at most 20 pages; no proxy and no env proxy; redirects are refused.
 
+- `merge_pull_request` (`gitea/merge.go`) is off while `gitea_merge_targets` is empty; it re-reads the
+  setting from the DB on every call. A target line is `owner/repo:branch [glob ...] [!glob ...]`
+  (`**` crosses directories; globs are anchored at the repo root). Hard gates, in order: target
+  listed for the base branch, open, not draft, head starts with `head_sha`, no hold label
+  (`hold`, `on-hold`, `do-not-merge`, `no-auto-merge`, `wip`), mergeable, author is not the token
+  user (`GET /user`), every changed path (and the old path of a rename) passes the globs,
+  `gitea_merge_max_files` (10) and `gitea_merge_max_lines` (300), no reviewer whose latest
+  non-dismissed review is `REQUEST_CHANGES`. The POST sends `head_commit_id`, so Gitea also refuses
+  the merge if the head moves after the check (409). The branch is never deleted. `reason` goes
+  into the merge commit message
+
 GitHub: `github_url` may be the web or the API URL (`baseURLs`): empty / github.com →
 `api.github.com`, `<x>.ghe.com` → `api.<x>.ghe.com`, other hosts → `<url>/api/v3`;
 `Authorization: Bearer …`, `X-GitHub-Api-Version`, a `User-Agent`.
