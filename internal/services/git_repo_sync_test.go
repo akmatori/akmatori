@@ -623,8 +623,54 @@ func TestGitRepoConnectorStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.svc.SyncOnce(context.Background())
-	if st := gitRepoConnectorStatus("cfg", f.clock); st.State != "error" || st.Detail == "" {
-		t.Fatalf("error: %+v", st)
+	if st := gitRepoConnectorStatus("cfg", f.clock); st.State != "error" || st.Detail == "" || strings.Contains(st.Detail, "still read") {
+		t.Fatalf("error after a failed re-clone (old mirror removed): %+v", st)
+	}
+}
+
+func TestGitRepoConnectorStatus_ErrorKeepsOldMirror(t *testing.T) {
+	f := newGitRepoFixture(t)
+	url, _ := newOrigin(t)
+	f.addInstance(t, "cfg", map[string]interface{}{"git_url": url, "git_sync_interval": float64(60)})
+	f.svc.SyncOnce(context.Background())
+	// the origin disappears: fetch fails, the mirror stays
+	if err := os.RemoveAll(strings.TrimPrefix(url, "file://")); err != nil {
+		t.Fatal(err)
+	}
+	f.clock = f.clock.Add(2 * time.Minute)
+	f.svc.SyncOnce(context.Background())
+	if st := gitRepoConnectorStatus("cfg", f.clock); st.State != "error" || !strings.Contains(st.Detail, "agents still read the mirror") {
+		t.Fatalf("fetch error with the mirror on disk: %+v", st)
+	}
+}
+
+func TestGitRepoConnectorStatus_IntervalChangeMovesStaleThreshold(t *testing.T) {
+	f := newGitRepoFixture(t)
+	url, _ := newOrigin(t)
+	inst := f.addInstance(t, "cfg", map[string]interface{}{"git_url": url, "git_sync_interval": float64(60)})
+	f.svc.SyncOnce(context.Background())
+	inst.Settings = database.JSONB{"git_url": url, "git_sync_interval": float64(3600)}
+	if err := f.db.Save(inst).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.clock = f.clock.Add(30 * time.Second)
+	f.svc.SyncOnce(context.Background()) // not due: only the interval is recorded
+	st := f.status(t, "cfg")
+	if st.IntervalSec != 3600 || !st.LastAttemptAt.Before(f.clock) {
+		t.Fatalf("status after interval change: %+v", st)
+	}
+	if b := gitRepoConnectorStatus("cfg", f.clock.Add(10*time.Minute)); b.State != "synced" {
+		t.Fatalf("10 min into a 1 h interval: %+v", b)
+	}
+}
+
+func TestGitRepoConnectorStatus_UnreadableStatus(t *testing.T) {
+	f := newGitRepoFixture(t)
+	if err := os.WriteFile(filepath.Join(f.root, "cfg"+gitRepoStatusSuffix), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if st := gitRepoConnectorStatus("cfg", f.clock); st.State != "error" || !strings.Contains(st.Detail, "Cannot read the sync status") {
+		t.Fatalf("corrupt status file: %+v", st)
 	}
 }
 

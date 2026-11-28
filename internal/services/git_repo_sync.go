@@ -311,6 +311,13 @@ func (s *GitRepoSyncService) syncInstance(ctx context.Context, inst database.Too
 	unblocked := prev != nil && prev.Blocked != "" // a size-limit setting changed
 	if !changed && !unblocked && prev != nil && prev.LastAttemptAt != nil &&
 		s.now().Sub(*prev.LastAttemptAt) < time.Duration(cfg.IntervalSec)*time.Second {
+		if prev.IntervalSec != cfg.IntervalSec {
+			// keep the badge's staleness threshold in step with a changed
+			// interval; the timestamps stay as they are
+			p := *prev
+			p.IntervalSec = cfg.IntervalSec
+			s.writeStatus(&p)
+		}
 		return // not due
 	}
 	if changed {
@@ -896,12 +903,18 @@ func gitRepoStaleAfter(intervalSec int) time.Duration {
 // first sync.
 func gitRepoConnectorStatus(logicalName string, now time.Time) ConnectorStatus {
 	st, err := ReadGitRepoStatus(logicalName)
-	if err != nil || st == nil {
+	if errors.Is(err, os.ErrNotExist) {
 		return ConnectorStatus{State: "unknown", Detail: "Not synced yet."}
+	}
+	if err != nil || st == nil {
+		return ConnectorStatus{State: "error", Detail: fmt.Sprintf("Cannot read the sync status: %v", err)}
 	}
 	if st.Error != "" {
 		detail := st.Error
-		if st.LastSuccessAt != nil && !st.Unmanaged && st.Blocked == "" {
+		// a failed re-clone (url or branch change) has already removed the
+		// old mirror, so only promise old data when it is still on disk
+		_, statErr := os.Stat(filepath.Join(GitRepoRoot, logicalName, ".git"))
+		if st.LastSuccessAt != nil && !st.Unmanaged && st.Blocked == "" && statErr == nil {
 			detail += fmt.Sprintf(" (agents still read the mirror from %s)", st.LastSuccessAt.UTC().Format("2006-01-02 15:04 UTC"))
 		}
 		return ConnectorStatus{State: "error", Detail: detail, ObservedAt: st.LastAttemptAt}
