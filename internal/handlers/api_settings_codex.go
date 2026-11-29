@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -49,19 +50,36 @@ func (h *APIHandler) requestCodexAuth(ctx context.Context, action string) (*Code
 	if h.agentWSHandler == nil {
 		return nil, ErrWorkerNotConnected
 	}
-	msg := AgentMessage{Type: AgentMessageTypeCodexAuthRequest, CodexAuthAction: action}
+	var proxy *ProxyConfig
 	if action == "start" {
 		if settings, err := database.GetOrCreateProxySettings(); err == nil && settings != nil {
-			msg.ProxyConfig = &ProxyConfig{
+			proxy = &ProxyConfig{
 				URL:        settings.ProxyURL,
 				NoProxy:    settings.NoProxy,
 				LLMEnabled: settings.LLMEnabled,
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	return h.agentWSHandler.CodexAuth(ctx, action, proxy)
+}
+
+// codexAuthTimeout: status and start answer at once. Cancel and disconnect
+// first wait on the worker for a pending device login to stop.
+func codexAuthTimeout(action string) time.Duration {
+	if action == "cancel" || action == "disconnect" {
+		return 20 * time.Second
+	}
+	return 3 * time.Second
+}
+
+// CodexAuth sends one Codex sign-in action to the worker. Every answer
+// updates the cached connection state that LLMSettings.IsConfigured reads.
+func (h *AgentWSHandler) CodexAuth(ctx context.Context, action string, proxy *ProxyConfig) (*CodexAuthStatus, error) {
+	msg := AgentMessage{Type: AgentMessageTypeCodexAuthRequest, CodexAuthAction: action, ProxyConfig: proxy}
+	timeout := codexAuthTimeout(action)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	resp, err := h.agentWSHandler.requestWorker(ctx, msg, 3*time.Second)
+	resp, err := h.requestWorker(ctx, msg, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -71,12 +89,27 @@ func (h *APIHandler) requestCodexAuth(ctx context.Context, action string) (*Code
 	if resp.CodexAuth == nil {
 		return nil, errors.New("worker returned no Codex sign-in state")
 	}
+	database.SetCodexConnected(resp.CodexAuth.Connected)
 	return resp.CodexAuth, nil
 }
 
-func (h *APIHandler) isCodexConnected(ctx context.Context) bool {
-	status, err := h.requestCodexAuth(ctx, "status")
-	return err == nil && status.Connected
+// refreshCodexAuth learns the worker's Codex sign-in state after the worker
+// connects, so Codex configs work again after an API restart. A worker
+// without Codex support does not answer; the state then stays as it was.
+func (h *AgentWSHandler) refreshCodexAuth() {
+	if _, err := h.CodexAuth(context.Background(), "status", nil); err != nil {
+		slog.Debug("could not read Codex sign-in state from the worker", "err", err)
+	}
+}
+
+// refreshCodexConnection updates the cached Codex sign-in state when a Codex
+// config is in the response, and marks the response as not cacheable.
+func (h *APIHandler) refreshCodexConnection(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if _, err := h.requestCodexAuth(r.Context(), "status"); err != nil {
+		// The worker cannot confirm the sign-in: do not use Codex until it can.
+		database.SetCodexConnected(false)
+	}
 }
 
 func (h *APIHandler) requireCodexConnection(w http.ResponseWriter, r *http.Request, id uint) bool {

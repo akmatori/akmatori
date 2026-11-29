@@ -295,6 +295,11 @@ func (h *AgentWSHandler) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 
 	defer h.cleanupWorkerConn(conn)
 
+	// The answer arrives through the read loop below.
+	if database.HasLLMProviderConfig(database.LLMProviderOpenAICodex) {
+		go h.refreshCodexAuth()
+	}
+
 	// Read messages from worker
 	for {
 		_, data, err := conn.ReadMessage()

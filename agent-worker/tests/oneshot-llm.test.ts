@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // ---------------------------------------------------------------------------
 // Mock pi-ai's `complete()` (compat entrypoint since 0.80.0) and
@@ -15,6 +18,14 @@ vi.mock("@earendil-works/pi-ai/compat", () => ({
 
 vi.mock("@earendil-works/pi-ai/providers/all", () => ({
   getBuiltinModel: vi.fn(() => undefined),
+  getBuiltinModels: vi.fn((provider: string) =>
+    provider === "openai-codex"
+      ? [{
+          id: "gpt-6.1-sol", name: "GPT-6.1 Sol", api: "openai-codex-responses", provider: "openai-codex",
+          baseUrl: "https://chatgpt.com/backend-api", reasoning: true, input: ["text"],
+          cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextWindow: 272000, maxTokens: 128000,
+        }]
+      : []),
 }));
 
 // Mock proxy.ts to avoid touching undici's real global dispatcher in tests.
@@ -530,6 +541,31 @@ describe("runOneshotWithFallback", () => {
     expect(options.apiKey).toBe("sk-fallback");
     expect(options.maxTokens).toBe(300 + REASONING_HEADROOM_TOKENS); // synthesized spec = reasoning model
     expect(options.temperature).toBe(0);
+  });
+
+  it("uses the fallback when the Codex primary has no usable sign-in", async () => {
+    const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
+    // An empty agent dir: no stored ChatGPT sign-in.
+    const agentDir = await mkdtemp(join(tmpdir(), "akmatori-codex-oneshot-"));
+    vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+    try {
+      const codex: LLMSettings = { provider: "openai-codex", api_key: "", model: "gpt-6.1-sol", thinking_level: "medium" };
+      completeMock.mockResolvedValueOnce(assistantText("from fallback"));
+      const out = await runOneshotWithFallback({
+        requestId: "r-codex",
+        user: "classify",
+        llmSettings: codex,
+        fallbackLlmSettings: fallback,
+      });
+      expect(out.text).toBe("from fallback");
+      expect(out.used.llm_fallback_from).toBe("openai-codex/gpt-6.1-sol");
+      expect(out.used.llm_fallback_reason).toContain("Connect ChatGPT");
+      expect(completeMock).toHaveBeenCalledTimes(1);
+      expect(completeMock.mock.calls[0][2].apiKey).toBe("sk-fallback");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(agentDir, { recursive: true, force: true });
+    }
   });
 
   it("does not fall back on a non-transient error", async () => {

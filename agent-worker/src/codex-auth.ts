@@ -16,6 +16,19 @@ export function createCodexRuntime(refreshOnCreate = false): Promise<ModelRuntim
   });
 }
 
+/**
+ * The worker could not get a Codex access token (no stored sign-in, or the
+ * refresh failed or timed out). The fallback LLM can still answer: it uses
+ * other credentials.
+ */
+export class CodexAuthError extends Error {
+  override name = "CodexAuthError";
+}
+
+export function isCodexAuthError(err: unknown): err is CodexAuthError {
+  return err instanceof CodexAuthError;
+}
+
 export async function resolveCodexAccessToken(
   runtime: ModelRuntime,
   model: Model<any>,
@@ -29,10 +42,10 @@ export async function resolveCodexAccessToken(
     }))?.auth.apiKey;
   } catch {
     signal?.throwIfAborted();
-    throw new Error("Could not refresh Codex authorization. Reconnect ChatGPT in LLM settings.");
+    throw new CodexAuthError("Could not refresh Codex authorization. Reconnect ChatGPT in LLM settings.");
   }
   if (!apiKey) {
-    throw new Error("Connect ChatGPT in LLM settings to use the Codex subscription.");
+    throw new CodexAuthError("Connect ChatGPT in LLM settings to use the Codex subscription.");
   }
   return apiKey;
 }

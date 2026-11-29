@@ -18,7 +18,7 @@ import type { AssistantMessage, Context, Message } from "@earendil-works/pi-ai";
 import type { LLMSettings, ProxyConfig } from "./types.js";
 import { applyProxyConfig } from "./proxy.js";
 import { resolveModel } from "./agent-runner.js";
-import { CODEX_PROVIDER, createCodexRuntime, resolveCodexAccessToken } from "./codex-auth.js";
+import { CODEX_PROVIDER, createCodexRuntime, isCodexAuthError, resolveCodexAccessToken } from "./codex-auth.js";
 import { createSamplingPayloadHook } from "./sampling.js";
 import {
   isFallbackEligibleError,
@@ -352,7 +352,7 @@ export async function runOneshotWithFallback(params: OneshotFallbackParams): Pro
     return { text, used: usedInfo(primary) };
   } catch (err) {
     const errMsg = (err as Error)?.message ?? String(err);
-    if (!isFallbackEligibleError(errMsg) || params.signal?.aborted) {
+    if (!(isCodexAuthError(err) || isFallbackEligibleError(errMsg)) || params.signal?.aborted) {
       primaryBreaker.releaseProbe(key);
       throw err;
     }

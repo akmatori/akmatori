@@ -79,17 +79,16 @@ func (h *APIHandler) listLLMConfigs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	codexConnected := false
 	for _, s := range allSettings {
 		if s.Provider == database.LLMProviderOpenAICodex {
-			w.Header().Set("Cache-Control", "no-store")
-			codexConnected = h.isCodexConnected(r.Context())
+			// is_configured and fallback_id below read the refreshed state.
+			h.refreshCodexConnection(w, r)
 			break
 		}
 	}
 	configs := make([]map[string]interface{}, 0, len(allSettings))
 	for _, s := range allSettings {
-		configs = append(configs, llmConfigResponse(&s, codexConnected))
+		configs = append(configs, llmConfigResponse(&s))
 	}
 	// Derive active_id from the same snapshot used for configs to avoid a
 	// race where a concurrent create+activate between two queries could
@@ -176,7 +175,11 @@ func (h *APIHandler) createLLMConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Model = strings.TrimSpace(req.Model)
 		if req.Model == "" {
-			req.Model = "gpt-6.1-sol"
+			req.Model = database.CodexDefaultModel
+		}
+		if !database.IsValidCodexModel(req.Model) {
+			api.RespondError(w, http.StatusBadRequest, codexModelError(req.Model))
+			return
 		}
 	}
 	if req.BaseURL != "" && !isValidURL(req.BaseURL) {
@@ -257,6 +260,10 @@ func (h *APIHandler) updateLLMConfig(w http.ResponseWriter, r *http.Request, id 
 			*req.Model = strings.TrimSpace(*req.Model)
 			if *req.Model == "" {
 				api.RespondError(w, http.StatusBadRequest, database.ErrCodexModelRequired.Error())
+				return
+			}
+			if !database.IsValidCodexModel(*req.Model) {
+				api.RespondError(w, http.StatusBadRequest, codexModelError(*req.Model))
 				return
 			}
 		}
@@ -378,7 +385,7 @@ func (h *APIHandler) activateLLMConfig(w http.ResponseWriter, r *http.Request, i
 		errMsg := err.Error()
 		if containsString(errMsg, "not found") {
 			api.RespondError(w, http.StatusNotFound, "LLM configuration not found")
-		} else if errors.Is(err, database.ErrCodexModelRequired) {
+		} else if errors.Is(err, database.ErrCodexModelRequired) || errors.Is(err, database.ErrCodexNotConnected) {
 			api.RespondError(w, http.StatusBadRequest, err.Error())
 		} else if containsString(errMsg, "cannot activate") || containsString(errMsg, "API key") {
 			api.RespondError(w, http.StatusBadRequest, "Cannot activate a configuration without an API key")
@@ -405,7 +412,7 @@ func (h *APIHandler) setFallbackLLMConfig(w http.ResponseWriter, r *http.Request
 	}
 	if err := database.SetFallbackLLMConfig(id); err != nil {
 		switch {
-		case errors.Is(err, database.ErrFallbackIsActive), errors.Is(err, database.ErrFallbackNoAPIKey), errors.Is(err, database.ErrCodexModelRequired):
+		case errors.Is(err, database.ErrFallbackIsActive), errors.Is(err, database.ErrFallbackNoAPIKey), errors.Is(err, database.ErrCodexModelRequired), errors.Is(err, database.ErrCodexNotConnected):
 			api.RespondError(w, http.StatusBadRequest, err.Error())
 		case containsString(err.Error(), "not found"):
 			api.RespondError(w, http.StatusNotFound, "LLM configuration not found")
@@ -441,20 +448,18 @@ func (h *APIHandler) clearFallbackLLMConfig(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *APIHandler) llmConfig(w http.ResponseWriter, r *http.Request, s *database.LLMSettings) map[string]interface{} {
-	codexConnected := false
 	if s.Provider == database.LLMProviderOpenAICodex {
-		w.Header().Set("Cache-Control", "no-store")
-		codexConnected = h.isCodexConnected(r.Context())
+		h.refreshCodexConnection(w, r)
 	}
-	return llmConfigResponse(s, codexConnected)
+	return llmConfigResponse(s)
+}
+
+func codexModelError(model string) string {
+	return fmt.Sprintf("Unknown Codex subscription model %q. Valid options: %s", model, strings.Join(database.CodexModels(), ", "))
 }
 
 // llmConfigResponse builds a standard response map for an LLM config, masking the API key.
-func llmConfigResponse(s *database.LLMSettings, codexConnected bool) map[string]interface{} {
-	configured := s.IsConfigured()
-	if s.Provider == database.LLMProviderOpenAICodex {
-		configured = configured && codexConnected
-	}
+func llmConfigResponse(s *database.LLMSettings) map[string]interface{} {
 	return map[string]interface{}{
 		"id":             s.ID,
 		"name":           s.Name,
@@ -463,7 +468,7 @@ func llmConfigResponse(s *database.LLMSettings, codexConnected bool) map[string]
 		"thinking_level": s.ThinkingLevel,
 		"base_url":       s.BaseURL,
 		"api_key":        maskToken(s.APIKey),
-		"is_configured":  configured,
+		"is_configured":  s.IsConfigured(),
 		"enabled":        s.Enabled,
 		"active":         s.Active,
 		"fallback":       s.Fallback,

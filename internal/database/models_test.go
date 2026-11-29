@@ -842,3 +842,31 @@ func BenchmarkSlackSettings_IsActive(b *testing.B) {
 		settings.IsActive()
 	}
 }
+
+func TestCodexIsConfiguredNeedsWorkerSignIn(t *testing.T) {
+	t.Cleanup(func() { SetCodexConnected(false) })
+	codex := LLMSettings{Provider: LLMProviderOpenAICodex, Model: CodexDefaultModel, Enabled: true}
+
+	SetCodexConnected(false)
+	if codex.IsConfigured() || codex.IsActive() {
+		t.Fatal("Codex config without a worker sign-in must not count as configured")
+	}
+	SetCodexConnected(true)
+	if !codex.IsConfigured() || !codex.IsActive() {
+		t.Fatal("Codex config with a model and a sign-in should be configured")
+	}
+	if noModel := (LLMSettings{Provider: LLMProviderOpenAICodex}); noModel.IsConfigured() {
+		t.Fatal("Codex config without a model must not count as configured")
+	}
+}
+
+func TestIsValidCodexModel(t *testing.T) {
+	if !IsValidCodexModel(CodexDefaultModel) || !IsValidCodexModel("gpt-5.6-luna") {
+		t.Fatal("catalog models should be valid")
+	}
+	for _, m := range []string{"", "gpt-5.5", "o4-mini"} {
+		if IsValidCodexModel(m) {
+			t.Fatalf("%q should not be a Codex model", m)
+		}
+	}
+}

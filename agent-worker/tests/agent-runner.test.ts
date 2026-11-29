@@ -237,6 +237,22 @@ vi.mock("@earendil-works/pi-ai/providers/all", () => {
       // Unknown model - throw to trigger fallback
       throw new Error(`Unknown model: ${provider}/${modelId}`);
     }),
+    getBuiltinModels: vi.fn((provider: string) =>
+      provider === "openai-codex"
+        ? [{
+            id: "gpt-6.1-sol",
+            name: "GPT-6.1 Sol",
+            api: "openai-codex-responses",
+            provider: "openai-codex",
+            baseUrl: "https://chatgpt.com/backend-api",
+            reasoning: true,
+            input: ["text"],
+            cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 272000,
+            maxTokens: 128000,
+          }]
+        : [],
+    ),
   };
 });
 
@@ -1946,6 +1962,38 @@ describe("AgentRunner fallback LLM", () => {
     expect(createAgentSessionCalls).toHaveLength(1);
     expect(result.llm_fallback_from).toBeUndefined();
     expect(result.llm_model).toBe("deepseek-v4.1-flash");
+  });
+
+  it("uses the fallback when the Codex primary has no usable sign-in", async () => {
+    // The mocked runtime resolves no auth for openai-codex: no stored sign-in.
+    const codex = makeLLMSettings({ provider: "openai-codex", model: "gpt-6.1-sol", api_key: "" });
+    const onOutput = vi.fn();
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: codex, fallbackLlmSettings: fallback, onOutput }),
+    );
+
+    expect(result.error).toBeUndefined();
+    // The primary failed before its session existed; only the fallback ran.
+    expect(createAgentSessionCalls).toHaveLength(1);
+    expect(createAgentSessionCalls[0].model.id).toBe("openai/gpt-5.5");
+    expect(result.llm_fallback_from).toBe("openai-codex/gpt-6.1-sol");
+    expect(result.llm_fallback_reason).toContain("Connect ChatGPT");
+    expect(onOutput.mock.calls.map((c) => c[0]).join("")).toContain("switched to fallback");
+    expect(result.full_log).toContain("switched to fallback");
+  });
+
+  it("runs Codex agent sessions over SSE", async () => {
+    const { ModelRuntime, SettingsManager } = await import("@earendil-works/pi-coding-agent");
+    (ModelRuntime.create as any).mockImplementationOnce(async () => ({
+      getAuth: vi.fn(async () => ({ auth: { apiKey: "codex-token" } })),
+    }));
+    const codex = makeLLMSettings({ provider: "openai-codex", model: "gpt-6.1-sol", api_key: "" });
+    const result = await runner.execute(makeExecuteParams({ llmSettings: codex }));
+
+    expect(result.error).toBeUndefined();
+    expect((SettingsManager as any).inMemory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ transport: "sse" }),
+    );
   });
 
   it("runs again on the fallback after a 5xx and reports the fallback model", async () => {

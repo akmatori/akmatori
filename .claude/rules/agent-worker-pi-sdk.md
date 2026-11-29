@@ -120,7 +120,9 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   process-wide `primaryBreaker` (3 failures in a row → skip for 5 min → half-open: exactly ONE probe,
   `shouldSkipPrimary` reserves it) serves both paths. Result frames report `llm_provider`/`llm_model`/
   `llm_thinking_level` and, on a switch, `llm_fallback_from`/`llm_fallback_reason`; the API
-  re-stamps the `agent_runs` row (`RecordAgentRunFallback`). No `fallback_llm` → old behaviour
+  re-stamps the `agent_runs` row (`RecordAgentRunFallback`). No `fallback_llm` → old behaviour.
+  A Codex primary with no usable ChatGPT token throws `CodexAuthError` before its session exists;
+  both paths treat that as fallback-eligible (agent runs: `attemptWithFallback` catches the throw)
 - Bash tool stays local (TypeScript variance friction)
 - import `typebox` from `typebox`, not `@sinclair/typebox`
 - `DefaultResourceLoader` requires `agentDir` (`getAgentDir()` in prod and mocks)

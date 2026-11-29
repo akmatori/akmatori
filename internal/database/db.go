@@ -1531,7 +1531,7 @@ func SetActiveLLMConfig(id uint) error {
 		}
 		if !target.IsConfigured() {
 			if target.Provider == LLMProviderOpenAICodex {
-				return ErrCodexModelRequired
+				return codexNotConfiguredError(target)
 			}
 			return fmt.Errorf("cannot activate a configuration without an API key")
 		}
@@ -1594,7 +1594,7 @@ func SetFallbackLLMConfig(id uint) error {
 		}
 		if !target.IsConfigured() {
 			if target.Provider == LLMProviderOpenAICodex {
-				return ErrCodexModelRequired
+				return codexNotConfiguredError(target)
 			}
 			return ErrFallbackNoAPIKey
 		}
@@ -1633,7 +1633,27 @@ var (
 	ErrFallbackNoAPIKey   = errors.New("cannot use a configuration without an API key as the fallback")
 	ErrFallbackKeyClear   = errors.New("cannot clear the API key on the fallback configuration; remove it as fallback first")
 	ErrCodexModelRequired = errors.New("a Codex subscription configuration requires a model")
+	ErrCodexNotConnected  = errors.New("connect ChatGPT before selecting a Codex subscription configuration")
 )
+
+// HasLLMProviderConfig reports whether any LLM config uses the provider.
+func HasLLMProviderConfig(p LLMProvider) bool {
+	if DB == nil {
+		return false
+	}
+	var n int64
+	if err := DB.Model(&LLMSettings{}).Where("provider = ?", p).Count(&n).Error; err != nil {
+		return false
+	}
+	return n > 0
+}
+
+func codexNotConfiguredError(s *LLMSettings) error {
+	if s.Model == "" {
+		return ErrCodexModelRequired
+	}
+	return ErrCodexNotConnected
+}
 
 // CreateLLMSettings creates a new LLM settings configuration.
 func CreateLLMSettings(settings *LLMSettings) error {

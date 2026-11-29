@@ -25,7 +25,7 @@ import { getBuiltinModel, getBuiltinModels } from "@earendil-works/pi-ai/provide
 import type { Model, ThinkingLevel as PiThinkingLevel } from "@earendil-works/pi-ai";
 import type { LLMSettings, ExecuteResult, ProxyConfig, ThinkingLevel, ToolAllowlistEntry } from "./types.js";
 import { applyProxyConfig } from "./proxy.js";
-import { CODEX_PROVIDER, createCodexRuntime, resolveCodexAccessToken } from "./codex-auth.js";
+import { CODEX_PROVIDER, createCodexRuntime, isCodexAuthError, resolveCodexAccessToken } from "./codex-auth.js";
 import { createSamplingPayloadHook, pickSamplingParams } from "./sampling.js";
 import {
   isFallbackEligibleError,
@@ -752,7 +752,26 @@ export class AgentRunner {
       return withUsed(result, usedInfo(fallback, primary, "primary skipped: circuit breaker open"));
     }
 
-    const first = await run(params, ownerCheck);
+    let first: ExecuteResult;
+    try {
+      first = await run(params, ownerCheck);
+    } catch (err) {
+      // A Codex config without a usable token throws before its session
+      // exists: no tool ran, and the fallback uses other credentials.
+      if (!isCodexAuthError(err)) throw err;
+      primaryBreaker.recordFailure(key);
+      if (token.cancelled) throw err;
+      const reason = shortError(err.message);
+      const notice = switchNotice(primary, fallback, reason);
+      console.warn(`[agent-runner] incident ${params.incidentId}: ${notice}`);
+      params.onOutput(`\n⚠️ ${notice}\n`);
+      // No primary session registered, so the fallback resolves the launch chain.
+      const result = await run({ ...params, llmSettings: fallback }, ownerCheck);
+      return withUsed(
+        { ...result, full_log: `⚠️ ${notice}\n${result.full_log}` },
+        usedInfo(fallback, primary, reason),
+      );
+    }
     if (!first.error) {
       primaryBreaker.recordSuccess(key);
       return withUsed(first, usedInfo(primary));
@@ -879,6 +898,11 @@ export class AgentRunner {
       // without touching the rest (0.99.0 `+name` syntax); customTools are
       // unaffected by defaultTools since 0.84.2.
       ...(this.codemode ? { defaultTools: ["+codemode"] } : {}),
+      // pi's default "auto" tries a WebSocket first for Codex. Use SSE, like
+      // one-shot calls: it is plain fetch through the dispatcher that
+      // applyProxyConfig sets, so a proxied worker does not wait for a
+      // WebSocket connect timeout first.
+      ...(provider === CODEX_PROVIDER ? { transport: "sse" as const } : {}),
     });
 
     // Create resource loader with skills directory for pi-mono's native skill system.
