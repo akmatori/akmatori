@@ -203,7 +203,8 @@ export default function ConnectorDetail() {
           (detail.parts.mcp_server ? (
             <MCPServerPanel key={detail.parts.mcp_server.id} part={detail.parts.mcp_server} onChange={() => void load()} />
           ) : (
-            <ToolsSection scope={scope} />
+            // Keyed by connector: the form must not keep another connector's tool.
+            <ToolsSection key={detail.uuid} scope={scope} />
           ))}
         {active === 'alerts' && <AlertSourcesManager scope={scope} />}
         {active === 'messaging' &&

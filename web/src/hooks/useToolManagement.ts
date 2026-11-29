@@ -70,7 +70,8 @@ export function useToolManagement(scope?: PartScope) {
       tool_type_id: tool.tool_type_id,
       name: tool.name,
       logical_name: tool.logical_name || '',
-      settings: tool.settings,
+      // A tool created without settings comes back with null.
+      settings: (tool.settings as Record<string, unknown> | null) ?? {},
       enabled: tool.enabled,
     });
     setIsCreating(false);
@@ -86,12 +87,24 @@ export function useToolManagement(scope?: PartScope) {
       }
 
       if (isCreating) {
+        if (!formData.tool_type_id) {
+          setError('Choose a tool type');
+          return;
+        }
         const created = await toolsApi.create({
           tool_type_id: formData.tool_type_id,
           name: formData.name,
           settings: formData.settings,
           connector_uuid: scope?.connectorUUID || undefined,
         });
+        if (scope && !onCreated) {
+          // Inside an existing connector: open the new tool at once, so a
+          // failed reload does not show "No tool yet" again.
+          handleEdit(created);
+          loadData();
+          onChange?.();
+          return;
+        }
         onCreated?.(created.id);
       } else if (editingTool) {
         const cleanSettings = { ...formData.settings };

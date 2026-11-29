@@ -59,6 +59,27 @@ describe('connector Configuration tab', () => {
     fireEvent.change(screen.getByDisplayValue('Jira prod'), { target: { value: 'typo' } });
     fireEvent.click(screen.getByText('Reset'));
     expect(screen.queryByDisplayValue('typo')).toBeNull();
+    // Reset uses the stored (saved) copy, not the older list entry.
+    expect(screen.getByDisplayValue('Jira prod')).toBeTruthy();
+  });
+
+  it('opens a tool stored without settings', async () => {
+    toolsApi.list.mockResolvedValue([jiraTool({ settings: null as unknown as Record<string, unknown> })]);
+    render(<ToolsSection scope={scope} />);
+    expect(await screen.findByDisplayValue('Jira Cloud ICM')).toBeTruthy();
+  });
+
+  it('opens the created tool at once, even when the reload fails', async () => {
+    toolsApi.list.mockResolvedValueOnce([]).mockRejectedValue(new Error('down'));
+    toolsApi.create.mockResolvedValue(jiraTool({ name: 'New Jira' }));
+    render(<ToolsSection scope={scope} />);
+    fireEvent.click(await screen.findByText('Add tool'));
+    fireEvent.change(screen.getByPlaceholderText(/Production Zabbix/), { target: { value: 'New Jira' } });
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() => expect(toolsApi.create).toHaveBeenCalledWith(expect.objectContaining({ tool_type_id: 5, connector_uuid: 'c-7' })));
+    expect(await screen.findByText('Configuration')).toBeTruthy();
+    expect(screen.getByDisplayValue('New Jira')).toBeTruthy();
+    expect(screen.queryByText('No tool yet')).toBeNull();
   });
 
   it('offers Add tool when the connector has no tool', async () => {

@@ -56,11 +56,13 @@ export default function ToolsSection({ scope }: ToolsSectionProps) {
     if (editingID && isSSH) void loadSSHKeys(editingID);
   }, [editingID, isSSH, loadSSHKeys]);
 
-  // Reset puts the stored values back into the form.
+  // Reset puts the stored values back into the form. editingTool holds the
+  // last stored copy (the PUT response after a Save); the list can be older.
   const reset = () => {
-    if (!tool) return;
+    const stored = editingTool ?? tool;
+    if (!stored) return;
     ssh.resetKeyForm();
-    handleEdit(tool);
+    handleEdit(stored);
   };
 
   const cancelCreate = () => {
