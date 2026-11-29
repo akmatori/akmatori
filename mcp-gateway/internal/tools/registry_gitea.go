@@ -146,7 +146,7 @@ func (r *Registry) registerGiteaTools() {
 			InputSchema: mcp.InputSchema{Type: "object", Properties: prProps(map[string]mcp.Property{
 				"head_sha": {Type: "string", Description: "Full head commit sha you reviewed, head.sha from get_pull_request (required; 40 or 64 hex characters, no short sha)"},
 				"reason":   {Type: "string", Description: "One line on why it is safe to merge; goes into the merge commit message (required)"},
-				"style":    {Type: "string", Description: "merge (default), rebase, rebase-merge or squash", Enum: []string{"merge", "rebase", "rebase-merge", "squash"}},
+				"style":    {Type: "string", Description: "merge (default), rebase-merge or squash (plain rebase is not offered: it records no merge commit for the reason)", Enum: []string{"merge", "rebase-merge", "squash"}},
 			}), Required: []string{"head_sha", "reason"}},
 		},
 		func(ctx context.Context, incidentID string, args map[string]interface{}) (interface{}, error) {

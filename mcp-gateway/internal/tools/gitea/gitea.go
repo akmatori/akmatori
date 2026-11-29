@@ -333,7 +333,9 @@ func getPaged[T any](ctx context.Context, t *GiteaTool, cfg *Config, path string
 		all = append(all, items...)
 		switch {
 		case len(items) == 0:
-			return all, false, nil
+			// An empty page while X-Total-Count says more remain (Gitea can
+			// filter a page after paging it) means the list is not complete.
+			return all, total >= 0 && len(all) < total, nil
 		case total >= 0 && len(all) >= total:
 			return all, false, nil
 		case total < 0 && len(items) < pageLimit:

@@ -18,6 +18,9 @@ type fakeMergeGitea struct {
 	base      string
 	head      string
 	mergeBase string
+	baseSha   string                   // base branch tip; "" = the merge base (up to date)
+	baseFiles []map[string]interface{} // files of the base branch commits since the merge base
+	mergeBody string                   // body of a refused merge
 	author    string
 	tokenUser string
 	draft     bool
@@ -29,7 +32,8 @@ type fakeMergeGitea struct {
 	pinnedAdd int                      // compare stats additions; -1 = sum of files
 	compareN  int                      // total_commits override (0 = len(commits))
 	reviews   []map[string]interface{}
-	reviewsN  int // serve this many reviews, 50 per page (overrides reviews)
+	reviewsN  int  // serve this many reviews, 50 per page (overrides reviews)
+	reviewGap bool // page 1 is empty, page 2 has a REQUEST_CHANGES (Gitea filters after paging)
 	mergeCode int
 	merged    bool
 	posted    map[string]interface{}
@@ -58,7 +62,7 @@ func (f *fakeMergeGitea) mux() *http.ServeMux {
 		pr := map[string]interface{}{
 			"number": 42, "state": f.state, "draft": f.draft, "mergeable": f.mergeable, "merged": f.merged,
 			"user": map[string]string{"login": f.author}, "labels": labels, "merge_base": f.mergeBase,
-			"base":     map[string]string{"ref": f.base, "sha": "f9588df"},
+			"base":     map[string]string{"ref": f.base, "sha": f.baseTip()},
 			"head":     map[string]string{"ref": "feature", "sha": f.head},
 			"html_url": "https://git/infra/puppet/pulls/42",
 		}
@@ -83,6 +87,12 @@ func (f *fakeMergeGitea) mux() *http.ServeMux {
 		writeJSON(w, f.files)
 	})
 	mux.HandleFunc("/api/v1/repos/infra/puppet/compare/", func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/compare/"+f.mergeBase+"..."+f.baseTip()) && f.baseTip() != f.mergeBase {
+			writeJSON(w, map[string]interface{}{"total_commits": 1, "commits": []interface{}{map[string]interface{}{
+				"sha": f.baseTip(), "files": f.baseFiles, "stats": map[string]int{"additions": 1},
+			}}})
+			return
+		}
 		if !strings.HasSuffix(r.URL.Path, "/compare/"+f.mergeBase+"..."+f.head) {
 			http.Error(w, `{"message":"unexpected compare `+r.URL.Path+`"}`, http.StatusBadRequest)
 			return
@@ -115,6 +125,15 @@ func (f *fakeMergeGitea) mux() *http.ServeMux {
 		})
 	})
 	mux.HandleFunc("/api/v1/repos/infra/puppet/pulls/42/reviews", func(w http.ResponseWriter, r *http.Request) {
+		if f.reviewGap {
+			w.Header().Set("X-Total-Count", "2")
+			if r.URL.Query().Get("page") == "1" {
+				writeJSON(w, []interface{}{})
+				return
+			}
+			writeJSON(w, []interface{}{map[string]interface{}{"id": 2, "user": map[string]string{"login": "bob"}, "state": "REQUEST_CHANGES"}})
+			return
+		}
 		if f.reviewsN > 0 {
 			w.Header().Set("X-Total-Count", itoa(f.reviewsN))
 			page := []interface{}{}
@@ -137,13 +156,24 @@ func (f *fakeMergeGitea) mux() *http.ServeMux {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&f.posted)
 		if f.mergeCode != http.StatusOK {
-			http.Error(w, `{"message":"refused"}`, f.mergeCode)
+			body := f.mergeBody
+			if body == "" {
+				body = `{"message":"refused"}`
+			}
+			http.Error(w, body, f.mergeCode)
 			return
 		}
 		f.merged = true
 		w.WriteHeader(http.StatusOK)
 	})
 	return mux
+}
+
+func (f *fakeMergeGitea) baseTip() string {
+	if f.baseSha == "" {
+		return f.mergeBase
+	}
+	return f.baseSha
 }
 
 func itoa(n int) string {
@@ -324,7 +354,40 @@ func TestMerge_Refusals(t *testing.T) {
 		{"bad head_sha", nil, func(a map[string]interface{}) { a["head_sha"] = "abc" }, "head_sha is required"},
 		{"no reason", nil, func(a map[string]interface{}) { delete(a, "reason") }, "reason is required"},
 		{"bad style", nil, func(a map[string]interface{}) { a["style"] = "fast-forward-only" }, "style must be"},
-		{"gitea conflict", func(f *fakeMergeGitea) { f.mergeCode = http.StatusConflict }, nil, "head moved during the merge"},
+		{"gitea conflict", func(f *fakeMergeGitea) {
+			f.mergeCode = http.StatusConflict
+			f.mergeBody = `{"message":"Merge conflict on manifests/site.pp"}`
+		}, nil, "Merge conflict on manifests/site.pp"},
+
+		// gate gaps found in the second review
+		{"plain rebase style", nil, func(a map[string]interface{}) { a["style"] = "rebase" }, "style rebase is not supported"},
+		{"empty review page before a request for changes", func(f *fakeMergeGitea) { f.reviewGap = true }, nil, "more reviews than can be listed"},
+		{"live path missing from the reviewed commits", func(f *fakeMergeGitea) {
+			f.files = append(f.files, map[string]interface{}{"filename": "modules/nginx/files/link", "status": "modified", "additions": 1})
+			f.pinned = []map[string]interface{}{{"filename": "modules/nginx/manifests/init.pp", "status": "modified"}}
+		}, nil, "not in the reviewed commits"},
+		{"too many files is refused before the compare call", func(f *fakeMergeGitea) {
+			f.compareN = 99 // the compare call would refuse with "listed 1 of 99"
+			f.files = nil
+			for i := 0; i < 11; i++ {
+				f.files = append(f.files, map[string]interface{}{"filename": "m/f" + itoa(i) + ".pp", "additions": 1})
+			}
+		}, nil, "11 files"},
+		{"base branch renamed a file", func(f *fakeMergeGitea) {
+			f.baseSha = "b000000000000000000000000000000000000001"
+			f.baseFiles = []map[string]interface{}{{"filename": "secrets/init.pp", "status": "renamed"}}
+		}, nil, `renamed "secrets/init.pp"`},
+		{"base branch deleted a changed path", func(f *fakeMergeGitea) {
+			f.baseSha = "b000000000000000000000000000000000000001"
+			f.baseFiles = []map[string]interface{}{{"filename": "modules/nginx/manifests/init.pp", "status": "removed"}}
+		}, nil, "removed or moved"},
+		{"base branch moved during the checks", func(f *fakeMergeGitea) {
+			f.afterRead = func(f *fakeMergeGitea, n int) {
+				if n == 1 {
+					f.baseSha = "b000000000000000000000000000000000000002"
+				}
+			}
+		}, nil, `base branch "preprod" moved`},
 		{"gitea protection", func(f *fakeMergeGitea) { f.mergeCode = http.StatusMethodNotAllowed }, nil, "branch protection"},
 	}
 	for _, c := range cases {
@@ -360,5 +423,48 @@ func TestMerge_RepoAllowlistStillApplies(t *testing.T) {
 	}
 	if len(*seen) != 0 {
 		t.Fatalf("no request expected: %v", *seen)
+	}
+}
+
+func TestMerge_RetargetToAnotherListedBranch(t *testing.T) {
+	f := newFakeMerge()
+	f.afterRead = func(f *fakeMergeGitea, n int) {
+		if n == 1 {
+			f.base = "main"
+		}
+	}
+	cfg := mergeCfg()
+	more, _ := ParseMergeTargets("infra/puppet:main")
+	cfg.MergeTargets = append(cfg.MergeTargets, more...)
+	tool, _, _ := newTestTool(t, cfg, f.mux())
+	_, err := tool.MergePullRequest(context.Background(), testIncident, mergeArgs())
+	if err == nil || !strings.Contains(err.Error(), `base branch is now "main", not "preprod"`) {
+		t.Fatalf("want a retarget refusal, got %v", err)
+	}
+	if f.posted != nil {
+		t.Fatal("a refused merge must not POST /merge")
+	}
+}
+
+func TestMerge_BaseAheadWithoutRenames(t *testing.T) {
+	f := newFakeMerge()
+	f.baseSha = "b000000000000000000000000000000000000001"
+	f.baseFiles = []map[string]interface{}{{"filename": "README.md", "status": "modified"}}
+	tool, _, _ := newTestTool(t, mergeCfg(), f.mux())
+	if _, err := tool.MergePullRequest(context.Background(), testIncident, mergeArgs()); err != nil {
+		t.Fatalf("a base branch that only moved ahead must not block the merge: %v", err)
+	}
+	if f.posted == nil {
+		t.Fatal("expected a POST /merge")
+	}
+}
+
+func TestParseMergeTargets_HashInBranch(t *testing.T) {
+	got, bad := ParseMergeTargets("infra/puppet:release#1 docs/** # comment\n# whole line\n")
+	if len(got) != 1 || len(bad) != 0 {
+		t.Fatalf("got %+v, bad %v", got, bad)
+	}
+	if got[0].Branch != "release#1" || len(got[0].Allow) != 1 || got[0].Allow[0] != "docs/**" {
+		t.Fatalf("a # inside a branch name is literal: %+v", got[0])
 	}
 }

@@ -67,10 +67,7 @@ func ParseMergeTargets(v interface{}) ([]MergeTarget, []string) {
 	var out []MergeTarget
 	var bad []string
 	for _, line := range lines {
-		if i := strings.Index(line, "#"); i >= 0 {
-			line = line[:i]
-		}
-		fields := strings.Fields(line)
+		fields := targetFields(line)
 		if len(fields) == 0 {
 			continue
 		}
@@ -99,6 +96,22 @@ func ParseMergeTargets(v interface{}) ([]MergeTarget, []string) {
 	}
 	return out, bad
 }
+
+// targetFields splits a gitea_merge_targets line into words. A word that
+// starts with "#" starts a comment; a "#" inside a word is literal, because
+// Git allows it in branch names (owner/repo:release#1).
+func targetFields(line string) []string {
+	fields := strings.Fields(line)
+	for i, f := range fields {
+		if strings.HasPrefix(f, "#") {
+			return fields[:i]
+		}
+	}
+	return fields
+}
+
+// hasGlobs reports whether a target restricts paths.
+func (mt *MergeTarget) hasGlobs() bool { return len(mt.Allow) > 0 || len(mt.Deny) > 0 }
 
 // findTarget returns the target for a repository and base branch.
 func findTarget(cfg *Config, owner, name, branch string) *MergeTarget {
@@ -220,9 +233,13 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 	switch style {
 	case "":
 		style = "merge"
-	case "merge", "rebase", "rebase-merge", "squash":
+	case "merge", "rebase-merge", "squash":
+	case "rebase":
+		// A plain rebase fast-forwards without a merge commit, so the reason
+		// would not be recorded anywhere in Git.
+		return "", fmt.Errorf("style rebase is not supported: it records no merge commit for the reason; use rebase-merge, merge or squash")
 	default:
-		return "", fmt.Errorf("style must be merge, rebase, rebase-merge or squash, got %q", style)
+		return "", fmt.Errorf("style must be merge, rebase-merge or squash, got %q", style)
 	}
 
 	base := repoPath(p.Owner, p.Name)
@@ -257,13 +274,6 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 	if capped {
 		return refuse("it changes more files than can be listed")
 	}
-	pinned, pinnedLines, why, err := t.pinnedFiles(ctx, cfg, base, pr.MergeBase, currentHead)
-	if err != nil {
-		return "", err
-	}
-	if why != "" {
-		return refuse("%s", why)
-	}
 	liveRenamed := map[string]bool{}
 	paths := map[string]bool{}
 	lines := 0
@@ -275,8 +285,25 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 			liveRenamed[f.Filename] = true
 		}
 	}
+	// The live counts already decide these limits; refuse before the compare
+	// call, which is expensive on a long pull request.
+	if len(files) > cfg.MergeMaxFiles {
+		return refuse("it changes %d files; gitea_merge_max_files is %d", len(files), cfg.MergeMaxFiles)
+	}
+	if lines > cfg.MergeMaxLines {
+		return refuse("it changes %d lines; gitea_merge_max_lines is %d", lines, cfg.MergeMaxLines)
+	}
+	pinned, pinnedLines, why, err := t.pinnedFiles(ctx, cfg, base, pr.MergeBase, currentHead)
+	if err != nil {
+		return "", err
+	}
+	if why != "" {
+		return refuse("%s", why)
+	}
+	pinnedPaths := map[string]bool{}
 	for _, f := range pinned {
 		paths[f.Filename] = true
+		pinnedPaths[f.Filename] = true
 		// compare gives no old path for a rename, so the live list must show it.
 		if f.Status == "renamed" && !liveRenamed[f.Filename] {
 			return refuse("the reviewed commits rename %q, but the old path is not visible; split the rename into its own pull request", f.Filename)
@@ -308,6 +335,24 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 	if lines > cfg.MergeMaxLines {
 		return refuse("it changes %d lines; gitea_merge_max_lines is %d", lines, cfg.MergeMaxLines)
 	}
+	// Gitea's per-commit file lists leave out some changes (a file that
+	// becomes a symlink). A live path that the pinned commits do not show
+	// cannot be verified at the reviewed sha, so fail closed.
+	for _, f := range files {
+		if !pinnedPaths[f.Filename] {
+			return refuse("%q is in the pull request's file list but not in the reviewed commits; it cannot be verified at the reviewed head", f.Filename)
+		}
+	}
+	// A rename on the base branch after the merge base can move the pull
+	// request's edit to another path in the merge result. When the target
+	// restricts paths, refuse that case.
+	if target.hasGlobs() && !strings.EqualFold(pr.MergeBase, pr.Base.Sha) {
+		if why, err := t.checkBaseRenames(ctx, cfg, base, pr.MergeBase, pr.Base.Sha, paths); err != nil {
+			return "", err
+		} else if why != "" {
+			return refuse("%s", why)
+		}
+	}
 
 	reviews, reviewsCapped, err := getPaged[apiReview](ctx, t, cfg, fmt.Sprintf("%s/pulls/%d/reviews", base, p.Number), nil)
 	if err != nil {
@@ -338,11 +383,25 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 	}
 
 	// Re-read just before the merge: base, labels and state can change while
-	// the checks run, and Gitea's merge call only pins the head.
-	if _, _, why, err := t.readAndCheckPR(ctx, cfg, p, currentHead); err != nil {
+	// the checks run, and Gitea's merge call only pins the head. The paths
+	// were checked against this base branch and merge base, so both must stay
+	// the same; for a path-restricted target the base tip must too. A change
+	// between this read and the POST is not caught here: use branch
+	// protection on the target branch for a server-side guarantee.
+	again, _, why, err := t.readAndCheckPR(ctx, cfg, p, currentHead)
+	if err != nil {
 		return "", err
-	} else if why != "" {
+	}
+	if why != "" {
 		return refuse("the pull request changed during the checks: %s", why)
+	}
+	switch {
+	case again.Base.Ref != pr.Base.Ref:
+		return refuse("the pull request changed during the checks: its base branch is now %q, not %q", again.Base.Ref, pr.Base.Ref)
+	case !strings.EqualFold(again.MergeBase, pr.MergeBase):
+		return refuse("the pull request changed during the checks: its merge base moved")
+	case target.hasGlobs() && !strings.EqualFold(again.Base.Sha, pr.Base.Sha):
+		return refuse("the pull request changed during the checks: base branch %q moved; try again", pr.Base.Ref)
 	}
 
 	msg := fmt.Sprintf("%s\n\nMerged by an agent via gitea.merge_pull_request after review of head %s.", reason, shortSha(currentHead))
@@ -356,7 +415,10 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 		var ae *apiError
 		errors.As(err, &ae)
 		if ae != nil && ae.Status == http.StatusConflict {
-			return refuse("the head moved during the merge; review the new head first")
+			// 409 is also a merge or rebase conflict or a rejected push; keep
+			// Gitea's reason.
+			detail, _ := forge.Cut(strings.TrimSpace(ae.Body), 500)
+			return refuse("Gitea refused it (409: the head moved, a merge or rebase conflict, or a rejected push): %s", detail)
 		}
 		if ae != nil && ae.Status == http.StatusMethodNotAllowed {
 			return refuse("Gitea refused it (branch protection, required approvals or checks): %s", ae.Body)
@@ -448,12 +510,9 @@ func (t *GiteaTool) pinnedFiles(ctx context.Context, cfg *Config, base, mergeBas
 	if !shaRe.MatchString(mergeBase) {
 		return nil, 0, "Gitea gave no merge base for the pull request", nil
 	}
-	var cmp apiCompare
-	if err := t.getJSON(ctx, cfg, fmt.Sprintf("%s/compare/%s...%s", base, strings.ToLower(mergeBase), head), nil, &cmp); err != nil {
-		return nil, 0, "", fmt.Errorf("compare the reviewed commits: %w", err)
-	}
-	if len(cmp.Commits) == 0 || len(cmp.Commits) < cmp.TotalCommits {
-		return nil, 0, fmt.Sprintf("compare listed %d of %d commits", len(cmp.Commits), cmp.TotalCommits), nil
+	cmp, why, err := t.compareAll(ctx, cfg, base, mergeBase, head, "the reviewed commits")
+	if err != nil || why != "" {
+		return nil, 0, why, err
 	}
 	seen := map[string]int{}
 	var out []pinnedFile
@@ -475,6 +534,45 @@ func (t *GiteaTool) pinnedFiles(ctx context.Context, cfg *Config, base, mergeBas
 		}
 	}
 	return out, lines, "", nil
+}
+
+// compareAll reads compare/{from}...{to} and refuses (a reason, not an error)
+// when Gitea does not list every commit.
+func (t *GiteaTool) compareAll(ctx context.Context, cfg *Config, base, from, to, what string) (*apiCompare, string, error) {
+	var cmp apiCompare
+	if err := t.getJSON(ctx, cfg, fmt.Sprintf("%s/compare/%s...%s", base, strings.ToLower(from), strings.ToLower(to)), nil, &cmp); err != nil {
+		return nil, "", fmt.Errorf("compare %s: %w", what, err)
+	}
+	if len(cmp.Commits) == 0 || len(cmp.Commits) < cmp.TotalCommits {
+		return nil, fmt.Sprintf("compare listed %d of %d commits of %s", len(cmp.Commits), cmp.TotalCommits, what), nil
+	}
+	return &cmp, "", nil
+}
+
+// checkBaseRenames refuses when the base branch renamed a file after the
+// merge base: the merge would apply the pull request's edit at the new path,
+// which the path checks did not see. Compare gives no old path for a rename,
+// so any rename counts; a rename listed as delete + add is caught by the
+// delete of a path the pull request changes.
+func (t *GiteaTool) checkBaseRenames(ctx context.Context, cfg *Config, base, mergeBase, baseTip string, prPaths map[string]bool) (string, error) {
+	if !shaRe.MatchString(baseTip) {
+		return "Gitea gave no base branch commit for the pull request", nil
+	}
+	cmp, why, err := t.compareAll(ctx, cfg, base, mergeBase, baseTip, "the base branch since the merge base")
+	if err != nil || why != "" {
+		return why, err
+	}
+	for _, c := range cmp.Commits {
+		for _, f := range c.Files {
+			switch {
+			case f.Status == "renamed":
+				return fmt.Sprintf("the base branch renamed %q after this pull request branched off, so the merge could change other paths than the ones checked; update the branch first", f.Filename), nil
+			case (f.Status == "removed" || f.Status == "deleted") && prPaths[f.Filename]:
+				return fmt.Sprintf("the base branch removed or moved %q after this pull request branched off; update the branch first", f.Filename), nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func shortSha(s string) string {

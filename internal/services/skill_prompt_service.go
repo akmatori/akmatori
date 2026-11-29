@@ -853,7 +853,7 @@ gateway_call("google_drive.sheets_append_rows", {"spreadsheet": "<id or link>", 
 - `+"`list_pull_request_comments`"+`: repo*, number* (or pr_url*)
 - `+"`search_pull_requests`"+`: repo* | state (open, closed, all), query, labels, author, limit, page
 - `+"`create_pull_request_comment`"+` **(write)**: repo*, number* (or pr_url*), body*
-- `+"`merge_pull_request`"+` **(write)**: repo*, number* (or pr_url*), head_sha*, reason* | style (merge, rebase, rebase-merge, squash)
+- `+"`merge_pull_request`"+` **(write)**: repo*, number* (or pr_url*), head_sha*, reason* | style (merge, rebase-merge, squash)
 (* = required)
 
 Review a pull request: get_pull_request → list_pull_request_files → get_pull_request_diff per file (a whole-PR diff is cut at max_bytes and says [TRUNCATED]) → get_file at the head sha for context. **(write)** is refused unless the instance allows comments or lists the merge target. Merge only when your instructions say so, and pass the full head sha you reviewed (head.sha, not a short sha): if the pull request changed since, the merge is refused.
@@ -1133,10 +1133,9 @@ func giteaMergeTargets(v interface{}) []string {
 	}
 	var out []string
 	for _, line := range lines {
-		if i := strings.Index(line, "#"); i >= 0 {
-			line = line[:i]
-		}
-		if f := strings.Fields(line); len(f) > 0 && strings.Contains(f[0], ":") {
+		// "#" starts a comment only at the start of a word, like the
+		// gateway's targetFields: Git allows "#" in branch names.
+		if f := strings.Fields(line); len(f) > 0 && !strings.HasPrefix(f[0], "#") && strings.Contains(f[0], ":") {
 			out = append(out, f[0])
 		}
 	}

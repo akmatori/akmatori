@@ -900,6 +900,10 @@ func TestExtractToolDetails_Gitea(t *testing.T) {
 	if d := extractToolDetails(tool); !strings.Contains(d, "Merge: allowed only into `ops/prometheus-rules:test`, `infra/puppet:preprod`") {
 		t.Errorf("expected merge targets in details, got: %s", d)
 	}
+	tool.Settings["gitea_merge_targets"] = "infra/puppet:release#1 docs/** # comment\n# whole line\n"
+	if d := extractToolDetails(tool); !strings.Contains(d, "Merge: allowed only into `infra/puppet:release#1`") {
+		t.Errorf("a # inside a branch name is literal, got: %s", d)
+	}
 }
 
 func TestGenerateToolUsageExample_GoogleDrive(t *testing.T) {
