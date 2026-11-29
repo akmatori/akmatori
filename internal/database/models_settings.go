@@ -3,6 +3,7 @@ package database
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -42,20 +43,22 @@ func (SlackSettings) TableName() string {
 type LLMProvider string
 
 const (
-	LLMProviderOpenAI     LLMProvider = "openai"
-	LLMProviderAnthropic  LLMProvider = "anthropic"
-	LLMProviderGoogle     LLMProvider = "google"
-	LLMProviderOpenRouter LLMProvider = "openrouter"
-	LLMProviderCustom     LLMProvider = "custom"
-	LLMProviderNvidiaNIM  LLMProvider = "nvidia"
-	LLMProviderMiniMax    LLMProvider = "minimax"
-	LLMProviderAntLing    LLMProvider = "ant-ling"
+	LLMProviderOpenAI      LLMProvider = "openai"
+	LLMProviderOpenAICodex LLMProvider = "openai-codex"
+	LLMProviderAnthropic   LLMProvider = "anthropic"
+	LLMProviderGoogle      LLMProvider = "google"
+	LLMProviderOpenRouter  LLMProvider = "openrouter"
+	LLMProviderCustom      LLMProvider = "custom"
+	LLMProviderNvidiaNIM   LLMProvider = "nvidia"
+	LLMProviderMiniMax     LLMProvider = "minimax"
+	LLMProviderAntLing     LLMProvider = "ant-ling"
 )
 
 // ValidLLMProviders returns all valid LLM provider values
 func ValidLLMProviders() []LLMProvider {
 	return []LLMProvider{
 		LLMProviderOpenAI,
+		LLMProviderOpenAICodex,
 		LLMProviderAnthropic,
 		LLMProviderGoogle,
 		LLMProviderOpenRouter,
@@ -71,6 +74,8 @@ func ProviderDisplayName(p LLMProvider) string {
 	switch p {
 	case LLMProviderOpenAI:
 		return "OpenAI"
+	case LLMProviderOpenAICodex:
+		return "Codex Subscription"
 	case LLMProviderAnthropic:
 		return "Anthropic"
 	case LLMProviderGoogle:
@@ -202,8 +207,49 @@ func ValidateSamplingParams(temperature, topP *float64, topK, maxTokens *int) st
 	return ""
 }
 
-// IsConfigured returns true if the LLM provider has an API key set
+// CodexDefaultModel is the model a new Codex config gets when none is sent.
+const CodexDefaultModel = "gpt-6.1-sol"
+
+// codexModels are the Codex subscription models the worker can resolve: the
+// pi-ai `getBuiltinModels("openai-codex")` catalog, as offered in
+// web/src/components/settings/llmModelSuggestions.ts. Keep all three in sync.
+var codexModels = []string{
+	"gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna",
+	"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
+}
+
+// IsValidCodexModel reports whether the worker can run this Codex model.
+func IsValidCodexModel(model string) bool {
+	for _, m := range codexModels {
+		if m == model {
+			return true
+		}
+	}
+	return false
+}
+
+// CodexModels returns the supported Codex subscription model ids.
+func CodexModels() []string { return append([]string(nil), codexModels...) }
+
+// codexConnected caches whether the agent worker holds a ChatGPT sign-in.
+// The credentials live only on the worker; the API learns the state from
+// every Codex sign-in reply (see handlers.AgentWSHandler.RefreshCodexAuth).
+// It starts false, so a Codex config counts as not configured until the
+// worker confirms the sign-in, and callers use their deterministic fallbacks.
+var codexConnected atomic.Bool
+
+// SetCodexConnected records the worker's Codex sign-in state.
+func SetCodexConnected(connected bool) { codexConnected.Store(connected) }
+
+// CodexConnected reports the last known Codex sign-in state.
+func CodexConnected() bool { return codexConnected.Load() }
+
+// IsConfigured reports whether the config can be used now: an API key, or
+// for Codex a model and a connected ChatGPT account on the worker.
 func (l *LLMSettings) IsConfigured() bool {
+	if l.Provider == LLMProviderOpenAICodex {
+		return l.Model != "" && CodexConnected()
+	}
 	return l.APIKey != ""
 }
 
