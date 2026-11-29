@@ -125,6 +125,7 @@ The main values (see [`values.yaml`](../charts/akmatori/values.yaml) for all of 
 | `networkPolicy.enabled` | `true` | NetworkPolicies that copy the Docker networks. |
 | `networkPolicy.agentEgressDenyCIDRs` | `[]` | CIDRs the agent must not reach (set it for an external database). |
 | `*.resources` | small | Requests and limits per component. |
+| `*.nodeSelector`, `*.tolerations` | empty | Per component: `api`, `mcpGateway`, `agent`, `postgresql`, `frontend`, `proxyServer`. Set them on all six to run the whole stack on a dedicated, tainted node. |
 
 ### External PostgreSQL
 
