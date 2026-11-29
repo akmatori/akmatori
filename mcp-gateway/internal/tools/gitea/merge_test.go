@@ -291,7 +291,7 @@ func TestMerge_Refusals(t *testing.T) {
 			}
 		}, nil, "changes requested by bob"},
 
-		// Codex review of #106
+		// head pinning and gate gaps found in review
 		{"short head_sha", nil, func(a map[string]interface{}) { a["head_sha"] = headSHA[:7] }, "full head commit sha"},
 		{"39-char head_sha", nil, func(a map[string]interface{}) { a["head_sha"] = headSHA[:39] }, "full head commit sha"},
 		{"base retargeted during checks", func(f *fakeMergeGitea) {

@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/akmatori/mcp-gateway/internal/database"
+	"github.com/akmatori/mcp-gateway/internal/tools/forge"
 	"github.com/akmatori/mcp-gateway/internal/validation"
 )
 
@@ -79,7 +80,7 @@ func ParseMergeTargets(v interface{}) ([]MergeTarget, []string) {
 			bad = append(bad, fmt.Sprintf("%q: expected owner/repo:branch", strings.TrimSpace(line)))
 			continue
 		}
-		owner, name, err := splitRepo(head[:i])
+		owner, name, err := forge.SplitRepo(head[:i])
 		if err != nil {
 			bad = append(bad, fmt.Sprintf("%q: %v", strings.TrimSpace(line), err))
 			continue
@@ -200,22 +201,22 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 	if err != nil {
 		return "", err
 	}
-	p, err := resolvePR(cfg, args)
+	p, err := resolver(cfg).PR(args)
 	if err != nil {
 		return "", err
 	}
-	headSha := strings.ToLower(stringArg(args, "head_sha"))
+	headSha := strings.ToLower(forge.StringArg(args, "head_sha"))
 	if !shaRe.MatchString(headSha) {
 		return "", fmt.Errorf("head_sha is required: the full head commit sha you reviewed (40 or 64 hex characters, head.sha from get_pull_request)%s", validation.SuggestParam("head_sha", args))
 	}
-	reason := stringArg(args, "reason")
+	reason := forge.StringArg(args, "reason")
 	if reason == "" {
 		return "", fmt.Errorf("reason is required: one line on why this pull request is safe to merge (goes into the merge commit)%s", validation.SuggestParam("reason", args))
 	}
 	if len(reason) > maxMergeReasonBytes {
 		return "", fmt.Errorf("reason is %d bytes; the limit is %d", len(reason), maxMergeReasonBytes)
 	}
-	style := strings.ToLower(stringArg(args, "style"))
+	style := strings.ToLower(forge.StringArg(args, "style"))
 	switch style {
 	case "":
 		style = "merge"
@@ -224,9 +225,9 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 		return "", fmt.Errorf("style must be merge, rebase, rebase-merge or squash, got %q", style)
 	}
 
-	base := repoPath(p.owner, p.name)
+	base := repoPath(p.Owner, p.Name)
 	refuse := func(format string, a ...interface{}) (string, error) {
-		return "", fmt.Errorf("merge refused for %s#%d: %s", p.repo(), p.number, fmt.Sprintf(format, a...))
+		return "", fmt.Errorf("merge refused for %s#%d: %s", p.Repo(), p.Number, fmt.Sprintf(format, a...))
 	}
 
 	pr, target, why, err := t.readAndCheckPR(ctx, cfg, p, headSha)
@@ -249,7 +250,7 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 	// The live file list follows the pull request ref, which can move while we
 	// read it. The pinned list comes from compare at the reviewed sha. Both
 	// must pass, and the larger line count counts.
-	files, capped, err := getPaged[apiChangedFile](ctx, t, cfg, fmt.Sprintf("%s/pulls/%d/files", base, p.number), nil)
+	files, capped, err := getPaged[apiChangedFile](ctx, t, cfg, fmt.Sprintf("%s/pulls/%d/files", base, p.Number), nil)
 	if err != nil {
 		return "", err
 	}
@@ -308,7 +309,7 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 		return refuse("it changes %d lines; gitea_merge_max_lines is %d", lines, cfg.MergeMaxLines)
 	}
 
-	reviews, reviewsCapped, err := getPaged[apiReview](ctx, t, cfg, fmt.Sprintf("%s/pulls/%d/reviews", base, p.number), nil)
+	reviews, reviewsCapped, err := getPaged[apiReview](ctx, t, cfg, fmt.Sprintf("%s/pulls/%d/reviews", base, p.Number), nil)
 	if err != nil {
 		return "", err
 	}
@@ -351,7 +352,7 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 		"MergeMessageField":         msg,
 		"delete_branch_after_merge": false,
 	}
-	if _, _, _, err := t.do(ctx, cfg, http.MethodPost, fmt.Sprintf("%s/pulls/%d/merge", base, p.number), nil, body, "application/json", maxJSONResponseBytes); err != nil {
+	if _, _, _, err := t.do(ctx, cfg, http.MethodPost, fmt.Sprintf("%s/pulls/%d/merge", base, p.Number), nil, body, "application/json", maxJSONResponseBytes); err != nil {
 		var ae *apiError
 		errors.As(err, &ae)
 		if ae != nil && ae.Status == http.StatusConflict {
@@ -365,8 +366,8 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 
 	var after apiPR
 	out := map[string]interface{}{
-		"repo":           p.repo(),
-		"number":         p.number,
+		"repo":           p.Repo(),
+		"number":         p.Number,
 		"base":           pr.Base.Ref,
 		"merged_head":    pr.Head.Sha,
 		"style":          style,
@@ -375,21 +376,21 @@ func (t *GiteaTool) MergePullRequest(ctx context.Context, incidentID string, arg
 		"html_url":       pr.HTMLURL,
 		"merged_by_user": me.Login,
 	}
-	if err := t.getJSON(ctx, cfg, fmt.Sprintf("%s/pulls/%d", base, p.number), nil, &after); err == nil {
+	if err := t.getJSON(ctx, cfg, fmt.Sprintf("%s/pulls/%d", base, p.Number), nil, &after); err == nil {
 		out["merged"] = after.Merged
 		out["merge_commit_sha"] = after.MergeCommitSha
 	} else {
 		out["merged"] = true
 		out["note"] = "merge accepted; re-reading the pull request failed: " + err.Error()
 	}
-	return marshal(out)
+	return forge.Marshal(out)
 }
 
 // readAndCheckPR reads the pull request and applies the state, target,
 // head and label gates. A refusal comes back as a reason, not an error.
-func (t *GiteaTool) readAndCheckPR(ctx context.Context, cfg *Config, p prTarget, headSha string) (*apiPR, *MergeTarget, string, error) {
+func (t *GiteaTool) readAndCheckPR(ctx context.Context, cfg *Config, p forge.PR, headSha string) (*apiPR, *MergeTarget, string, error) {
 	var pr apiPR
-	if err := t.getJSON(ctx, cfg, fmt.Sprintf("%s/pulls/%d", repoPath(p.owner, p.name), p.number), nil, &pr); err != nil {
+	if err := t.getJSON(ctx, cfg, fmt.Sprintf("%s/pulls/%d", repoPath(p.Owner, p.Name), p.Number), nil, &pr); err != nil {
 		return nil, nil, "", err
 	}
 	switch {
@@ -402,9 +403,9 @@ func (t *GiteaTool) readAndCheckPR(ctx context.Context, cfg *Config, p prTarget,
 	case pr.Base == nil || pr.Head == nil || pr.Head.Sha == "":
 		return nil, nil, "Gitea returned no base or head", nil
 	}
-	target := findTarget(cfg, p.owner, p.name, pr.Base.Ref)
+	target := findTarget(cfg, p.Owner, p.Name, pr.Base.Ref)
 	if target == nil {
-		return nil, nil, fmt.Sprintf("base branch %q of %s is not in gitea_merge_targets", pr.Base.Ref, p.repo()), nil
+		return nil, nil, fmt.Sprintf("base branch %q of %s is not in gitea_merge_targets", pr.Base.Ref, p.Repo()), nil
 	}
 	if cur := strings.ToLower(pr.Head.Sha); cur != headSha {
 		return nil, nil, fmt.Sprintf("the head is now %s, not the reviewed %s; review the new head first", shortSha(cur), shortSha(headSha)), nil
