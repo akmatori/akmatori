@@ -36,6 +36,10 @@ interface ToolFormSectionProps {
   getDefaultKey: () => SSHKey | undefined;
   onSave: () => void;
   onCancel: () => void;
+  // Optional overrides for the heading and the second button (a connector's
+  // Configuration tab shows "Configuration" and "Reset").
+  title?: string;
+  cancelLabel?: string;
 }
 
 type SchemaEntry = [string, ToolSchemaProperty];
@@ -86,6 +90,8 @@ export default function ToolFormSection({
   getDefaultKey,
   onSave,
   onCancel,
+  title,
+  cancelLabel,
 }: ToolFormSectionProps) {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [expandedHosts, setExpandedHosts] = useState<number[]>([]);
@@ -225,7 +231,7 @@ export default function ToolFormSection({
   return (
     <div className="card mb-8 animate-fade-in">
       <h3 className="text-lg font-semibold text-fg mb-6">
-        {isCreating ? 'Add a tool' : 'Edit tool'}
+        {title ?? (isCreating ? 'Add a tool' : 'Edit tool')}
       </h3>
 
       <div className="space-y-6">
@@ -365,7 +371,7 @@ export default function ToolFormSection({
           </button>
           <button onClick={onCancel} className="btn btn-secondary">
             <X className="w-4 h-4" />
-            Cancel
+            {cancelLabel ?? 'Cancel'}
           </button>
         </div>
       </div>

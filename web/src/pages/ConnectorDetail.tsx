@@ -29,7 +29,7 @@ interface TabDef {
 function tabsFor(d: Detail): TabDef[] {
   const caps = new Set(d.capabilities);
   const tabs: TabDef[] = [];
-  if (caps.has('tools')) tabs.push({ id: 'tools', label: d.kind === 'custom_mcp' ? 'Server' : 'Tools' });
+  if (caps.has('tools')) tabs.push({ id: 'tools', label: d.kind === 'custom_mcp' ? 'Server' : 'Configuration' });
   if (caps.has('messaging')) tabs.push({ id: 'messaging', label: 'Channels' });
   if (caps.has('alerts')) tabs.push({ id: 'alerts', label: 'Alerts' });
   if (caps.has('messaging') || caps.has('alerts')) tabs.push({ id: 'formatting', label: 'Formatting' });

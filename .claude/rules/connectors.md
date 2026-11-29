@@ -40,7 +40,10 @@ point at it through a nullable `connector_id`: `tool_instances`, `alert_source_i
   connector. Alert sources and integrations have no limit. `Reconcile` runs `splitExtraTools`:
   each tool after the first (lowest id) of a connector moves to a connector of its own (upgrade
   of pre-limit installs; nothing is deleted). UI Merge uses `mergePlan` and leaves extra tools in
-  place; the UI shows every integration of a merged messaging connector
+  place; the UI shows every integration of a merged messaging connector. The detail page's
+  "Configuration" tab (`ToolsSection`) is the one tool's settings form, open all the time (Save
+  keeps it open, Reset reloads the stored values); no list and no per-tool delete (delete or
+  "Move out" in Settings). A connector without a tool shows "Add tool"
 - list/detail DTOs carry no credentials. Status: `ok`, `connected`/`error` (MCP, from the gateway's
   `/mcp-servers/status`), `disabled`, `needs_setup` (no parts, or a messaging integration without
   channels), `unknown`. Webhook silence is not an error; `last_alert_at` is shown instead
