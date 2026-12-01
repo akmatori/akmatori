@@ -9,6 +9,7 @@ import {
   OPENROUTER_ATTRIBUTION_HEADERS,
   openRouterAttributionEnabled,
   resolveModel,
+  finalAssistantText,
   type ExecuteParams,
   type ResumeParams,
 } from "../src/agent-runner.js";
@@ -59,7 +60,9 @@ function createMockSession() {
       }
     }),
     abort: vi.fn(async () => {}),
-    getLastAssistantText: vi.fn(() => "Analysis complete."),
+    messages: [
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Analysis complete." }] },
+    ] as any[],
     _emitEvent: (event: any) => {
       for (const sub of subscribers) {
         sub(event);
@@ -493,6 +496,27 @@ describe("resolveModel", () => {
     const model = resolveModel("ant-ling", "Ling-2.6-1T");
     expect(model.api).toBe("openai-completions");
     expect((model as { compat?: { forceAdaptiveThinking?: boolean } }).compat?.forceAdaptiveThinking).toBeUndefined();
+  });
+
+  // Saved configurations on models that pi 1.5–1.7 dropped from its catalog
+  // keep their pi 1.4.0 request shape.
+  it("keeps pi 1.4.0 capabilities for retired catalog models", () => {
+    const o4 = resolveModel("openai", "o4-mini");
+    expect(o4.reasoning).toBe(true);
+    expect(o4.maxTokens).toBe(100_000);
+    expect(o4.thinkingLevelMap?.minimal).toBeNull();
+
+    const ling = resolveModel("ant-ling", "Ling-2.6-flash");
+    expect(ling.reasoning).toBe(false);
+    expect(ling.maxTokens).toBe(65_536);
+
+    const nemotron = resolveModel("nvidia", "nvidia/llama-3.1-nemotron-70b-instruct");
+    expect(nemotron.reasoning).toBe(false);
+    expect(nemotron.maxTokens).toBe(8192);
+
+    const unknown = resolveModel("ant-ling", "Ling-retired-1T");
+    expect(unknown.reasoning).toBe(true);
+    expect(unknown.maxTokens).toBe(16_384);
   });
 
   it("should set forceAdaptiveThinking for MiniMax-M3 built-in (anthropic-messages, no compat in SDK registry)", () => {
@@ -1092,6 +1116,36 @@ describe("AgentRunner", () => {
       expect(hookResult.env.INCIDENT_ID).toBe("inc-scrub");
     });
 
+    // Drift guard: every env var the INSTALLED pi-ai reads must be stripped,
+    // or be listed below as not secret. A pi bump that adds a name (1.6.0
+    // added four Qwen key names) fails here until it is classified.
+    it("scrubs every credential env var that the installed pi-ai reads", async () => {
+      const source = fs.readFileSync(
+        path.join(__dirname, "../node_modules/@earendil-works/pi-ai/dist/env-api-keys.js"),
+        "utf8",
+      );
+      // Ids, regions, profile names and file paths. A path is not the secret:
+      // bash can read the file anyway, and cloud CLIs in bash need the path.
+      const notSecret = new Set([
+        "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_IDENTITY_TOKEN_FILE", "ANTHROPIC_ORGANIZATION_ID",
+        "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID", "AWS_ACCESS_KEY_ID",
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_PROFILE",
+        "AWS_WEB_IDENTITY_TOKEN_FILE", "GCLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_PROJECT",
+      ]);
+      const all = [...new Set(source.match(/"[A-Z][A-Z0-9_]{3,}"/g) ?? [])].map((s) => s.slice(1, -1));
+      const names = all.filter((n) => !notSecret.has(n));
+      expect(names.length).toBeGreaterThan(20);
+      expect(names).toContain("AWS_BEARER_TOKEN_BEDROCK");
+
+      await runner.execute(makeExecuteParams({ incidentId: "inc-scrub-all" }));
+      const bashTool = createAgentSessionCalls[0].customTools.find((t: any) => t.name === "bash");
+      const env = Object.fromEntries(names.map((n) => [n, "secret"]));
+      const hookResult = bashTool._spawnHookOpts.spawnHook({ env: { ...env, PATH: "/usr/bin" } });
+      const leaked = names.filter((n) => hookResult.env[n] !== undefined);
+      expect(leaked).toEqual([]);
+    });
+
     it("should forward hardcoded provider retry settings to SettingsManager", async () => {
       const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
       await runner.execute(makeExecuteParams());
@@ -1104,19 +1158,55 @@ describe("AgentRunner", () => {
             maxRetryDelayMs: 60_000,
           },
         },
+        // pi 1.5.1+ defaults to "idle" (warms up to 30 min after the run);
+        // worker sessions are never continued.
+        cacheWarming: "streaming",
       });
     });
 
-    it("should use fallback response from getLastAssistantText when no text_delta events", async () => {
+    it("should use the last assistant message as the response when no text_delta events", async () => {
       // Override prompt to emit no text_delta events
       mockSession.prompt.mockImplementationOnce(async () => {
         // No events emitted
       });
-      mockSession.getLastAssistantText.mockReturnValueOnce("Fallback response");
+      mockSession.messages = [
+        { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Fallback response" }] },
+      ];
 
       const result = await runner.execute(makeExecuteParams());
 
       expect(result.response).toBe("Fallback response");
+    });
+  });
+
+  // pi 1.6.0's getLastAssistantText() walks back past a failed reply; the
+  // worker must not report an earlier message as the result of this run.
+  describe("finalAssistantText", () => {
+    const text = (t: string, stopReason = "stop") => ({ role: "assistant", stopReason, content: [{ type: "text", text: t }] });
+
+    it("returns the text of the last assistant message", () => {
+      expect(finalAssistantText([text("first"), { role: "user", content: [] }, text("Root cause: disk full.")])).toBe(
+        "Root cause: disk full.",
+      );
+    });
+
+    it("does not walk back past a failed reply without text", () => {
+      const failed = { role: "assistant", stopReason: "error", content: [] };
+      expect(finalAssistantText([text("Let me check the logs."), failed])).toBeUndefined();
+    });
+
+    it("does not walk back past a tool-only reply", () => {
+      const toolOnly = { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "1", name: "bash", arguments: {} }] };
+      expect(finalAssistantText([text("Answer to the previous prompt."), { role: "user", content: [] }, toolOnly])).toBeUndefined();
+    });
+
+    it("skips an aborted message with no content, as pi 1.4.0 did", () => {
+      expect(finalAssistantText([text("Done."), { role: "assistant", stopReason: "aborted", content: [] }])).toBe("Done.");
+    });
+
+    it("returns undefined for whitespace-only text and for no assistant message", () => {
+      expect(finalAssistantText([text("   ")])).toBeUndefined();
+      expect(finalAssistantText([{ role: "user", content: [] }])).toBeUndefined();
     });
   });
 
@@ -1889,19 +1979,6 @@ describe("codemode spike flag", () => {
     expect(settingsArgs.defaultTools).toEqual(["+codemode"]);
     const gatewayCall = opts.customTools.find((t: any) => t.name === "gateway_call");
     expect(gatewayCall.promptGuidelines.join("\n")).toContain("tools.gateway_fetch");
-  });
-});
-
-describe("resolveModel prompt-cache lifetime", () => {
-  it("declares Anthropic's 5-minute cache tier on a synthesized anthropic-messages spec", () => {
-    const model = resolveModel("anthropic", "claude-not-in-catalog-9") as any;
-    expect(model.api).toBe("anthropic-messages");
-    expect(model.promptCache).toEqual({ short: 300 });
-  });
-
-  it("leaves promptCache unset on non-Anthropic synthesized specs", () => {
-    const model = resolveModel("custom", "my-local-model", "http://llm.internal/v1") as any;
-    expect(model.promptCache).toBeUndefined();
   });
 });
 

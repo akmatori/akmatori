@@ -34,6 +34,8 @@ export interface SamplingModel {
   provider?: string;
   baseUrl?: string;
   compat?: { maxTokensField?: string };
+  /** The model's default output limit (pi sends it unless it had to lower it). */
+  maxTokens?: number;
 }
 
 /** Narrow pi-ai's `Model<Api>` (or anything else) to the fields we read. */
@@ -46,6 +48,7 @@ function toSamplingModel(model: unknown): SamplingModel {
     provider: typeof model.provider === "string" ? model.provider : undefined,
     baseUrl: typeof model.baseUrl === "string" ? model.baseUrl : undefined,
     compat: typeof maxTokensField === "string" ? { maxTokensField } : undefined,
+    maxTokens: typeof model.maxTokens === "number" ? model.maxTokens : undefined,
   };
 }
 
@@ -140,6 +143,19 @@ export function applySamplingToPayload(
     next[key] = value;
     changed = true;
   };
+  // pi lowers the output limit below the model's default in two cases: a
+  // prompt-cache warm (1 token, pi-ai `getCacheWarmingRequestOptions`) and a
+  // nearly full context window (pi-ai `clampMaxTokensToContext`). Then pi's
+  // value is a ceiling: the operator's max_tokens may lower it, never raise
+  // it, or a warm becomes a full, billed generation and a long run overflows
+  // the window. Otherwise the operator's value wins, as before.
+  const operatorMaxTokens = (current: unknown): number | undefined => {
+    if (p.max_tokens === undefined) return undefined;
+    if (typeof current === "number" && model.maxTokens !== undefined && current < model.maxTokens) {
+      return Math.min(p.max_tokens, current);
+    }
+    return p.max_tokens;
+  };
   const drop = (param: keyof SamplingParams, reason: string) => {
     if (p[param] === undefined) return;
     drops.push({ param, reason });
@@ -163,7 +179,7 @@ export function applySamplingToPayload(
       }
       // max_tokens is always present on this API (pi defaults it to
       // model.maxTokens), and is accepted alongside thinking.
-      set("max_tokens", p.max_tokens);
+      set("max_tokens", operatorMaxTokens(next.max_tokens));
       break;
     }
 
@@ -177,7 +193,7 @@ export function applySamplingToPayload(
             : "max_tokens" in next
               ? "max_tokens"
               : openAIMaxTokensField(model);
-        set(field, p.max_tokens);
+        set(field, operatorMaxTokens(next[field]));
       }
       // top_k is not part of the OpenAI chat-completions schema. Most
       // OpenAI-compatible self-hosted gateways (vLLM, NIM, Ant Ling) do accept
@@ -208,7 +224,7 @@ export function applySamplingToPayload(
         set("temperature", p.temperature);
         set("top_p", p.top_p);
       }
-      set("max_output_tokens", p.max_tokens);
+      set("max_output_tokens", operatorMaxTokens(next.max_output_tokens));
       drop("top_k", "the OpenAI Responses API has no top_k parameter");
       break;
     }
@@ -220,7 +236,8 @@ export function applySamplingToPayload(
       if (p.temperature !== undefined) config.temperature = p.temperature;
       if (p.top_p !== undefined) config.topP = p.top_p;
       if (p.top_k !== undefined) config.topK = p.top_k;
-      if (p.max_tokens !== undefined) config.maxOutputTokens = p.max_tokens;
+      const googleMax = operatorMaxTokens(config.maxOutputTokens);
+      if (googleMax !== undefined) config.maxOutputTokens = googleMax;
       next.config = config;
       changed = true;
       break;
@@ -230,7 +247,8 @@ export function applySamplingToPayload(
       const inference = isRecord(next.inferenceConfig) ? { ...next.inferenceConfig } : {};
       if (p.temperature !== undefined) inference.temperature = p.temperature;
       if (p.top_p !== undefined) inference.topP = p.top_p;
-      if (p.max_tokens !== undefined) inference.maxTokens = p.max_tokens;
+      const bedrockMax = operatorMaxTokens(inference.maxTokens);
+      if (bedrockMax !== undefined) inference.maxTokens = bedrockMax;
       next.inferenceConfig = inference;
       changed = true;
       // Bedrock routes model-specific knobs through a separate bag.
@@ -247,7 +265,7 @@ export function applySamplingToPayload(
     case "mistral-conversations": {
       set("temperature", p.temperature);
       set("top_p", p.top_p);
-      set("maxTokens", p.max_tokens);
+      set("maxTokens", operatorMaxTokens(next.maxTokens));
       drop("top_k", "the Mistral conversations API has no top_k parameter");
       break;
     }
