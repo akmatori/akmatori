@@ -1533,6 +1533,9 @@ func SetActiveLLMConfig(id uint) error {
 			if target.Provider == LLMProviderOpenAICodex {
 				return codexNotConfiguredError(target)
 			}
+			if target.APIKey != "" && target.Provider == LLMProviderCustom {
+				return ErrCustomBaseURLRequired
+			}
 			return fmt.Errorf("cannot activate a configuration without an API key")
 		}
 		if err := tx.Model(&LLMSettings{}).Where("active = ?", true).Update("active", false).Error; err != nil {
@@ -1596,6 +1599,9 @@ func SetFallbackLLMConfig(id uint) error {
 			if target.Provider == LLMProviderOpenAICodex {
 				return codexNotConfiguredError(target)
 			}
+			if target.APIKey != "" && target.Provider == LLMProviderCustom {
+				return ErrCustomBaseURLRequired
+			}
 			return ErrFallbackNoAPIKey
 		}
 		if err := tx.Model(&LLMSettings{}).Where("fallback = ?", true).Update("fallback", false).Error; err != nil {
@@ -1634,6 +1640,10 @@ var (
 	ErrFallbackKeyClear   = errors.New("cannot clear the API key on the fallback configuration; remove it as fallback first")
 	ErrCodexModelRequired = errors.New("a Codex subscription configuration requires a model")
 	ErrCodexNotConnected  = errors.New("connect ChatGPT before selecting a Codex subscription configuration")
+	// ErrCustomBaseURLRequired: a custom endpoint has no default URL. Without
+	// one the worker fails every request, so it cannot be the active or the
+	// fallback configuration.
+	ErrCustomBaseURLRequired = errors.New("a custom provider configuration requires a base URL")
 )
 
 // HasLLMProviderConfig reports whether any LLM config uses the provider.
@@ -1679,6 +1689,11 @@ func UpdateLLMSettings(id uint, updates map[string]interface{}) (*LLMSettings, e
 			if apiKey == "" && settings.Fallback {
 				return ErrFallbackKeyClear
 			}
+		}
+		// A custom config in use must keep its base URL (see IsConfigured).
+		if baseURL, ok := updates["base_url"].(string); ok && strings.TrimSpace(baseURL) == "" &&
+			settings.Provider == LLMProviderCustom && (settings.Active || settings.Fallback) {
+			return ErrCustomBaseURLRequired
 		}
 		if err := tx.Model(&settings).Updates(updates).Error; err != nil {
 			return err

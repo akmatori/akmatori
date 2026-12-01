@@ -343,6 +343,8 @@ func (h *APIHandler) updateLLMConfig(w http.ResponseWriter, r *http.Request, id 
 			api.RespondError(w, http.StatusNotFound, "LLM configuration not found")
 		} else if errors.Is(err, database.ErrFallbackKeyClear) {
 			api.RespondError(w, http.StatusBadRequest, "Cannot clear the API key on the fallback configuration; remove it as fallback first")
+		} else if errors.Is(err, database.ErrCustomBaseURLRequired) {
+			api.RespondError(w, http.StatusBadRequest, "Cannot clear the base URL of a custom provider configuration while it is active or the fallback")
 		} else if containsString(errMsg, "cannot clear") || containsString(errMsg, "active") {
 			api.RespondError(w, http.StatusBadRequest, "Cannot clear the API key on the active configuration")
 		} else if containsString(errMsg, "UNIQUE") || containsString(errMsg, "duplicate key") || containsString(errMsg, "unique") {
@@ -385,7 +387,7 @@ func (h *APIHandler) activateLLMConfig(w http.ResponseWriter, r *http.Request, i
 		errMsg := err.Error()
 		if containsString(errMsg, "not found") {
 			api.RespondError(w, http.StatusNotFound, "LLM configuration not found")
-		} else if errors.Is(err, database.ErrCodexModelRequired) || errors.Is(err, database.ErrCodexNotConnected) {
+		} else if errors.Is(err, database.ErrCodexModelRequired) || errors.Is(err, database.ErrCodexNotConnected) || errors.Is(err, database.ErrCustomBaseURLRequired) {
 			api.RespondError(w, http.StatusBadRequest, err.Error())
 		} else if containsString(errMsg, "cannot activate") || containsString(errMsg, "API key") {
 			api.RespondError(w, http.StatusBadRequest, "Cannot activate a configuration without an API key")
@@ -412,7 +414,7 @@ func (h *APIHandler) setFallbackLLMConfig(w http.ResponseWriter, r *http.Request
 	}
 	if err := database.SetFallbackLLMConfig(id); err != nil {
 		switch {
-		case errors.Is(err, database.ErrFallbackIsActive), errors.Is(err, database.ErrFallbackNoAPIKey), errors.Is(err, database.ErrCodexModelRequired), errors.Is(err, database.ErrCodexNotConnected):
+		case errors.Is(err, database.ErrFallbackIsActive), errors.Is(err, database.ErrFallbackNoAPIKey), errors.Is(err, database.ErrCodexModelRequired), errors.Is(err, database.ErrCodexNotConnected), errors.Is(err, database.ErrCustomBaseURLRequired):
 			api.RespondError(w, http.StatusBadRequest, err.Error())
 		case containsString(err.Error(), "not found"):
 			api.RespondError(w, http.StatusNotFound, "LLM configuration not found")

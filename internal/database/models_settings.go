@@ -245,10 +245,15 @@ func SetCodexConnected(connected bool) { codexConnected.Store(connected) }
 func CodexConnected() bool { return codexConnected.Load() }
 
 // IsConfigured reports whether the config can be used now: an API key, or
-// for Codex a model and a connected ChatGPT account on the worker.
+// for Codex a model and a connected ChatGPT account on the worker. A custom
+// endpoint also needs its base URL: pi has no catalog URL for it, so the
+// worker refuses to guess one.
 func (l *LLMSettings) IsConfigured() bool {
 	if l.Provider == LLMProviderOpenAICodex {
 		return l.Model != "" && CodexConnected()
+	}
+	if l.Provider == LLMProviderCustom && strings.TrimSpace(l.BaseURL) == "" {
+		return false
 	}
 	return l.APIKey != ""
 }

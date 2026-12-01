@@ -17,7 +17,7 @@ import { complete } from "@earendil-works/pi-ai/compat";
 import type { AssistantMessage, Context, Message } from "@earendil-works/pi-ai";
 import type { LLMSettings, ProxyConfig } from "./types.js";
 import { applyProxyConfig } from "./proxy.js";
-import { resolveModel } from "./agent-runner.js";
+import { isMissingBaseUrlError, resolveModel } from "./agent-runner.js";
 import { CODEX_PROVIDER, createCodexRuntime, isCodexAuthError, resolveCodexAccessToken } from "./codex-auth.js";
 import { createSamplingPayloadHook } from "./sampling.js";
 import {
@@ -352,7 +352,13 @@ export async function runOneshotWithFallback(params: OneshotFallbackParams): Pro
     return { text, used: usedInfo(primary) };
   } catch (err) {
     const errMsg = (err as Error)?.message ?? String(err);
-    if (!(isCodexAuthError(err) || isFallbackEligibleError(errMsg)) || params.signal?.aborted) {
+    // A missing base URL is a configuration error: never fall back on it,
+    // even when the model id in its message looks like a 5xx.
+    if (
+      isMissingBaseUrlError(err) ||
+      !(isCodexAuthError(err) || isFallbackEligibleError(errMsg)) ||
+      params.signal?.aborted
+    ) {
       primaryBreaker.releaseProbe(key);
       throw err;
     }

@@ -67,6 +67,17 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   OpenAI; `gemini-3-pro-preview`, `gemini-2.0-flash`, `meta/llama-3.*` on NIM are no longer in pi's
   catalog (they still resolve via the synthesized spec, cost reported as 0). Check
   `getBuiltinModels(provider)` from `@earendil-works/pi-ai/providers/all` before adding a picker id
+- **Synthesized spec base URL** (`synthesizedBaseUrl()`). The OpenAI client turns `""` into
+  `https://api.openai.com/v1` (Anthropic's into api.anthropic.com), so a catalog miss on
+  `ant-ling`/`nvidia`/`openrouter`/`minimax` with no operator base URL sent that provider's key and the
+  prompt to another vendor. Now: the SDK's own provider (`openai`, `anthropic`, `google`) keeps `""` —
+  the SDK default and its env overrides such as `GOOGLE_GEMINI_BASE_URL` still apply; any other
+  provider takes the URL of its catalog models with the same `api`, or `MissingBaseUrlError` is
+  thrown before any request. That error never triggers the fallback LLM (one-shot checks it before
+  the text classifier, which could match a model id such as `model-503`). Go mirrors it:
+  `IsConfigured()` is false for `custom` without a base URL, so such a config cannot be active or
+  fallback (`ErrCustomBaseURLRequired`). Test mocks of `getBuiltinModels()` return
+  `tests/catalog-fixture.ts`, not `[]`
 - Auth/model runtime: `ModelRuntime.create({modelsPath: null, allowModelNetwork: false})` +
   `setRuntimeApiKey(provider, key)` → pass `modelRuntime` to `createAgentSession`; key in-memory only
   (`RuntimeCredentials`, `$`-safe), `modelsPath: null` = parent uses explicit `model`. Since 0.84.0
