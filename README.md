@@ -32,7 +32,7 @@ infrastructure through real tools, and executes remediation behind approval gate
 
 ## Key Features
 
-- **Multi-LLM**: OpenAI, ChatGPT sign-in for Codex subscriptions, Anthropic, Google, OpenRouter, NVIDIA NIM, MiniMax, Ant Ling, or any OpenAI-compatible on-prem endpoint (GLM, Kimi, Mistral, LLaMA, …)
+- **Multi-LLM**: OpenAI, ChatGPT sign-in for Codex subscriptions, Anthropic, Google, OpenRouter, or any OpenAI-compatible on-prem endpoint (GLM, Kimi, Mistral, LLaMA, …)
 - **Multi-source alert ingestion**: Alertmanager, PagerDuty, Grafana, Datadog, and Zabbix webhooks, plus Slack channel monitoring
 - **Agentic investigation**: every incident runs a full agent session that searches your runbooks and cross-incident memory before it touches infrastructure
 - **Approval-gated remediation**: risky actions become proposals you approve in the UI or Slack before anything executes
@@ -57,9 +57,6 @@ infrastructure through real tools, and executes remediation behind approval gate
 | **Anthropic** | Claude Fable 5.1 / 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Opus 4.8 / 4.7, Sonnet 4.6, Haiku 4.5 |
 | **Google** | Gemini 3.1 Pro Preview, Gemini 3.5 – 3.8 Flash, Gemini 3.1 Flash Lite, Gemini 3 Pro / Flash Preview, Gemini 2.5 Pro / Flash, 2.0 Flash |
 | **OpenRouter** | 100+ models from every major lab |
-| **NVIDIA NIM** | Llama 3.3 / 3.1 70B Instruct, Nemotron 3 Ultra, Nemotron 3.5 Lightning, Nemotron 3 Nano / Nano Omni, Llama 3.1 Nemotron 70B |
-| **MiniMax** | MiniMax M3, M2.7, M2.7-highspeed |
-| **Ant Ling** | Ling-2.6-1T, Ling-2.6-flash, Ring-2.6-1T |
 | **Custom / On-prem** | Any OpenAI-compatible endpoint (GLM, Kimi, Mistral, LLaMA, vLLM, …) |
 
 Model lists track the in-app picker. API-key providers also accept custom model IDs.

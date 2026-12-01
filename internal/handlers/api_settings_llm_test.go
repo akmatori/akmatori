@@ -244,6 +244,41 @@ func TestHandleLLMSettings_Create_ValidationErrors(t *testing.T) {
 	}
 }
 
+// Retired providers cannot be used for a new config, but an existing keyed
+// config on one can still be edited (key rotation) and activated.
+func TestHandleLLMSettings_RetiredProviders(t *testing.T) {
+	for _, p := range database.RetiredLLMProviders() {
+		t.Run(string(p), func(t *testing.T) {
+			h := setupLLMHandlerTest(t)
+
+			body := fmt.Sprintf(`{"provider":%q,"name":"new","api_key":"k"}`, p)
+			req := httptest.NewRequest(http.MethodPost, "/api/settings/llm", bytes.NewBufferString(body))
+			w := httptest.NewRecorder()
+			h.handleLLMSettings(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("create: expected 400, got %d: %s", w.Code, w.Body.String())
+			}
+
+			seedLLMConfig(t, "Current", database.LLMProviderOpenAI, true)
+			legacy := seedLLMConfig(t, "Legacy", p, false)
+
+			req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/settings/llm/%d", legacy.ID), bytes.NewBufferString(`{"api_key":"rotated"}`))
+			w = httptest.NewRecorder()
+			h.handleLLMSettingsByID(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("update: expected 200, got %d: %s", w.Code, w.Body.String())
+			}
+
+			req = httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/settings/llm/%d/activate", legacy.ID), nil)
+			w = httptest.NewRecorder()
+			h.handleLLMSettingsByID(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("activate: expected 200, got %d: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
 func TestHandleLLMSettings_Create_NameConflict(t *testing.T) {
 	h := setupLLMHandlerTest(t)
 	seedLLMConfig(t, "Existing", database.LLMProviderOpenAI, false)

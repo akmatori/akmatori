@@ -345,9 +345,10 @@ func TestIsValidLLMProvider(t *testing.T) {
 		{"google", true},
 		{"openrouter", true},
 		{"custom", true},
-		{"nvidia", true},
-		{"minimax", true},
-		{"ant-ling", true},
+		{"openai-codex", true},
+		{"nvidia", false},
+		{"minimax", false},
+		{"ant-ling", false},
 		{"invalid", false},
 		{"", false},
 		{"OpenAI", false},
@@ -413,8 +414,13 @@ func TestIsValidThinkingLevel(t *testing.T) {
 
 func TestValidLLMProviders(t *testing.T) {
 	providers := ValidLLMProviders()
-	if len(providers) != 9 {
-		t.Errorf("expected 9 providers, got %d", len(providers))
+	if len(providers) != 6 {
+		t.Errorf("expected 6 providers, got %d", len(providers))
+	}
+	for _, retired := range RetiredLLMProviders() {
+		if IsValidLLMProvider(string(retired)) {
+			t.Errorf("retired provider %q is still valid for new configs", retired)
+		}
 	}
 }
 

@@ -9,7 +9,9 @@ analyzes them with multi-provider LLM agents, and can execute remediation throug
 - Backend: Go 1.25 · Database: PostgreSQL 16 + GORM
 - Agent Worker: Node.js 22+ / TypeScript with `@earendil-works/pi-coding-agent` (`v1.7.0`)
 - Frontend: React 19 + TypeScript + Vite + Tailwind
-- LLM providers: Anthropic, OpenAI, Google, OpenRouter, NVIDIA NIM, MiniMax, Ant Ling, custom/on-prem
+- LLM providers: Anthropic, OpenAI, Codex subscription, Google, OpenRouter, custom/on-prem.
+  NVIDIA NIM, MiniMax, Ant Ling are retired (`RetiredLLMProviders`): no new configs, no seeding,
+  existing keyed configs still run
 
 ## Repository Layout
 
