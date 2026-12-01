@@ -11,11 +11,11 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "^1.4.0",
-    "@earendil-works/pi-ai": "^1.4.0",
-    "@earendil-works/pi-coding-agent": "^1.4.0",
+    "@earendil-works/pi-agent-core": "^1.7.0",
+    "@earendil-works/pi-ai": "^1.7.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
     "typebox": "^1.1.24",
-    "undici": "^8.12.3",
+    "undici": "8.12.4",
     "ws": "^8.18.0"
   },
   "devDependencies": {
@@ -27,8 +27,5 @@
   },
   "engines": {
     "node": ">=22.19.0"
-  },
-  "overrides": {
-    "undici": "$undici"
   }
 }

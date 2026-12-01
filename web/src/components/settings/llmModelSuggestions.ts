@@ -105,9 +105,12 @@ export const MODEL_SUGGESTIONS: Record<LLMProvider, { value: string; label: stri
     { value: 'MiniMax-M2.7-highspeed', label: 'MiniMax-M2.7-highspeed (Fast)' },
   ],
   'ant-ling': [
-    { value: 'Ling-2.6-1T', label: 'Ling-2.6-1T (Recommended)' },
-    { value: 'Ling-2.6-flash', label: 'Ling-2.6-flash (Fast)' },
-    { value: 'Ring-2.6-1T', label: 'Ring-2.6-1T' },
+    // pi-ai 1.7.0 catalog: Ling 2.6 ids are gone (vendor retired Ring-2.6-1T);
+    // Ling-3.1-flash is pi's default for the provider.
+    { value: 'Ling-3.1-flash', label: 'Ling-3.1-flash (Recommended)' },
+    { value: 'Ling-3.2-flash', label: 'Ling-3.2-flash' },
+    { value: 'Ling-3.0-flash', label: 'Ling-3.0-flash' },
+    { value: 'Ling-3.0-tiny', label: 'Ling-3.0-tiny (Fast)' },
   ],
   custom: [],
 };

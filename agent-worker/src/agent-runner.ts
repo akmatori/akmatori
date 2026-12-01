@@ -257,6 +257,31 @@ export interface UsageTotals {
   costUsd: number;
 }
 
+/**
+ * Text of the LAST assistant message (an aborted message with no content is
+ * skipped), or undefined when it has no text. This is the pi 1.4.0 rule of
+ * `getLastAssistantText()`. pi 1.6.0 changed that method to walk back past a
+ * failed, aborted or tool-only reply to an earlier message with text, so a
+ * run that ended in an error would report interim text ("Let me check…") or,
+ * on a continued session, an answer to an earlier prompt as its result.
+ */
+export function finalAssistantText(
+  messages: ReadonlyArray<{ role: string; stopReason?: string; content?: unknown }>,
+): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role !== "assistant") continue;
+    const content = Array.isArray(msg.content) ? msg.content : [];
+    if (msg.stopReason === "aborted" && content.length === 0) continue;
+    const text = content
+      .filter((c): c is { type: "text"; text: string } => c?.type === "text" && typeof c.text === "string")
+      .map((c) => c.text)
+      .join("");
+    return text.trim() || undefined;
+  }
+  return undefined;
+}
+
 export function addUsage(totals: UsageTotals, usage: RunUsage): void {
   totals.totalTokens += usage.totalTokens ?? 0;
   totals.input += usage.input ?? 0;
@@ -458,9 +483,10 @@ function resolveModelSpec(
   //   (e.g. minimax, on-prem Anthropic-compatible endpoints). The flag tells pi-ai to
   //   use the adaptive thinking wire format even when the model is not in the built-in
   //   registry.
-  // - Mirror ant-ling's built-in compat for unknown models: the endpoint uses
-  //   reasoning: { effort } (not flat reasoning_effort) and rejects OpenAI-specific
-  //   fields like store, developer role, and prompt_cache_retention.
+  // - Mirror ant-ling's built-in compat for unknown models (pi 1.7.0: the
+  //   DeepSeek-style `thinking` wire format; "ant-ling" is now only a
+  //   deprecated alias of it). The endpoint rejects OpenAI-specific fields
+  //   like store, developer role, and prompt_cache_retention.
   // - Send instructions as role "system" on custom endpoints. pi-ai sends
   //   "developer" for a reasoning model on any URL it does not recognize, and
   //   OpenAI-compatible gateways (vLLM/SGLang chat templates) can drop that
@@ -481,7 +507,7 @@ function resolveModelSpec(
     compatFlags.supportsReasoningEffort = false;
     compatFlags.maxTokensField = "max_tokens";
     compatFlags.supportsLongCacheRetention = false;
-    compatFlags.thinkingFormat = "ant-ling";
+    compatFlags.thinkingFormat = "deepseek";
   }
   if (apiType === "anthropic-messages" && ADAPTIVE_THINKING_REQUIRED_PROVIDERS.has(provider)) {
     compatFlags.forceAdaptiveThinking = true;
@@ -502,11 +528,9 @@ function resolveModelSpec(
     contextWindow: 128_000,
     maxTokens: 16_384,
     ...(compat ? { compat } : {}),
-    // pi's prompt-cache warming (default `cacheWarming: "streaming"`, 0.86.0+)
-    // only acts on models that declare a cache lifetime. Built-in Anthropic
-    // models carry one; a synthesized spec for an unlisted Claude id would
-    // silently opt out, so declare Anthropic's 5-minute tier here.
-    ...(apiType === "anthropic-messages" ? { promptCache: { short: 300 } } : {}),
+    // No `promptCache`: pi warms a cache only when the model's prices show
+    // the warm pays for itself, and a synthesized spec costs 0, so it would
+    // never warm anyway (pi 1.7.0 `evaluateCacheWarming`).
   } as Model<any>;
 }
 // ---------------------------------------------------------------------------
@@ -573,7 +597,23 @@ const AKMATORI_CUSTOM_API_KEY_ENV = "AKMATORI_CUSTOM_PROVIDER_API_KEY" as const;
  * populate it, but we must still strip it at the bash boundary so it cannot be
  * read back out through tool output.
  */
-const EXTRA_CREDENTIAL_ENV_VARS: readonly string[] = ["ANTHROPIC_AUTH_TOKEN"];
+const EXTRA_CREDENTIAL_ENV_VARS: readonly string[] = [
+  "ANTHROPIC_AUTH_TOKEN",
+  // Every other credential env var pi-ai 1.7.0 reads (dist/env-api-keys.js),
+  // also for providers Akmatori does not configure: an operator may set any of
+  // them on the container. tests/agent-runner.test.ts fails when a pi bump
+  // adds a name that is missing here.
+  "AI_GATEWAY_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "AWS_SECRET_ACCESS_KEY", "AZURE_OPENAI_API_KEY",
+  "BASETEN_API_KEY", "CEREBRAS_API_KEY", "CLOUDFLARE_API_KEY", "COPILOT_GITHUB_TOKEN",
+  "DEEPSEEK_API_KEY", "FIREWORKS_API_KEY", "GOOGLE_CLOUD_API_KEY", "GROQ_API_KEY", "HF_TOKEN",
+  "KIMI_API_KEY", "META_API_KEY", "MINIMAX_CN_API_KEY", "MISTRAL_API_KEY", "MOONSHOT_API_KEY",
+  "OPENCODE_API_KEY", "QWEN_TOKEN_PLAN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY",
+  "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+  "QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "RADIUS_API_KEY",
+  "TOGETHER_API_KEY", "TYPESAFE_API_KEY", "XAI_API_KEY", "XIAOMI_API_KEY",
+  "XIAOMI_TOKEN_PLAN_AMS_API_KEY", "XIAOMI_TOKEN_PLAN_CN_API_KEY", "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+  "ZAI_API_KEY", "ZAI_CODING_CN_API_KEY",
+];
 
 /**
  * Env var names that may carry a provider API key in this process. Bash
@@ -950,6 +990,12 @@ export class AgentRunner {
     }
     const settingsManager = SettingsManager.inMemory({
       retry: { provider: DEFAULT_PROVIDER_RETRY },
+      // pi 1.5.1 changed the default to "idle": it keeps warming the prompt
+      // cache for up to 30 minutes AFTER the run, in case the user continues.
+      // A worker session is never continued, so those warms are paid for
+      // nothing — and they arrive after we stop counting usage. "streaming"
+      // warms only while the run is in progress (long tool calls).
+      cacheWarming: "streaming",
       // `+codemode` adds pi's codemode tool to the default built-in set
       // without touching the rest (0.99.0 `+name` syntax); customTools are
       // unaffected by defaultTools since 0.84.2.
@@ -1200,7 +1246,7 @@ export class AgentRunner {
       // "I'll investigate...", "Let me gather data...") which pollutes the
       // response field. We only want the last assistant message — the actual
       // investigation summary.
-      const finalResponse = session.getLastAssistantText() ?? responseText;
+      const finalResponse = finalAssistantText(session.messages) ?? responseText;
 
       return {
         session_id: session.sessionId,

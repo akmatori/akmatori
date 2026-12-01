@@ -9,6 +9,7 @@ import {
   OPENROUTER_ATTRIBUTION_HEADERS,
   openRouterAttributionEnabled,
   resolveModel,
+  finalAssistantText,
   type ExecuteParams,
   type ResumeParams,
 } from "../src/agent-runner.js";
@@ -59,7 +60,9 @@ function createMockSession() {
       }
     }),
     abort: vi.fn(async () => {}),
-    getLastAssistantText: vi.fn(() => "Analysis complete."),
+    messages: [
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Analysis complete." }] },
+    ] as any[],
     _emitEvent: (event: any) => {
       for (const sub of subscribers) {
         sub(event);
@@ -1092,6 +1095,27 @@ describe("AgentRunner", () => {
       expect(hookResult.env.INCIDENT_ID).toBe("inc-scrub");
     });
 
+    // Drift guard: every credential env var the INSTALLED pi-ai reads must be
+    // stripped. A pi bump that adds one (1.6.0 added four Qwen key names)
+    // fails here until the list in agent-runner.ts is extended.
+    it("scrubs every credential env var that the installed pi-ai reads", async () => {
+      const source = fs.readFileSync(
+        path.join(__dirname, "../node_modules/@earendil-works/pi-ai/dist/env-api-keys.js"),
+        "utf8",
+      );
+      const names = [...new Set(source.match(/"[A-Z][A-Z0-9_]*(?:API_KEY|_TOKEN|SECRET_ACCESS_KEY)"/g) ?? [])].map((s) =>
+        s.slice(1, -1),
+      );
+      expect(names.length).toBeGreaterThan(20);
+
+      await runner.execute(makeExecuteParams({ incidentId: "inc-scrub-all" }));
+      const bashTool = createAgentSessionCalls[0].customTools.find((t: any) => t.name === "bash");
+      const env = Object.fromEntries(names.map((n) => [n, "secret"]));
+      const hookResult = bashTool._spawnHookOpts.spawnHook({ env: { ...env, PATH: "/usr/bin" } });
+      const leaked = names.filter((n) => hookResult.env[n] !== undefined);
+      expect(leaked).toEqual([]);
+    });
+
     it("should forward hardcoded provider retry settings to SettingsManager", async () => {
       const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
       await runner.execute(makeExecuteParams());
@@ -1104,19 +1128,55 @@ describe("AgentRunner", () => {
             maxRetryDelayMs: 60_000,
           },
         },
+        // pi 1.5.1+ defaults to "idle" (warms up to 30 min after the run);
+        // worker sessions are never continued.
+        cacheWarming: "streaming",
       });
     });
 
-    it("should use fallback response from getLastAssistantText when no text_delta events", async () => {
+    it("should use the last assistant message as the response when no text_delta events", async () => {
       // Override prompt to emit no text_delta events
       mockSession.prompt.mockImplementationOnce(async () => {
         // No events emitted
       });
-      mockSession.getLastAssistantText.mockReturnValueOnce("Fallback response");
+      mockSession.messages = [
+        { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Fallback response" }] },
+      ];
 
       const result = await runner.execute(makeExecuteParams());
 
       expect(result.response).toBe("Fallback response");
+    });
+  });
+
+  // pi 1.6.0's getLastAssistantText() walks back past a failed reply; the
+  // worker must not report an earlier message as the result of this run.
+  describe("finalAssistantText", () => {
+    const text = (t: string, stopReason = "stop") => ({ role: "assistant", stopReason, content: [{ type: "text", text: t }] });
+
+    it("returns the text of the last assistant message", () => {
+      expect(finalAssistantText([text("first"), { role: "user", content: [] }, text("Root cause: disk full.")])).toBe(
+        "Root cause: disk full.",
+      );
+    });
+
+    it("does not walk back past a failed reply without text", () => {
+      const failed = { role: "assistant", stopReason: "error", content: [] };
+      expect(finalAssistantText([text("Let me check the logs."), failed])).toBeUndefined();
+    });
+
+    it("does not walk back past a tool-only reply", () => {
+      const toolOnly = { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "1", name: "bash", arguments: {} }] };
+      expect(finalAssistantText([text("Answer to the previous prompt."), { role: "user", content: [] }, toolOnly])).toBeUndefined();
+    });
+
+    it("skips an aborted message with no content, as pi 1.4.0 did", () => {
+      expect(finalAssistantText([text("Done."), { role: "assistant", stopReason: "aborted", content: [] }])).toBe("Done.");
+    });
+
+    it("returns undefined for whitespace-only text and for no assistant message", () => {
+      expect(finalAssistantText([text("   ")])).toBeUndefined();
+      expect(finalAssistantText([{ role: "user", content: [] }])).toBeUndefined();
     });
   });
 
@@ -1889,19 +1949,6 @@ describe("codemode spike flag", () => {
     expect(settingsArgs.defaultTools).toEqual(["+codemode"]);
     const gatewayCall = opts.customTools.find((t: any) => t.name === "gateway_call");
     expect(gatewayCall.promptGuidelines.join("\n")).toContain("tools.gateway_fetch");
-  });
-});
-
-describe("resolveModel prompt-cache lifetime", () => {
-  it("declares Anthropic's 5-minute cache tier on a synthesized anthropic-messages spec", () => {
-    const model = resolveModel("anthropic", "claude-not-in-catalog-9") as any;
-    expect(model.api).toBe("anthropic-messages");
-    expect(model.promptCache).toEqual({ short: 300 });
-  });
-
-  it("leaves promptCache unset on non-Anthropic synthesized specs", () => {
-    const model = resolveModel("custom", "my-local-model", "http://llm.internal/v1") as any;
-    expect(model.promptCache).toBeUndefined();
   });
 });
 

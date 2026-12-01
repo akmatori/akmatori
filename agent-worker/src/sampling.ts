@@ -114,6 +114,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+/** The output limit pi sets on a prompt-cache warm request. */
+export const WARM_REQUEST_MAX_TOKENS = 1;
+
 /**
  * Inject the configured sampling parameters into a provider request payload.
  *
@@ -140,6 +143,11 @@ export function applySamplingToPayload(
     next[key] = value;
     changed = true;
   };
+  // pi's prompt-cache warm repeats the last request with an output limit of
+  // exactly 1 token (pi-ai `getCacheWarmingRequestOptions`). The operator's
+  // max_tokens must not turn that refresh into a full, billed generation.
+  const operatorMaxTokens = (current: unknown): number | undefined =>
+    current === WARM_REQUEST_MAX_TOKENS ? undefined : p.max_tokens;
   const drop = (param: keyof SamplingParams, reason: string) => {
     if (p[param] === undefined) return;
     drops.push({ param, reason });
@@ -163,7 +171,7 @@ export function applySamplingToPayload(
       }
       // max_tokens is always present on this API (pi defaults it to
       // model.maxTokens), and is accepted alongside thinking.
-      set("max_tokens", p.max_tokens);
+      set("max_tokens", operatorMaxTokens(next.max_tokens));
       break;
     }
 
@@ -177,7 +185,7 @@ export function applySamplingToPayload(
             : "max_tokens" in next
               ? "max_tokens"
               : openAIMaxTokensField(model);
-        set(field, p.max_tokens);
+        set(field, operatorMaxTokens(next[field]));
       }
       // top_k is not part of the OpenAI chat-completions schema. Most
       // OpenAI-compatible self-hosted gateways (vLLM, NIM, Ant Ling) do accept
@@ -208,7 +216,7 @@ export function applySamplingToPayload(
         set("temperature", p.temperature);
         set("top_p", p.top_p);
       }
-      set("max_output_tokens", p.max_tokens);
+      set("max_output_tokens", operatorMaxTokens(next.max_output_tokens));
       drop("top_k", "the OpenAI Responses API has no top_k parameter");
       break;
     }
@@ -220,7 +228,8 @@ export function applySamplingToPayload(
       if (p.temperature !== undefined) config.temperature = p.temperature;
       if (p.top_p !== undefined) config.topP = p.top_p;
       if (p.top_k !== undefined) config.topK = p.top_k;
-      if (p.max_tokens !== undefined) config.maxOutputTokens = p.max_tokens;
+      const googleMax = operatorMaxTokens(config.maxOutputTokens);
+      if (googleMax !== undefined) config.maxOutputTokens = googleMax;
       next.config = config;
       changed = true;
       break;
@@ -230,7 +239,8 @@ export function applySamplingToPayload(
       const inference = isRecord(next.inferenceConfig) ? { ...next.inferenceConfig } : {};
       if (p.temperature !== undefined) inference.temperature = p.temperature;
       if (p.top_p !== undefined) inference.topP = p.top_p;
-      if (p.max_tokens !== undefined) inference.maxTokens = p.max_tokens;
+      const bedrockMax = operatorMaxTokens(inference.maxTokens);
+      if (bedrockMax !== undefined) inference.maxTokens = bedrockMax;
       next.inferenceConfig = inference;
       changed = true;
       // Bedrock routes model-specific knobs through a separate bag.
@@ -247,7 +257,7 @@ export function applySamplingToPayload(
     case "mistral-conversations": {
       set("temperature", p.temperature);
       set("top_p", p.top_p);
-      set("maxTokens", p.max_tokens);
+      set("maxTokens", operatorMaxTokens(next.maxTokens));
       drop("top_k", "the Mistral conversations API has no top_k parameter");
       break;
     }

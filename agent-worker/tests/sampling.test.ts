@@ -181,6 +181,29 @@ describe("applySamplingToPayload", () => {
     });
   });
 
+  // pi's prompt-cache warm repeats the last request with a 1-token limit; the
+  // operator's max_tokens must not turn it into a full generation.
+  describe("cache-warm requests keep their 1-token limit", () => {
+    const params = { temperature: 0.2, max_tokens: 8192 };
+    it.each([
+      ["anthropic-messages", { max_tokens: 1 }, (p: any) => p.max_tokens],
+      ["openai-completions", { max_completion_tokens: 1 }, (p: any) => p.max_completion_tokens],
+      ["openai-completions", { max_tokens: 1 }, (p: any) => p.max_tokens],
+      ["openai-responses", { max_output_tokens: 1 }, (p: any) => p.max_output_tokens],
+      ["google-generative-ai", { config: { maxOutputTokens: 1 } }, (p: any) => p.config.maxOutputTokens],
+      ["bedrock-converse-stream", { inferenceConfig: { maxTokens: 1 } }, (p: any) => p.inferenceConfig.maxTokens],
+      ["mistral-conversations", { maxTokens: 1 }, (p: any) => p.maxTokens],
+    ])("%s %j", (api, warm, limit) => {
+      const { payload } = applySamplingToPayload({ model: "m", ...warm }, params, { api, provider: "x" });
+      expect(limit(payload)).toBe(1);
+    });
+
+    it("still applies max_tokens to a normal request", () => {
+      const { payload } = applySamplingToPayload({ model: "m", max_tokens: 4096 }, params, { api: "anthropic-messages" });
+      expect((payload as any).max_tokens).toBe(8192);
+    });
+  });
+
   it("reports every parameter as dropped for an unmapped API", () => {
     const { payload, drops } = applySamplingToPayload(
       { anything: true },

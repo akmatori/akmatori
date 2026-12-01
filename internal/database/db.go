@@ -269,6 +269,12 @@ func runMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Ant Ling rows still on the old seeded default (no longer in pi's
+	// catalog since pi 1.7.0) move to the new default when never configured.
+	if err := migrateAntLingDefaultModel(db); err != nil {
+		return err
+	}
+
 	// Backfill alert rows for pre-existing alert-sourced incidents.
 	if err := migrateBackfillAlerts(db); err != nil {
 		return err
@@ -713,6 +719,38 @@ func migrateOpenRouterDashFormModels(db *gorm.DB) error {
 	return nil
 }
 
+// antLingRetiredDefault is the Ant Ling model older releases seeded. pi 1.7.0
+// dropped it from its catalog and made Ling-3.1-flash the provider default;
+// the vendor retired the Ring-2.6-1T sibling.
+const (
+	antLingRetiredDefault = "Ling-2.6-1T"
+	antLingDefault        = "Ling-3.1-flash"
+)
+
+// migrateAntLingDefaultModel moves Ant Ling rows that still hold the old
+// seeded default and were never configured (no API key) to the new default.
+// A configured row keeps the model its operator chose; it only gets a
+// startup warning. Idempotent.
+func migrateAntLingDefaultModel(db *gorm.DB) error {
+	result := db.Model(&LLMSettings{}).
+		Where("provider = ? AND model = ? AND (api_key IS NULL OR api_key = '')", LLMProviderAntLing, antLingRetiredDefault).
+		Update("model", antLingDefault)
+	if result.Error != nil {
+		return fmt.Errorf("migrate ant-ling default model: %w", result.Error)
+	}
+	if result.RowsAffected > 0 {
+		slog.Info("migrated ant-ling default model", "from", antLingRetiredDefault, "to", antLingDefault, "rows", result.RowsAffected)
+	}
+	var configured int64
+	if err := db.Model(&LLMSettings{}).
+		Where("provider = ? AND model IN ? AND api_key <> ''", LLMProviderAntLing, []string{antLingRetiredDefault, "Ling-2.6-flash", "Ring-2.6-1T"}).
+		Count(&configured).Error; err == nil && configured > 0 {
+		slog.Warn("an Ant Ling configuration uses a Ling 2.6 model that is no longer in the model catalog; requests may fail at the vendor",
+			"rows", configured, "suggested_model", antLingDefault)
+	}
+	return nil
+}
+
 // InitializeDefaults creates default records if they don't exist
 func InitializeDefaults() error {
 	slog.Info("initializing default database records")
@@ -808,7 +846,7 @@ var defaultModelsPerProvider = map[LLMProvider]string{
 	LLMProviderCustom:     "",
 	LLMProviderNvidiaNIM:  "meta/llama-3.3-70b-instruct",
 	LLMProviderMiniMax:    "MiniMax-M3",
-	LLMProviderAntLing:    "Ling-2.6-1T",
+	LLMProviderAntLing:    antLingDefault,
 }
 
 // seedLLMProviders ensures one row per API-key provider exists in the llm_settings table.
