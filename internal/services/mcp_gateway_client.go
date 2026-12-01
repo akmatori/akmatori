@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/akmatori/akmatori/internal/database"
@@ -108,7 +110,9 @@ func (c *MCPGatewayClient) Status(ctx context.Context) (map[uint]MCPServerRuntim
 	return out, nil
 }
 
-// GatewayToolParam is one parameter of a registered gateway tool.
+// GatewayToolParam is one parameter of a registered gateway tool, reduced to
+// what the connected-tools skill shows: a type label, the enum values and the
+// array item type.
 type GatewayToolParam struct {
 	Type        string   `json:"type"`
 	Description string   `json:"description,omitempty"`
@@ -116,6 +120,83 @@ type GatewayToolParam struct {
 	Items       *struct {
 		Type string `json:"type"`
 	} `json:"items,omitempty"`
+}
+
+// UnmarshalJSON accepts any JSON Schema of an external MCP server: a type
+// array (["string","null"]) or an anyOf / oneOf of simple types becomes
+// "string|null", and enum values that are not strings are kept as their JSON
+// text. Parts that do not fit are left out; they are never an error, so one
+// rich schema cannot hide a server's functions from the skill.
+func (p *GatewayToolParam) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Type        json.RawMessage   `json:"type"`
+		Description json.RawMessage   `json:"description"`
+		Enum        []json.RawMessage `json:"enum"`
+		Items       json.RawMessage   `json:"items"`
+		AnyOf       []json.RawMessage `json:"anyOf"`
+		OneOf       []json.RawMessage `json:"oneOf"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if !errors.As(err, &typeErr) {
+			return err
+		}
+	}
+	*p = GatewayToolParam{Type: schemaTypeLabel(raw.Type, raw.AnyOf, raw.OneOf)}
+	_ = json.Unmarshal(raw.Description, &p.Description)
+	for _, v := range raw.Enum {
+		var s string
+		if !bytes.Equal(bytes.TrimSpace(v), []byte("null")) && json.Unmarshal(v, &s) == nil {
+			p.Enum = append(p.Enum, s)
+		} else {
+			p.Enum = append(p.Enum, string(bytes.TrimSpace(v)))
+		}
+	}
+	var items struct {
+		Type  json.RawMessage   `json:"type"`
+		AnyOf []json.RawMessage `json:"anyOf"`
+		OneOf []json.RawMessage `json:"oneOf"`
+	}
+	if len(raw.Items) > 0 && json.Unmarshal(raw.Items, &items) == nil {
+		if t := schemaTypeLabel(items.Type, items.AnyOf, items.OneOf); t != "" {
+			p.Items = &struct {
+				Type string `json:"type"`
+			}{Type: t}
+		}
+	}
+	return nil
+}
+
+// schemaTypeLabel renders a JSON Schema "type" (a string or an array of
+// strings), or else the types of anyOf / oneOf branches, as "a|b".
+func schemaTypeLabel(typ json.RawMessage, anyOf, oneOf []json.RawMessage) string {
+	var one string
+	if json.Unmarshal(typ, &one) == nil {
+		return one
+	}
+	var many []string
+	if json.Unmarshal(typ, &many) == nil {
+		return strings.Join(many, "|")
+	}
+	branches := anyOf
+	if len(branches) == 0 {
+		branches = oneOf
+	}
+	var labels []string
+	for _, b := range branches {
+		var branch struct {
+			Type json.RawMessage `json:"type"`
+		}
+		if json.Unmarshal(b, &branch) != nil {
+			return ""
+		}
+		t := schemaTypeLabel(branch.Type, nil, nil)
+		if t == "" {
+			return ""
+		}
+		labels = append(labels, t)
+	}
+	return strings.Join(labels, "|")
 }
 
 // GatewayTool is one registered gateway tool with its input schema.
@@ -146,7 +227,10 @@ func (c *MCPGatewayClient) NamespaceTools(ctx context.Context, namespace string)
 	var body struct {
 		Tools []GatewayTool `json:"tools"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&body); err != nil {
+	// One namespace is one MCP server, whose tools/list the gateway caps at
+	// 10 MiB and serves with the schemas unchanged; JSON escaping of <, > and
+	// & can grow it, so leave room above that cap.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&body); err != nil {
 		return nil, fmt.Errorf("decode MCP gateway registry: %w", err)
 	}
 	return body.Tools, nil
