@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -205,6 +206,51 @@ func TestParamTypeLabel(t *testing.T) {
 		if got := paramTypeLabel(c.p); got != c.want {
 			t.Errorf("paramTypeLabel = %q, want %q", got, c.want)
 		}
+	}
+}
+
+// TestGatewayTool_DecodesRichSchemas covers issue #116 on the API side: the
+// gateway now passes external MCP schemas through unchanged, so the registry
+// response can hold any valid JSON Schema. One rich parameter must not fail
+// the decode of the whole namespace.
+func TestGatewayTool_DecodesRichSchemas(t *testing.T) {
+	body := `{"tools":[{"name":"sentry.get_monitor_details","description":"d","input_schema":{
+		"type":"object","additionalProperties":false,"required":["monitorSlug"],
+		"properties":{
+			"monitorSlug":{"type":"string"},
+			"projectSlugOrId":{"type":["string","null"],"default":null},
+			"limit":{"type":"integer","enum":[10,50]},
+			"tags":{"type":"array","items":{"type":["string","null"]}},
+			"cursor":{"anyOf":[{"type":"string"},{"type":"null"}]},
+			"filter":{"type":"object","properties":{"a":{"type":"string"}}},
+			"mixed":{"anyOf":[{"type":"string"},{"$ref":"#/defs/x"}]},
+			"dup":{"type":"string","description":7}
+		}}}]}`
+	var decoded struct {
+		Tools []GatewayTool `json:"tools"`
+	}
+	if err := json.Unmarshal([]byte(body), &decoded); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	props := decoded.Tools[0].InputSchema.Properties
+	for name, want := range map[string]string{
+		"monitorSlug":     "string",
+		"projectSlugOrId": "string|null",
+		"limit":           "integer(10|50)",
+		"tags":            "array<string|null>",
+		"cursor":          "string|null",
+		"filter":          "object",
+		"mixed":           "",
+		"dup":             "string",
+	} {
+		if got := paramTypeLabel(props[name]); got != want {
+			t.Errorf("%s: label = %q, want %q", name, got, want)
+		}
+	}
+
+	var p GatewayToolParam
+	if err := json.Unmarshal([]byte(`{"type":`), &p); err == nil {
+		t.Error("expected an error for malformed JSON")
 	}
 }
 

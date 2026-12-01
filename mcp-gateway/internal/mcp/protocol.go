@@ -1,6 +1,10 @@
 package mcp
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+)
 
 // JSON-RPC 2.0 message types for MCP protocol
 
@@ -95,11 +99,57 @@ type Tool struct {
 	InputSchema InputSchema `json:"inputSchema"`
 }
 
-// InputSchema represents JSON schema for tool parameters
+// InputSchema represents JSON schema for tool parameters.
+//
+// Built-in tools fill the typed fields. A schema decoded from JSON (an
+// external MCP server's tools/list) also keeps its original bytes in raw, and
+// those bytes are what it encodes to: the typed fields cover only a small part
+// of JSON Schema (no type unions, anyOf, nested properties, numeric enums,
+// ...), and the agent must see the server's schema unchanged.
 type InputSchema struct {
 	Type       string              `json:"type"`
 	Properties map[string]Property `json:"properties,omitempty"`
 	Required   []string            `json:"required,omitempty"`
+
+	raw json.RawMessage
+}
+
+// inputSchemaFields has the typed fields of InputSchema without its JSON
+// methods.
+type inputSchemaFields struct {
+	Type       string              `json:"type"`
+	Properties map[string]Property `json:"properties,omitempty"`
+	Required   []string            `json:"required,omitempty"`
+}
+
+// UnmarshalJSON keeps the original schema object and fills the typed fields
+// where their Go types fit. A value the typed fields cannot hold (a type
+// array, a numeric enum, ...) is left out of them; it is not an error, because
+// it is valid JSON Schema.
+func (s *InputSchema) UnmarshalJSON(data []byte) error {
+	var f inputSchemaFields
+	if err := json.Unmarshal(data, &f); err != nil {
+		var typeErr *json.UnmarshalTypeError
+		if !errors.As(err, &typeErr) {
+			return err
+		}
+		// encoding/json skips the field that does not fit and decodes the
+		// rest, so f holds every field that fits.
+	}
+	*s = InputSchema{Type: f.Type, Properties: f.Properties, Required: f.Required}
+	if trimmed := bytes.TrimSpace(data); len(trimmed) > 0 && trimmed[0] == '{' {
+		s.raw = append(json.RawMessage(nil), trimmed...)
+	}
+	return nil
+}
+
+// MarshalJSON writes the original schema when there is one, else the typed
+// fields.
+func (s InputSchema) MarshalJSON() ([]byte, error) {
+	if len(s.raw) > 0 {
+		return s.raw, nil
+	}
+	return json.Marshal(inputSchemaFields{Type: s.Type, Properties: s.Properties, Required: s.Required})
 }
 
 // Property represents a property in JSON schema

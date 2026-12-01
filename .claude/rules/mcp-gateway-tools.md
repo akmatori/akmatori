@@ -35,8 +35,13 @@ gateway resolves routing, enforces allowlists, executes, returns output.
   `ErrStaleConfig` instead of replacing the current connection
 - a stored-server test (`/mcp-servers/test` with `id`) starts from the stored config and applies
   each given field (url, auth_config, transport) on its own
+- an external server's input schema is kept as its original JSON (`mcp.InputSchema` raw bytes) and
+  served unchanged by `tools/list`, `tools/detail` and `/registry/tools`; the typed fields are
+  best-effort and a value they cannot hold (type array, anyOf, numeric enum, ...) is never a decode
+  error (#116). Do not add logic that reads the typed fields of a proxied schema
 - `/registry/tools?namespace=<ns>` (internal) lists a namespace's registered tools with input
-  schemas; the API renders them into `connected-tools/SKILL.md`
+  schemas; the API renders them into `connected-tools/SKILL.md` (`GatewayToolParam` accepts any
+  JSON Schema: type arrays and anyOf/oneOf of simple types render as `a|b`)
 - admin endpoints (`/reload/*`, `/mcp-servers/test`, `/mcp-servers/status`, `/registry/tools`) are `internalOnly`:
   requests with forwarding headers are refused. The edge proxy (`proxy/nginx.conf`) exposes only
   `/mcp/tools*` (schemas for the UI); `/mcp/mcp` and the admin paths are internal
