@@ -146,7 +146,7 @@ func (p *GatewayToolParam) UnmarshalJSON(data []byte) error {
 	_ = json.Unmarshal(raw.Description, &p.Description)
 	for _, v := range raw.Enum {
 		var s string
-		if json.Unmarshal(v, &s) == nil {
+		if !bytes.Equal(bytes.TrimSpace(v), []byte("null")) && json.Unmarshal(v, &s) == nil {
 			p.Enum = append(p.Enum, s)
 		} else {
 			p.Enum = append(p.Enum, string(bytes.TrimSpace(v)))
@@ -227,7 +227,10 @@ func (c *MCPGatewayClient) NamespaceTools(ctx context.Context, namespace string)
 	var body struct {
 		Tools []GatewayTool `json:"tools"`
 	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&body); err != nil {
+	// One namespace is one MCP server, whose tools/list the gateway caps at
+	// 10 MiB and serves with the schemas unchanged; JSON escaping of <, > and
+	// & can grow it, so leave room above that cap.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&body); err != nil {
 		return nil, fmt.Errorf("decode MCP gateway registry: %w", err)
 	}
 	return body.Tools, nil

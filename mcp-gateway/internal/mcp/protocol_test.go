@@ -97,10 +97,12 @@ func TestInputSchema_RejectsMalformedJSON(t *testing.T) {
 	}
 }
 
-func TestInputSchema_NullOrMissingSchema(t *testing.T) {
+func TestInputSchema_NullMissingOrNonObjectSchema(t *testing.T) {
 	for _, payload := range []string{
 		`{"tools":[{"name":"t","inputSchema":null}]}`,
 		`{"tools":[{"name":"t"}]}`,
+		`{"tools":[{"name":"t","inputSchema":[]}]}`,
+		`{"tools":[{"name":"t","inputSchema":"x"}]}`,
 	} {
 		var r ListToolsResult
 		if err := json.Unmarshal([]byte(payload), &r); err != nil {
@@ -110,8 +112,8 @@ func TestInputSchema_NullOrMissingSchema(t *testing.T) {
 		if err != nil {
 			t.Fatalf("marshal: %v", err)
 		}
-		if string(out) != `{"type":""}` {
-			t.Errorf("%s: got %s, want the typed zero value as before", payload, out)
+		if string(out) != `{"type":"object"}` {
+			t.Errorf("%s: got %s, want an empty object schema", payload, out)
 		}
 	}
 }

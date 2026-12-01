@@ -144,12 +144,18 @@ func (s *InputSchema) UnmarshalJSON(data []byte) error {
 }
 
 // MarshalJSON writes the original schema when there is one, else the typed
-// fields.
+// fields. A schema without a type (an upstream tool with no inputSchema, or
+// one that is not an object) is written as "object": MCP requires an object
+// schema, and clients may refuse a tools/list with "type": "".
 func (s InputSchema) MarshalJSON() ([]byte, error) {
 	if len(s.raw) > 0 {
 		return s.raw, nil
 	}
-	return json.Marshal(inputSchemaFields{Type: s.Type, Properties: s.Properties, Required: s.Required})
+	f := inputSchemaFields{Type: s.Type, Properties: s.Properties, Required: s.Required}
+	if f.Type == "" {
+		f.Type = "object"
+	}
+	return json.Marshal(f)
 }
 
 // Property represents a property in JSON schema
