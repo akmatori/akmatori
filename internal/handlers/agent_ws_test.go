@@ -93,10 +93,28 @@ func TestBuildLLMSettingsForWorker_AllProviders(t *testing.T) {
 				Model:    "test-model",
 				Enabled:  true,
 			}
+			if tc.provider == database.LLMProviderCustom {
+				settings.BaseURL = "https://llm.example/v1"
+			}
 			result := BuildLLMSettingsForWorker(settings)
 			testhelpers.AssertNotNil(t, result, "should return non-nil for any valid provider")
 			testhelpers.AssertEqual(t, string(tc.provider), result.Provider, "provider should match")
 		})
+	}
+}
+
+// A custom endpoint without a base URL is not usable: the worker would refuse
+// every request, so it is not sent at all.
+func TestBuildLLMSettingsForWorker_CustomWithoutBaseURL(t *testing.T) {
+	settings := &database.LLMSettings{
+		Name:     "Custom Config",
+		Provider: database.LLMProviderCustom,
+		APIKey:   "sk-test-key",
+		Model:    "test-model",
+		Enabled:  true,
+	}
+	if result := BuildLLMSettingsForWorker(settings); result != nil {
+		t.Errorf("custom config without base URL: got %+v, want nil", result)
 	}
 }
 

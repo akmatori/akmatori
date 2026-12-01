@@ -369,11 +369,18 @@ describe("resolveModel", () => {
     ["nvidia", "meta/llama-retired-70b", "https://integrate.api.nvidia.com/v1"],
     ["openrouter", "vendor/new-model", "https://openrouter.ai/api/v1"],
     ["minimax", "MiniMax-unlisted", "https://api.minimax.io/anthropic"],
-    ["anthropic", "claude-unlisted", "https://api.anthropic.com"],
-    ["google", "gemini-unlisted", "https://generativelanguage.googleapis.com/v1beta"],
-    ["openai", "gpt-unlisted", "https://api.openai.com/v1"],
   ])("gives an unlisted %s model the provider's catalog base URL", (provider, modelId, url) => {
     expect(resolveModel(provider, modelId).baseUrl).toBe(url);
+  });
+
+  // The SDK behind the API belongs to this provider: an empty URL keeps the
+  // SDK default and its env overrides (GOOGLE_GEMINI_BASE_URL for Gemini).
+  it.each([
+    ["anthropic", "claude-unlisted"],
+    ["google", "gemini-unlisted"],
+    ["openai", "gpt-unlisted"],
+  ])("leaves the SDK default for an unlisted %s model", (provider, modelId) => {
+    expect(resolveModel(provider, modelId).baseUrl).toBe("");
   });
 
   it("keeps the operator's base URL for an unlisted model", () => {

@@ -234,6 +234,15 @@ func TestLLMSettings_IsConfigured(t *testing.T) {
 			expected: true,
 		},
 		{
+			name: "with API key, custom provider without base URL",
+			settings: LLMSettings{
+				Provider: LLMProviderCustom,
+				APIKey:   "custom-key",
+				BaseURL:  "  ",
+			},
+			expected: false,
+		},
+		{
 			name: "empty API key",
 			settings: LLMSettings{
 				Provider: LLMProviderOpenAI,

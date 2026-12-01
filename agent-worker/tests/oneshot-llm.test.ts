@@ -594,6 +594,15 @@ describe("runOneshotWithFallback", () => {
     }
   });
 
+  it("does not fall back when the primary has no base URL, even if its model id looks like a 5xx", async () => {
+    const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
+    const noUrl: LLMSettings = { provider: "custom", api_key: "k", model: "model-503", thinking_level: "medium" };
+    await expect(
+      runOneshotWithFallback({ requestId: "r-nourl", user: "x", llmSettings: noUrl, fallbackLlmSettings: fallback }),
+    ).rejects.toThrow(/No base URL for custom\/model-503/);
+    expect(completeMock).not.toHaveBeenCalled();
+  });
+
   it("does not fall back on a non-transient error", async () => {
     const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
     completeMock.mockResolvedValue(errorResult("401 Incorrect API key provided"));

@@ -345,14 +345,46 @@ export function resolveModel(
 }
 
 /**
- * Base URL for a synthesized spec (a model id that is not in pi's catalog)
- * when the operator set none: the URL of the provider's catalog models that
- * use the same API. An empty base URL must never reach pi: the OpenAI client
- * turns "" into https://api.openai.com/v1, so an ant-ling or nvidia key and
- * the incident text would go to OpenAI. No catalog URL (custom provider,
- * unknown provider) → fail before any request is sent.
+ * A model is not in the catalog, its provider has no catalog URL for the
+ * model's API, and the operator set no base URL. A configuration error: never
+ * fallback-eligible, whatever the model id spells.
  */
-function catalogBaseUrl(provider: string, apiType: string, modelId: string): string {
+export class MissingBaseUrlError extends Error {
+  constructor(provider: string, modelId: string) {
+    super(
+      `No base URL for ${provider}/${modelId}: the model is not in the built-in catalog and no base URL is set. Set the provider's base URL in LLM settings.`,
+    );
+    this.name = "MissingBaseUrlError";
+  }
+}
+
+export function isMissingBaseUrlError(err: unknown): err is MissingBaseUrlError {
+  return err instanceof MissingBaseUrlError;
+}
+
+/**
+ * The provider whose endpoint the SDK behind each API uses when the base URL
+ * is empty. For that provider an empty URL is right: the SDK default and the
+ * SDK's own env overrides (e.g. GOOGLE_GEMINI_BASE_URL) keep working.
+ */
+const API_SDK_DEFAULT_PROVIDER: Record<string, string> = {
+  "openai-completions": "openai",
+  "openai-responses": "openai",
+  "anthropic-messages": "anthropic",
+  "google-generative-ai": "google",
+};
+
+/**
+ * Base URL for a synthesized spec (a model id that is not in pi's catalog)
+ * when the operator set none. Any other provider must not get an empty URL:
+ * the OpenAI client turns "" into https://api.openai.com/v1 (and the
+ * Anthropic client into api.anthropic.com), so an ant-ling, nvidia,
+ * openrouter or minimax key and the prompt would go to another vendor. Use
+ * the URL of the provider's catalog models with the same API; none (custom
+ * provider) → fail before any request is sent.
+ */
+function synthesizedBaseUrl(provider: string, apiType: string, modelId: string): string {
+  if (API_SDK_DEFAULT_PROVIDER[apiType] === provider) return "";
   let models: Model<any>[] = [];
   try {
     models = getBuiltinModels(provider as any) ?? [];
@@ -361,9 +393,7 @@ function catalogBaseUrl(provider: string, apiType: string, modelId: string): str
   }
   const match = models.find((m) => m.api === apiType && m.baseUrl);
   if (match) return match.baseUrl;
-  throw new Error(
-    `No base URL for ${provider}/${modelId}: the model is not in the built-in catalog and no base URL is set. Set the provider's base URL in LLM settings.`,
-  );
+  throw new MissingBaseUrlError(provider, modelId);
 }
 
 function resolveModelSpec(
@@ -465,7 +495,7 @@ function resolveModelSpec(
     // Use the runtime id, not the Akmatori provider name: the runtime
     // credential and provider registration are keyed by it.
     provider: runtimeProviderId(provider),
-    baseUrl: baseUrl || catalogBaseUrl(provider, apiType, modelId),
+    baseUrl: baseUrl || synthesizedBaseUrl(provider, apiType, modelId),
     reasoning: true,
     input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -780,7 +810,11 @@ export class AgentRunner {
     } catch (err) {
       // A Codex config without a usable token throws before its session
       // exists: no tool ran, and the fallback uses other credentials.
-      if (!isCodexAuthError(err)) throw err;
+      if (!isCodexAuthError(err)) {
+        // shouldSkipPrimary() may have given this attempt the half-open probe.
+        primaryBreaker.releaseProbe(key);
+        throw err;
+      }
       primaryBreaker.recordFailure(key);
       if (token.cancelled) throw err;
       const reason = shortError(err.message);
