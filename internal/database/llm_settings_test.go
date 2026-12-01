@@ -1,8 +1,10 @@
 package database
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -607,6 +609,50 @@ func TestMigrateAntLingDefaultModel(t *testing.T) {
 			if row.Model != expected {
 				t.Errorf("run %d, row %q: model %q, want %q", run, name, row.Model, expected)
 			}
+		}
+	}
+}
+
+// On PostgreSQL, runMigrations gets the non-cloning handle of DB.Connection.
+// Two migrations in a row on that handle must not share WHERE clauses.
+func TestDataMigrationsOnPinnedConnection(t *testing.T) {
+	db := setupLLMTestDB(t)
+	// One connection, so the pinned handle sees the same in-memory database.
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	rows := []*LLMSettings{
+		{Name: "OR", Provider: LLMProviderOpenRouter, Model: "anthropic/claude-sonnet-4-6"},
+		{Name: "Ling", Provider: LLMProviderAntLing, Model: antLingRetiredDefault},
+	}
+	for _, row := range rows {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %q: %v", row.Name, err)
+		}
+	}
+	// A statement that leaves the pinned connection waits for the only
+	// pooled one; the deadline turns that hang into a failure.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+		conn = pinnedMigrationHandle(conn)
+		if err := migrateOpenRouterDashFormModels(conn); err != nil {
+			return err
+		}
+		return migrateAntLingDefaultModel(conn)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"OR": "anthropic/claude-sonnet-4.6", "Ling": antLingDefault} {
+		var row LLMSettings
+		if err := db.Where("name = ?", name).First(&row).Error; err != nil {
+			t.Fatalf("lookup %q: %v", name, err)
+		}
+		if row.Model != want {
+			t.Errorf("row %q: model %q, want %q", name, row.Model, want)
 		}
 	}
 }

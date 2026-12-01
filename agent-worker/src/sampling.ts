@@ -34,6 +34,8 @@ export interface SamplingModel {
   provider?: string;
   baseUrl?: string;
   compat?: { maxTokensField?: string };
+  /** The model's default output limit (pi sends it unless it had to lower it). */
+  maxTokens?: number;
 }
 
 /** Narrow pi-ai's `Model<Api>` (or anything else) to the fields we read. */
@@ -46,6 +48,7 @@ function toSamplingModel(model: unknown): SamplingModel {
     provider: typeof model.provider === "string" ? model.provider : undefined,
     baseUrl: typeof model.baseUrl === "string" ? model.baseUrl : undefined,
     compat: typeof maxTokensField === "string" ? { maxTokensField } : undefined,
+    maxTokens: typeof model.maxTokens === "number" ? model.maxTokens : undefined,
   };
 }
 
@@ -114,9 +117,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-/** The output limit pi sets on a prompt-cache warm request. */
-export const WARM_REQUEST_MAX_TOKENS = 1;
-
 /**
  * Inject the configured sampling parameters into a provider request payload.
  *
@@ -143,11 +143,19 @@ export function applySamplingToPayload(
     next[key] = value;
     changed = true;
   };
-  // pi's prompt-cache warm repeats the last request with an output limit of
-  // exactly 1 token (pi-ai `getCacheWarmingRequestOptions`). The operator's
-  // max_tokens must not turn that refresh into a full, billed generation.
-  const operatorMaxTokens = (current: unknown): number | undefined =>
-    current === WARM_REQUEST_MAX_TOKENS ? undefined : p.max_tokens;
+  // pi lowers the output limit below the model's default in two cases: a
+  // prompt-cache warm (1 token, pi-ai `getCacheWarmingRequestOptions`) and a
+  // nearly full context window (pi-ai `clampMaxTokensToContext`). Then pi's
+  // value is a ceiling: the operator's max_tokens may lower it, never raise
+  // it, or a warm becomes a full, billed generation and a long run overflows
+  // the window. Otherwise the operator's value wins, as before.
+  const operatorMaxTokens = (current: unknown): number | undefined => {
+    if (p.max_tokens === undefined) return undefined;
+    if (typeof current === "number" && model.maxTokens !== undefined && current < model.maxTokens) {
+      return Math.min(p.max_tokens, current);
+    }
+    return p.max_tokens;
+  };
   const drop = (param: keyof SamplingParams, reason: string) => {
     if (p[param] === undefined) return;
     drops.push({ param, reason });

@@ -181,10 +181,12 @@ describe("applySamplingToPayload", () => {
     });
   });
 
-  // pi's prompt-cache warm repeats the last request with a 1-token limit; the
-  // operator's max_tokens must not turn it into a full generation.
-  describe("cache-warm requests keep their 1-token limit", () => {
+  // pi lowers the output limit below the model default for a prompt-cache warm
+  // (1 token) and for a nearly full context window. The operator's max_tokens
+  // must not raise it again.
+  describe("max_tokens below the model default is a ceiling", () => {
     const params = { temperature: 0.2, max_tokens: 8192 };
+    const model = { provider: "x", maxTokens: 64_000 };
     it.each([
       ["anthropic-messages", { max_tokens: 1 }, (p: any) => p.max_tokens],
       ["openai-completions", { max_completion_tokens: 1 }, (p: any) => p.max_completion_tokens],
@@ -193,12 +195,37 @@ describe("applySamplingToPayload", () => {
       ["google-generative-ai", { config: { maxOutputTokens: 1 } }, (p: any) => p.config.maxOutputTokens],
       ["bedrock-converse-stream", { inferenceConfig: { maxTokens: 1 } }, (p: any) => p.inferenceConfig.maxTokens],
       ["mistral-conversations", { maxTokens: 1 }, (p: any) => p.maxTokens],
-    ])("%s %j", (api, warm, limit) => {
-      const { payload } = applySamplingToPayload({ model: "m", ...warm }, params, { api, provider: "x" });
+    ])("cache warm keeps 1 token: %s %j", (api, warm, limit) => {
+      const { payload } = applySamplingToPayload({ model: "m", ...warm }, params, { api, ...model });
       expect(limit(payload)).toBe(1);
     });
 
-    it("still applies max_tokens to a normal request", () => {
+    it("keeps pi's context-window clamp", () => {
+      const { payload } = applySamplingToPayload({ model: "m", max_tokens: 1004 }, params, {
+        api: "anthropic-messages",
+        ...model,
+      });
+      expect((payload as any).max_tokens).toBe(1004);
+    });
+
+    it("lets the operator lower a clamped limit", () => {
+      const { payload } = applySamplingToPayload({ model: "m", max_tokens: 20_000 }, params, {
+        api: "anthropic-messages",
+        ...model,
+      });
+      expect((payload as any).max_tokens).toBe(8192);
+    });
+
+    it("applies the operator value when pi sent the model default", () => {
+      const { payload } = applySamplingToPayload({ model: "m", max_tokens: 4096 }, { max_tokens: 32_000 }, {
+        api: "anthropic-messages",
+        provider: "x",
+        maxTokens: 4096,
+      });
+      expect((payload as any).max_tokens).toBe(32_000);
+    });
+
+    it("applies the operator value when the model default is unknown", () => {
       const { payload } = applySamplingToPayload({ model: "m", max_tokens: 4096 }, params, { api: "anthropic-messages" });
       expect((payload as any).max_tokens).toBe(8192);
     });

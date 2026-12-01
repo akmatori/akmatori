@@ -498,6 +498,27 @@ describe("resolveModel", () => {
     expect((model as { compat?: { forceAdaptiveThinking?: boolean } }).compat?.forceAdaptiveThinking).toBeUndefined();
   });
 
+  // Saved configurations on models that pi 1.5–1.7 dropped from its catalog
+  // keep their pi 1.4.0 request shape.
+  it("keeps pi 1.4.0 capabilities for retired catalog models", () => {
+    const o4 = resolveModel("openai", "o4-mini");
+    expect(o4.reasoning).toBe(true);
+    expect(o4.maxTokens).toBe(100_000);
+    expect(o4.thinkingLevelMap?.minimal).toBeNull();
+
+    const ling = resolveModel("ant-ling", "Ling-2.6-flash");
+    expect(ling.reasoning).toBe(false);
+    expect(ling.maxTokens).toBe(65_536);
+
+    const nemotron = resolveModel("nvidia", "nvidia/llama-3.1-nemotron-70b-instruct");
+    expect(nemotron.reasoning).toBe(false);
+    expect(nemotron.maxTokens).toBe(8192);
+
+    const unknown = resolveModel("ant-ling", "Ling-retired-1T");
+    expect(unknown.reasoning).toBe(true);
+    expect(unknown.maxTokens).toBe(16_384);
+  });
+
   it("should set forceAdaptiveThinking for MiniMax-M3 built-in (anthropic-messages, no compat in SDK registry)", () => {
     // MiniMax-M3 is a built-in in pi-ai 0.78.1 using api:anthropic-messages but
     // without forceAdaptiveThinking in the registry. resolveModel must merge the
@@ -1095,18 +1116,27 @@ describe("AgentRunner", () => {
       expect(hookResult.env.INCIDENT_ID).toBe("inc-scrub");
     });
 
-    // Drift guard: every credential env var the INSTALLED pi-ai reads must be
-    // stripped. A pi bump that adds one (1.6.0 added four Qwen key names)
-    // fails here until the list in agent-runner.ts is extended.
+    // Drift guard: every env var the INSTALLED pi-ai reads must be stripped,
+    // or be listed below as not secret. A pi bump that adds a name (1.6.0
+    // added four Qwen key names) fails here until it is classified.
     it("scrubs every credential env var that the installed pi-ai reads", async () => {
       const source = fs.readFileSync(
         path.join(__dirname, "../node_modules/@earendil-works/pi-ai/dist/env-api-keys.js"),
         "utf8",
       );
-      const names = [...new Set(source.match(/"[A-Z][A-Z0-9_]*(?:API_KEY|_TOKEN|SECRET_ACCESS_KEY)"/g) ?? [])].map((s) =>
-        s.slice(1, -1),
-      );
+      // Ids, regions, profile names and file paths. A path is not the secret:
+      // bash can read the file anyway, and cloud CLIs in bash need the path.
+      const notSecret = new Set([
+        "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_IDENTITY_TOKEN_FILE", "ANTHROPIC_ORGANIZATION_ID",
+        "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID", "AWS_ACCESS_KEY_ID",
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_PROFILE",
+        "AWS_WEB_IDENTITY_TOKEN_FILE", "GCLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_PROJECT",
+      ]);
+      const all = [...new Set(source.match(/"[A-Z][A-Z0-9_]{3,}"/g) ?? [])].map((s) => s.slice(1, -1));
+      const names = all.filter((n) => !notSecret.has(n));
       expect(names.length).toBeGreaterThan(20);
+      expect(names).toContain("AWS_BEARER_TOKEN_BEDROCK");
 
       await runner.execute(makeExecuteParams({ incidentId: "inc-scrub-all" }));
       const bashTool = createAgentSessionCalls[0].customTools.find((t: any) => t.name === "bash");

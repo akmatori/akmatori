@@ -400,6 +400,25 @@ const API_SDK_DEFAULT_PROVIDER: Record<string, string> = {
 };
 
 /**
+ * Models that pi 1.5–1.7 removed from its catalog, but that saved Akmatori
+ * configurations can still use. A plain synthesized spec turns reasoning on
+ * and uses a 16k output limit, which changes their requests (o4-mini gets
+ * effort levels it rejects, Ling 2.6 gets a `thinking` field, Nemotron 70B
+ * gets twice its output limit). These are pi-ai 1.4.0's catalog values.
+ */
+const RETIRED_CATALOG_MODELS: Record<string, Partial<Model<any>>> = {
+  "openai/o4-mini": {
+    reasoning: true,
+    contextWindow: 200_000,
+    maxTokens: 100_000,
+    thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
+  },
+  "nvidia/nvidia/llama-3.1-nemotron-70b-instruct": { reasoning: false, contextWindow: 128_000, maxTokens: 8192 },
+  "ant-ling/Ling-2.6-1T": { reasoning: false, contextWindow: 262_144, maxTokens: 65_536 },
+  "ant-ling/Ling-2.6-flash": { reasoning: false, contextWindow: 262_144, maxTokens: 65_536 },
+};
+
+/**
  * Base URL for a synthesized spec (a model id that is not in pi's catalog)
  * when the operator set none. Any other provider must not get an empty URL:
  * the OpenAI client turns "" into https://api.openai.com/v1 (and the
@@ -528,9 +547,12 @@ function resolveModelSpec(
     contextWindow: 128_000,
     maxTokens: 16_384,
     ...(compat ? { compat } : {}),
-    // No `promptCache`: pi warms a cache only when the model's prices show
-    // the warm pays for itself, and a synthesized spec costs 0, so it would
-    // never warm anyway (pi 1.7.0 `evaluateCacheWarming`).
+    ...RETIRED_CATALOG_MODELS[`${provider}/${modelId}`],
+    // Declare Anthropic's 5-minute cache tier for an unlisted Claude id. pi's
+    // own warming decision skips it (a synthesized spec costs 0), but without
+    // a cache lifetime pi never asks an operator extension's
+    // `cache_warming_decision` handler either.
+    ...(apiType === "anthropic-messages" ? { promptCache: { short: 300 } } : {}),
   } as Model<any>;
 }
 // ---------------------------------------------------------------------------
@@ -603,7 +625,7 @@ const EXTRA_CREDENTIAL_ENV_VARS: readonly string[] = [
   // also for providers Akmatori does not configure: an operator may set any of
   // them on the container. tests/agent-runner.test.ts fails when a pi bump
   // adds a name that is missing here.
-  "AI_GATEWAY_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "AWS_SECRET_ACCESS_KEY", "AZURE_OPENAI_API_KEY",
+  "AI_GATEWAY_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "AWS_SECRET_ACCESS_KEY", "AZURE_OPENAI_API_KEY",
   "BASETEN_API_KEY", "CEREBRAS_API_KEY", "CLOUDFLARE_API_KEY", "COPILOT_GITHUB_TOKEN",
   "DEEPSEEK_API_KEY", "FIREWORKS_API_KEY", "GOOGLE_CLOUD_API_KEY", "GROQ_API_KEY", "HF_TOKEN",
   "KIMI_API_KEY", "META_API_KEY", "MINIMAX_CN_API_KEY", "MISTRAL_API_KEY", "MOONSHOT_API_KEY",
@@ -708,6 +730,7 @@ export async function ensureProviderAuthResolvable(
         cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: model.contextWindow ?? 128_000,
         maxTokens: model.maxTokens ?? 16_384,
+        ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
         ...((model as { compat?: unknown }).compat
           ? { compat: (model as { compat?: unknown }).compat }
           : {}),

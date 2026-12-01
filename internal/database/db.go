@@ -102,10 +102,18 @@ func AutoMigrate() error {
 	return runMigrations(DB)
 }
 
+// pinnedMigrationHandle returns a handle on the same connection whose chained
+// calls each start a fresh statement. DB.Connection gives a non-cloning handle:
+// without this, one migration's WHERE clauses leak into the next statement.
+func pinnedMigrationHandle(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true})
+}
+
 // runMigrations performs the actual schema migration and data migration steps.
 // The caller is responsible for any locking. The provided db handle must be
 // used for all operations so that connection pinning (if any) is preserved.
 func runMigrations(db *gorm.DB) error {
+	db = pinnedMigrationHandle(db)
 	// Pre-migration: prepare the llm_settings table for the multi-config schema
 	// change BEFORE AutoMigrate runs. AutoMigrate will try to add a unique index
 	// on the new "name" column, which fails if existing rows all have empty names.

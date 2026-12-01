@@ -73,12 +73,15 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   which keeps warming for up to 30 min AFTER the run until `session.dispose()` — the worker never
   continues a session and never disposes it, so those warms would be paid for nothing (and land
   after usage counting stops). pi warms only models with `promptCache` AND non-zero prices whose
-  expected savings ≥ $0.05: built-in Anthropic models; synthesized specs (cost 0) never warm. A warm
-  request has a 1-token output limit: `sampling.ts` must not raise it (`WARM_REQUEST_MAX_TOKENS`)
+  expected savings ≥ $0.05: built-in Anthropic models; synthesized specs (cost 0) never warm by
+  default, but keep `promptCache` so an operator extension's `cache_warming_decision` still runs.
+  `sampling.ts`: when pi sends an output limit below `model.maxTokens` (a 1-token warm, or
+  `clampMaxTokensToContext` near a full window), the operator's `max_tokens` may only lower it
 - Model catalog drift: `gpt-6-astra-pro` / `-fast` exist only in the OpenRouter / Vercel catalogs, not at
   OpenAI; `gemini-3-pro-preview`, `gemini-2.0-flash`, `meta/llama-3.*` on NIM, and (pi 1.7.0) `o4-mini`,
   `nvidia/llama-3.1-nemotron-70b-instruct` and the Ling 2.6 ids are no longer in pi's catalog (they
-  still resolve via the synthesized spec, cost reported as 0). Ant Ling default is `Ling-3.1-flash`
+  still resolve via the synthesized spec, cost reported as 0; `RETIRED_CATALOG_MODELS` keeps pi
+  1.4.0's reasoning flag, limits and effort map for the four ids that 1.7.0 dropped). Ant Ling default is `Ling-3.1-flash`
   (pi's own); `migrateAntLingDefaultModel` moves unconfigured rows off `Ling-2.6-1T`. Check
   `getBuiltinModels(provider)` from `@earendil-works/pi-ai/providers/all` before adding a picker id
 - **Synthesized spec base URL** (`synthesizedBaseUrl()`). The OpenAI client turns `""` into
