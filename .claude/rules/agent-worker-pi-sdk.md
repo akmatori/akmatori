@@ -67,6 +67,11 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   OpenAI; `gemini-3-pro-preview`, `gemini-2.0-flash`, `meta/llama-3.*` on NIM are no longer in pi's
   catalog (they still resolve via the synthesized spec, cost reported as 0). Check
   `getBuiltinModels(provider)` from `@earendil-works/pi-ai/providers/all` before adding a picker id
+- **A synthesized spec never gets an empty `baseUrl`.** The OpenAI client turns `""` into
+  `https://api.openai.com/v1`, so a catalog miss on `ant-ling`/`nvidia`/`openrouter` with no operator
+  base URL sent that provider's key and the prompt to OpenAI. `catalogBaseUrl()` takes the URL of the
+  provider's catalog models with the same `api`, or throws (custom provider without a base URL).
+  Test mocks of `getBuiltinModels()` return `tests/catalog-fixture.ts`, not `[]`
 - Auth/model runtime: `ModelRuntime.create({modelsPath: null, allowModelNetwork: false})` +
   `setRuntimeApiKey(provider, key)` → pass `modelRuntime` to `createAgentSession`; key in-memory only
   (`RuntimeCredentials`, `$`-safe), `modelsPath: null` = parent uses explicit `model`. Since 0.84.0

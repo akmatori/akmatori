@@ -178,7 +178,8 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
   };
 });
 
-vi.mock("@earendil-works/pi-ai/providers/all", () => {
+vi.mock("@earendil-works/pi-ai/providers/all", async () => {
+  const { catalogModels } = await import("./catalog-fixture.js");
   return {
     getBuiltinModel: vi.fn((provider: string, modelId: string) => {
       // Return a mock model for known combinations
@@ -251,7 +252,7 @@ vi.mock("@earendil-works/pi-ai/providers/all", () => {
             contextWindow: 272000,
             maxTokens: 128000,
           }]
-        : [],
+        : catalogModels(provider),
     ),
   };
 });
@@ -358,6 +359,32 @@ describe("resolveModel", () => {
     expect(model.provider).toBe("akmatori-custom");
     expect(model.api).toBe("openai-completions");
     expect(model.baseUrl).toBe("https://my-api.example.com");
+  });
+
+  // A model missing from the catalog must never get an empty base URL: the
+  // OpenAI client turns "" into api.openai.com, which would send another
+  // provider's key and the incident text to OpenAI.
+  it.each([
+    ["ant-ling", "Ling-retired-1T", "https://api.ant-ling.com/v1"],
+    ["nvidia", "meta/llama-retired-70b", "https://integrate.api.nvidia.com/v1"],
+    ["openrouter", "vendor/new-model", "https://openrouter.ai/api/v1"],
+    ["minimax", "MiniMax-unlisted", "https://api.minimax.io/anthropic"],
+    ["anthropic", "claude-unlisted", "https://api.anthropic.com"],
+    ["google", "gemini-unlisted", "https://generativelanguage.googleapis.com/v1beta"],
+    ["openai", "gpt-unlisted", "https://api.openai.com/v1"],
+  ])("gives an unlisted %s model the provider's catalog base URL", (provider, modelId, url) => {
+    expect(resolveModel(provider, modelId).baseUrl).toBe(url);
+  });
+
+  it("keeps the operator's base URL for an unlisted model", () => {
+    expect(resolveModel("ant-ling", "Ling-retired-1T", "https://ling.internal/v1").baseUrl).toBe(
+      "https://ling.internal/v1",
+    );
+  });
+
+  it("throws instead of guessing an endpoint when there is no catalog URL", () => {
+    expect(() => resolveModel("custom", "my-model")).toThrow(/No base URL for custom\/my-model/);
+    expect(() => resolveModel("custom", "my-model", "")).toThrow(/No base URL/);
   });
 
   // The resolved model's provider must match the id the parent runtime's

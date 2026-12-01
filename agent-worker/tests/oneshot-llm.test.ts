@@ -16,17 +16,20 @@ vi.mock("@earendil-works/pi-ai/compat", () => ({
   complete: (...args: unknown[]) => completeMock(...args),
 }));
 
-vi.mock("@earendil-works/pi-ai/providers/all", () => ({
-  getBuiltinModel: vi.fn(() => undefined),
-  getBuiltinModels: vi.fn((provider: string) =>
-    provider === "openai-codex"
-      ? [{
-          id: "gpt-6.1-sol", name: "GPT-6.1 Sol", api: "openai-codex-responses", provider: "openai-codex",
-          baseUrl: "https://chatgpt.com/backend-api", reasoning: true, input: ["text"],
-          cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextWindow: 272000, maxTokens: 128000,
-        }]
-      : []),
-}));
+vi.mock("@earendil-works/pi-ai/providers/all", async () => {
+  const { catalogModels } = await import("./catalog-fixture.js");
+  return {
+    getBuiltinModel: vi.fn(() => undefined),
+    getBuiltinModels: vi.fn((provider: string) =>
+      provider === "openai-codex"
+        ? [{
+            id: "gpt-6.1-sol", name: "GPT-6.1 Sol", api: "openai-codex-responses", provider: "openai-codex",
+            baseUrl: "https://chatgpt.com/backend-api", reasoning: true, input: ["text"],
+            cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextWindow: 272000, maxTokens: 128000,
+          }]
+        : catalogModels(provider)),
+  };
+});
 
 // Mock proxy.ts to avoid touching undici's real global dispatcher in tests.
 const applyProxyConfigMock = vi.fn();
@@ -81,6 +84,29 @@ describe("runOneshotLLM", () => {
     });
     expect(out).toBe("hello world");
     expect(completeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a model missing from the catalog to its provider's endpoint, not OpenAI", async () => {
+    completeMock.mockResolvedValue(assistantText("ok"));
+
+    await runOneshotLLM({
+      requestId: "req-antling",
+      user: "ping",
+      llmSettings: { provider: "ant-ling", api_key: "ling-key", model: "Ling-retired-1T" },
+    });
+
+    expect(completeMock.mock.calls[0][0].baseUrl).toBe("https://api.ant-ling.com/v1");
+  });
+
+  it("fails before any request when a custom provider has no base URL", async () => {
+    await expect(
+      runOneshotLLM({
+        requestId: "req-custom-nourl",
+        user: "ping",
+        llmSettings: { provider: "custom", api_key: "k", model: "my-model" },
+      }),
+    ).rejects.toThrow(/No base URL for custom\/my-model/);
+    expect(completeMock).not.toHaveBeenCalled();
   });
 
   it("propagates temperature and maxTokens to pi-ai complete()", async () => {

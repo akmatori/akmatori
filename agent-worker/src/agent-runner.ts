@@ -344,6 +344,28 @@ export function resolveModel(
   return { ...model, headers: { ...OPENROUTER_ATTRIBUTION_HEADERS, ...model.headers } };
 }
 
+/**
+ * Base URL for a synthesized spec (a model id that is not in pi's catalog)
+ * when the operator set none: the URL of the provider's catalog models that
+ * use the same API. An empty base URL must never reach pi: the OpenAI client
+ * turns "" into https://api.openai.com/v1, so an ant-ling or nvidia key and
+ * the incident text would go to OpenAI. No catalog URL (custom provider,
+ * unknown provider) → fail before any request is sent.
+ */
+function catalogBaseUrl(provider: string, apiType: string, modelId: string): string {
+  let models: Model<any>[] = [];
+  try {
+    models = getBuiltinModels(provider as any) ?? [];
+  } catch {
+    // Unknown provider id: no catalog.
+  }
+  const match = models.find((m) => m.api === apiType && m.baseUrl);
+  if (match) return match.baseUrl;
+  throw new Error(
+    `No base URL for ${provider}/${modelId}: the model is not in the built-in catalog and no base URL is set. Set the provider's base URL in LLM settings.`,
+  );
+}
+
 function resolveModelSpec(
   provider: string,
   modelId: string,
@@ -443,7 +465,7 @@ function resolveModelSpec(
     // Use the runtime id, not the Akmatori provider name: the runtime
     // credential and provider registration are keyed by it.
     provider: runtimeProviderId(provider),
-    baseUrl: baseUrl ?? "",
+    baseUrl: baseUrl || catalogBaseUrl(provider, apiType, modelId),
     reasoning: true,
     input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
