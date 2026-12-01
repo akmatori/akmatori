@@ -38,14 +38,19 @@ const PROVIDER_OPTIONS: { value: LLMProvider; label: string }[] = [
   { value: 'anthropic', label: 'Anthropic' },
   { value: 'google', label: 'Google' },
   { value: 'openrouter', label: 'OpenRouter' },
-  { value: 'nvidia', label: 'NVIDIA NIM' },
-  { value: 'minimax', label: 'MiniMax' },
-  { value: 'ant-ling', label: 'Ant Ling' },
   { value: 'custom', label: 'Custom' },
 ];
 
+// Providers no longer offered for new configs. Existing configs that use them
+// still work and still show their label.
+const LEGACY_PROVIDER_OPTIONS: { value: LLMProvider; label: string }[] = [
+  { value: 'nvidia', label: 'NVIDIA NIM' },
+  { value: 'minimax', label: 'MiniMax' },
+  { value: 'ant-ling', label: 'Ant Ling' },
+];
+
 const PROVIDER_LABELS: Record<string, string> = Object.fromEntries(
-  PROVIDER_OPTIONS.map((o) => [o.value, o.label])
+  [...PROVIDER_OPTIONS, ...LEGACY_PROVIDER_OPTIONS].map((o) => [o.value, o.label])
 );
 
 interface LLMSettingsSectionProps {
