@@ -668,6 +668,8 @@ func TestMigrateRemoveRetiredProviderPlaceholders(t *testing.T) {
 		{Name: "Ling prod", Provider: LLMProviderAntLing, Model: "Ling-3.1-flash", APIKey: "k"},
 		{Name: "MiniMax active", Provider: LLMProviderMiniMax, Model: "MiniMax-M3", Active: true},
 		{Name: "NIM fallback", Provider: LLMProviderNvidiaNIM, Model: "x", Fallback: true},
+		// Kept: operator configs whose key was cleared (e.g. mid-rotation).
+		{Name: "NIM staging", Provider: LLMProviderNvidiaNIM, Model: "x"},
 		// Kept: other providers without a key.
 		{Name: "OpenAI", Provider: LLMProviderOpenAI, Model: "gpt-5.5"},
 	}
@@ -682,9 +684,34 @@ func TestMigrateRemoveRetiredProviderPlaceholders(t *testing.T) {
 		}
 		var names []string
 		db.Model(&LLMSettings{}).Order("name").Pluck("name", &names)
-		want := []string{"Ling prod", "MiniMax active", "NIM fallback", "OpenAI"}
+		want := []string{"Ling prod", "MiniMax active", "NIM fallback", "NIM staging", "OpenAI"}
 		if strings.Join(names, ",") != strings.Join(want, ",") {
 			t.Errorf("run %d: rows %v, want %v", run, names, want)
 		}
+	}
+}
+
+// A row that still has its seeded name but was pointed at an endpoint or
+// tuned is an operator config, not a placeholder.
+func TestMigrateRemoveRetiredProviderPlaceholders_KeepsTouchedSeedRows(t *testing.T) {
+	temp := 0.2
+	for name, row := range map[string]*LLMSettings{
+		"base_url":    {Name: "NVIDIA NIM", Provider: LLMProviderNvidiaNIM, BaseURL: "https://nim.internal/v1"},
+		"temperature": {Name: "NVIDIA NIM", Provider: LLMProviderNvidiaNIM, Temperature: &temp},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := setupLLMTestDB(t)
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := migrateRemoveRetiredProviderPlaceholders(db); err != nil {
+				t.Fatal(err)
+			}
+			var count int64
+			db.Model(&LLMSettings{}).Count(&count)
+			if count != 1 {
+				t.Errorf("row deleted; want it kept")
+			}
+		})
 	}
 }

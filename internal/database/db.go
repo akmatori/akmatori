@@ -765,20 +765,29 @@ func migrateAntLingDefaultModel(db *gorm.DB) error {
 	return nil
 }
 
-// migrateRemoveRetiredProviderPlaceholders deletes llm_settings rows of a
-// retired provider that cannot run anything: no API key, not active and not
-// the fallback. These are the placeholders seedLLMProviders created in older
-// releases. A row with an API key stays and keeps working. Idempotent.
+// migrateRemoveRetiredProviderPlaceholders deletes the placeholder rows that
+// seedLLMProviders created for retired providers in older releases and that
+// nobody configured: the seeded name, no API key, no base URL, no sampling
+// overrides, not active and not the fallback. Any row an operator touched
+// (renamed, keyed, pointed at an endpoint, tuned) stays, even with its key
+// cleared, so a key rotation across a restart never loses a config.
+// Idempotent.
 func migrateRemoveRetiredProviderPlaceholders(db *gorm.DB) error {
-	result := db.
-		Where("provider IN ? AND (api_key IS NULL OR api_key = '') AND active = ? AND fallback = ?",
-			RetiredLLMProviders(), false, false).
-		Delete(&LLMSettings{})
-	if result.Error != nil {
-		return fmt.Errorf("remove retired provider placeholders: %w", result.Error)
+	var removed int64
+	for _, p := range RetiredLLMProviders() {
+		result := db.Session(&gorm.Session{NewDB: true}).
+			Where("provider = ? AND name = ?", p, ProviderDisplayName(p)).
+			Where("(api_key IS NULL OR api_key = '') AND (base_url IS NULL OR base_url = '')").
+			Where("temperature IS NULL AND top_p IS NULL AND top_k IS NULL AND max_tokens IS NULL").
+			Where("active = ? AND fallback = ?", false, false).
+			Delete(&LLMSettings{})
+		if result.Error != nil {
+			return fmt.Errorf("remove %s placeholder: %w", p, result.Error)
+		}
+		removed += result.RowsAffected
 	}
-	if result.RowsAffected > 0 {
-		slog.Info("removed unconfigured LLM configs of retired providers", "rows", result.RowsAffected)
+	if removed > 0 {
+		slog.Info("removed unconfigured placeholder LLM configs of retired providers", "rows", removed)
 	}
 	return nil
 }
