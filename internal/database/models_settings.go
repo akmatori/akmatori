@@ -54,7 +54,7 @@ const (
 	LLMProviderAntLing     LLMProvider = "ant-ling"
 )
 
-// ValidLLMProviders returns all valid LLM provider values
+// ValidLLMProviders returns the providers a new LLM config can use.
 func ValidLLMProviders() []LLMProvider {
 	return []LLMProvider{
 		LLMProviderOpenAI,
@@ -63,6 +63,13 @@ func ValidLLMProviders() []LLMProvider {
 		LLMProviderGoogle,
 		LLMProviderOpenRouter,
 		LLMProviderCustom,
+	}
+}
+
+// RetiredLLMProviders are no longer accepted for new configs and are not
+// seeded. Existing configs that use them (with an API key) keep working.
+func RetiredLLMProviders() []LLMProvider {
+	return []LLMProvider{
 		LLMProviderNvidiaNIM,
 		LLMProviderMiniMax,
 		LLMProviderAntLing,
@@ -95,7 +102,7 @@ func ProviderDisplayName(p LLMProvider) string {
 	}
 }
 
-// IsValidLLMProvider checks if a provider string is valid
+// IsValidLLMProvider reports whether a new config can use this provider.
 func IsValidLLMProvider(provider string) bool {
 	for _, p := range ValidLLMProviders() {
 		if string(p) == provider {

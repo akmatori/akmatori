@@ -283,6 +283,12 @@ func runMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Retired providers (NVIDIA NIM, MiniMax, Ant Ling): remove the
+	// placeholder rows older releases seeded and nobody configured.
+	if err := migrateRemoveRetiredProviderPlaceholders(db); err != nil {
+		return err
+	}
+
 	// Backfill alert rows for pre-existing alert-sourced incidents.
 	if err := migrateBackfillAlerts(db); err != nil {
 		return err
@@ -759,6 +765,24 @@ func migrateAntLingDefaultModel(db *gorm.DB) error {
 	return nil
 }
 
+// migrateRemoveRetiredProviderPlaceholders deletes llm_settings rows of a
+// retired provider that cannot run anything: no API key, not active and not
+// the fallback. These are the placeholders seedLLMProviders created in older
+// releases. A row with an API key stays and keeps working. Idempotent.
+func migrateRemoveRetiredProviderPlaceholders(db *gorm.DB) error {
+	result := db.
+		Where("provider IN ? AND (api_key IS NULL OR api_key = '') AND active = ? AND fallback = ?",
+			RetiredLLMProviders(), false, false).
+		Delete(&LLMSettings{})
+	if result.Error != nil {
+		return fmt.Errorf("remove retired provider placeholders: %w", result.Error)
+	}
+	if result.RowsAffected > 0 {
+		slog.Info("removed unconfigured LLM configs of retired providers", "rows", result.RowsAffected)
+	}
+	return nil
+}
+
 // InitializeDefaults creates default records if they don't exist
 func InitializeDefaults() error {
 	slog.Info("initializing default database records")
@@ -852,14 +876,11 @@ var defaultModelsPerProvider = map[LLMProvider]string{
 	LLMProviderGoogle:     "gemini-3.1-pro-preview",
 	LLMProviderOpenRouter: "openai/gpt-5.5",
 	LLMProviderCustom:     "",
-	LLMProviderNvidiaNIM:  "meta/llama-3.3-70b-instruct",
-	LLMProviderMiniMax:    "MiniMax-M3",
-	LLMProviderAntLing:    antLingDefault,
 }
 
 // seedLLMProviders ensures one row per API-key provider exists in the llm_settings table.
 // Idempotent: seeds missing providers without touching existing rows so upgrades
-// that add new providers (e.g. nvidia, minimax, ant-ling) work correctly.
+// that add new providers work correctly.
 func seedLLMProviders() error {
 	// Determine whether the table has any rows at all so we know whether to set
 	// the first-install default (openai active). On an upgrade the active

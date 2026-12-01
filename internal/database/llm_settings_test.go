@@ -441,8 +441,8 @@ func TestSeedLLMProviders_SetsNames(t *testing.T) {
 	var rows []LLMSettings
 	db.Order("provider asc").Find(&rows)
 
-	if len(rows) != 8 {
-		t.Fatalf("expected 8 rows, got %d", len(rows))
+	if len(rows) != 5 {
+		t.Fatalf("expected 5 rows, got %d", len(rows))
 	}
 
 	// Verify each row has a non-empty name matching its provider display name
@@ -464,9 +464,9 @@ func TestSeedLLMProviders_ModelsMatchUIRecommended(t *testing.T) {
 		LLMProviderGoogle:     "gemini-3.1-pro-preview",
 		LLMProviderOpenRouter: "openai/gpt-5.5",
 		LLMProviderCustom:     "",
-		LLMProviderNvidiaNIM:  "meta/llama-3.3-70b-instruct",
-		LLMProviderMiniMax:    "MiniMax-M3",
-		LLMProviderAntLing:    "Ling-3.1-flash",
+	}
+	if len(defaultModelsPerProvider) != len(expected) {
+		t.Errorf("defaultModelsPerProvider has %d entries, want %d", len(defaultModelsPerProvider), len(expected))
 	}
 	for p, want := range expected {
 		if got := defaultModelsPerProvider[p]; got != want {
@@ -653,6 +653,38 @@ func TestDataMigrationsOnPinnedConnection(t *testing.T) {
 		}
 		if row.Model != want {
 			t.Errorf("row %q: model %q, want %q", name, row.Model, want)
+		}
+	}
+}
+
+func TestMigrateRemoveRetiredProviderPlaceholders(t *testing.T) {
+	db := setupLLMTestDB(t)
+	rows := []*LLMSettings{
+		// Removed: seeded placeholders, never configured.
+		{Name: "NVIDIA NIM", Provider: LLMProviderNvidiaNIM, Model: "meta/llama-3.3-70b-instruct"},
+		{Name: "MiniMax", Provider: LLMProviderMiniMax, Model: "MiniMax-M3"},
+		{Name: "Ant Ling", Provider: LLMProviderAntLing, Model: "Ling-3.1-flash"},
+		// Kept: configured, active or fallback.
+		{Name: "Ling prod", Provider: LLMProviderAntLing, Model: "Ling-3.1-flash", APIKey: "k"},
+		{Name: "MiniMax active", Provider: LLMProviderMiniMax, Model: "MiniMax-M3", Active: true},
+		{Name: "NIM fallback", Provider: LLMProviderNvidiaNIM, Model: "x", Fallback: true},
+		// Kept: other providers without a key.
+		{Name: "OpenAI", Provider: LLMProviderOpenAI, Model: "gpt-5.5"},
+	}
+	for _, row := range rows {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %q: %v", row.Name, err)
+		}
+	}
+	for run := 1; run <= 2; run++ { // idempotent
+		if err := migrateRemoveRetiredProviderPlaceholders(db); err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		var names []string
+		db.Model(&LLMSettings{}).Order("name").Pluck("name", &names)
+		want := []string{"Ling prod", "MiniMax active", "NIM fallback", "OpenAI"}
+		if strings.Join(names, ",") != strings.Join(want, ",") {
+			t.Errorf("run %d: rows %v, want %v", run, names, want)
 		}
 	}
 }
