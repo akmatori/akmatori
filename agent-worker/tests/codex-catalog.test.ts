@@ -14,10 +14,16 @@ function quotedIds(source: string, start: RegExp, end: string, id: RegExp): stri
   expect(from, `start marker ${start} not found`).toBeGreaterThanOrEqual(0);
   const to = source.indexOf(end, from);
   expect(to, `end marker ${end} not found`).toBeGreaterThan(from);
-  return [...source.slice(from, to).matchAll(id)].map((m) => m[1]);
+  // Drop comments first: a commented-out id is not offered, so it must not count.
+  const code = source
+    .slice(from, to)
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/\/\/[^\n]*/g, "");
+  return [...code.matchAll(id)].map((m) => m[1]);
 }
 
-const sorted = (ids: string[]) => [...new Set(ids)].sort();
+// No de-duplication: a repeated id is a bug (two picker rows, same React key).
+const sorted = (ids: string[]) => [...ids].sort();
 
 describe("Codex model catalog", () => {
   const catalog = sorted(getBuiltinModels("openai-codex" as any).map((model) => model.id));
