@@ -28,6 +28,9 @@ export const MODEL_SUGGESTIONS: Record<LLMProvider, { value: string; label: stri
   ],
   'openai-codex': [
     { value: 'gpt-6.1-sol', label: 'gpt-6.1-sol (Recommended)' },
+    { value: 'gpt-6.2-sol', label: 'gpt-6.2-sol' },
+    { value: 'gpt-6.2-astra', label: 'gpt-6.2-astra' },
+    { value: 'gpt-6.1-terra', label: 'gpt-6.1-terra' },
     { value: 'gpt-6-sol', label: 'gpt-6-sol' },
     { value: 'gpt-6-astra', label: 'gpt-6-astra' },
     { value: 'gpt-6-luna', label: 'gpt-6-luna' },

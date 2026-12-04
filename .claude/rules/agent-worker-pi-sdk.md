@@ -150,7 +150,9 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   `llm_thinking_level` and, on a switch, `llm_fallback_from`/`llm_fallback_reason`; the API
   re-stamps the `agent_runs` row (`RecordAgentRunFallback`). No `fallback_llm` → old behaviour.
   A Codex primary with no usable ChatGPT token throws `CodexAuthError` before its session exists;
-  both paths treat that as fallback-eligible (agent runs: `attemptWithFallback` catches the throw)
+  both paths treat that as fallback-eligible (agent runs: `attemptWithFallback` catches the throw).
+  The Codex model ids live in Go (`codexModels`, 400 for any other id) and the web picker;
+  `tests/codex-catalog.test.ts` fails on a pi bump that changes the `openai-codex` catalog
 - Bash tool stays local (TypeScript variance friction)
 - import `typebox` from `typebox`, not `@sinclair/typebox`
 - `DefaultResourceLoader` requires `agentDir` (`getAgentDir()` in prod and mocks)
