@@ -172,6 +172,27 @@ Gitea (Forgejo speaks the same API): `gitea_url` drops a trailing `/api/v1`; `Au
 diff from `pulls/{n}.diff`, files from `/raw/`; listings page by `X-Total-Count` (Gitea may cap the
 page size), at most 20 pages; no proxy and no env proxy; redirects are refused.
 
+- `merge_pull_request` (`gitea/merge.go`) is off while `gitea_merge_targets` is empty; it re-reads the
+  setting from the DB on every call. A target line is `owner/repo:branch [glob ...] [!glob ...]`
+  (`**` crosses directories and matches newlines; globs are anchored at the repo root and read as
+  runes; `#` starts a comment only at the start of a word, so `release#1` is a branch). Hard gates, in order: target
+  listed for the base branch, open, not draft, head equals the full `head_sha` (40/64 hex, no prefix), no hold label
+  (`hold`, `on-hold`, `do-not-merge`, `no-auto-merge`, `wip`), mergeable, author is not the token
+  user (`GET /user`, token needs `read:user`), every changed path passes the globs, checked on
+  both the live `pulls/{n}/files` list (with old paths of renames) and the commits pinned by
+  `compare/{merge_base}...{head_sha}` (a pinned rename not in the live list is refused, compare
+  has no old path; a live path missing from the pinned commits, e.g. a type change, is refused),
+  `gitea_merge_max_files` (10) and `gitea_merge_max_lines` (300; the live counts are checked before
+  the compare call), for a target with globs no base-branch rename since the merge base (any
+  `renamed`, or a `removed` path the PR changes: the merge would move the edit), no reviewer whose latest
+  non-dismissed review is `REQUEST_CHANGES` (an incomplete review list is refused; an empty page before `X-Total-Count` counts as incomplete). State, target,
+  head and labels are checked again just before the POST, and the base branch and merge base (and,
+  for a target with globs, the base tip) must not have changed; the window between that read and
+  the POST needs branch protection on the target branch. The POST sends `head_commit_id`, so Gitea also refuses
+  the merge if the head moves after the check (409; Gitea's 409 body is kept, it is also a
+  conflict). The branch is never deleted. `reason` goes into the merge commit message, so `style`
+  is merge, rebase-merge or squash; a plain `rebase` (fast-forward, no merge commit) is refused
+
 GitHub: `github_url` may be the web or the API URL (`baseURLs`): empty / github.com →
 `api.github.com`, `<x>.ghe.com` → `api.<x>.ghe.com`, other hosts → `<url>/api/v3`;
 `Authorization: Bearer …`, `X-GitHub-Api-Version`, a `User-Agent`.
