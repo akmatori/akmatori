@@ -3,7 +3,9 @@ package adapters
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/akmatori/akmatori/internal/alerts"
@@ -24,31 +26,66 @@ func NewDatadogAdapter() *DatadogAdapter {
 
 // DatadogPayload represents the webhook payload from Datadog
 type DatadogPayload struct {
-	ID          string   `json:"id"`
-	Title       string   `json:"title"`
-	Body        string   `json:"body"`
-	AlertType   string   `json:"alert_type"` // error, warning, info, success
-	EventType   string   `json:"event_type"`
-	Priority    string   `json:"priority"` // normal, low
-	AlertID     string   `json:"alert_id"`
-	AlertTitle  string   `json:"alert_title"`
-	AlertStatus string   `json:"alert_status"` // Triggered, Recovered, etc.
-	Hostname    string   `json:"hostname"`
-	OrgID       string   `json:"org_id"`
-	OrgName     string   `json:"org_name"`
-	Snapshot    string   `json:"snapshot"`
-	Date        int64    `json:"date"`
-	Tags        []string `json:"tags"`
+	ID          string    `json:"id"`
+	Title       string    `json:"title"`
+	Body        string    `json:"body"`
+	AlertType   string    `json:"alert_type"` // error, warning, info, success
+	EventType   string    `json:"event_type"`
+	Priority    string    `json:"priority"` // normal, low
+	AlertID     string    `json:"alert_id"`
+	AlertTitle  string    `json:"alert_title"`
+	AlertStatus string    `json:"alert_status"` // Triggered, Recovered, etc.
+	Hostname    string    `json:"hostname"`
+	OrgID       string    `json:"org_id"`
+	OrgName     string    `json:"org_name"`
+	Snapshot    string    `json:"snapshot"`
+	Date        flexInt64 `json:"date"`
+	Tags        []string  `json:"tags"`
 	EventLinks  []struct {
 		URL  string `json:"url"`
 		Name string `json:"name"`
 	} `json:"event_links"`
 	// Additional fields for monitor alerts
-	AlertCycleKey string `json:"alert_cycle_key"`
-	AlertMetric   string `json:"alert_metric"`
-	AlertQuery    string `json:"alert_query"`
-	AlertScope    string `json:"alert_scope"`
-	LastUpdated   int64  `json:"last_updated"`
+	AlertCycleKey string    `json:"alert_cycle_key"`
+	AlertMetric   string    `json:"alert_metric"`
+	AlertQuery    string    `json:"alert_query"`
+	AlertScope    string    `json:"alert_scope"`
+	LastUpdated   flexInt64 `json:"last_updated"`
+}
+
+// flexInt64 decodes an integer that Datadog may send as a JSON number or, when the webhook
+// template quotes the variable (for example "date": "$DATE"), as a numeric string.
+// An empty string or null decodes to 0.
+type flexInt64 int64
+
+// UnmarshalJSON accepts a JSON number or a numeric string.
+func (f *flexInt64) UnmarshalJSON(data []byte) error {
+	raw := strings.TrimSpace(string(data))
+	if raw == "null" {
+		return nil
+	}
+	if strings.HasPrefix(raw, `"`) {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		raw = strings.TrimSpace(s)
+		if raw == "" {
+			*f = 0
+			return nil
+		}
+	}
+	if n, err := strconv.ParseInt(raw, 10, 64); err == nil {
+		*f = flexInt64(n)
+		return nil
+	}
+	// Tolerate integral values written in exponent or decimal form, such as 1.7e12.
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || v != math.Trunc(v) || math.Abs(v) >= math.MaxInt64 {
+		return fmt.Errorf("cannot decode %s as an integer timestamp", string(data))
+	}
+	*f = flexInt64(int64(v))
+	return nil
 }
 
 // ValidateWebhookSecret validates the Datadog webhook secret
@@ -144,7 +181,7 @@ func (a *DatadogAdapter) parseAlert(payload DatadogPayload, mappings database.JS
 		"hostname":     payload.Hostname,
 		"org_id":       payload.OrgID,
 		"org_name":     payload.OrgName,
-		"date":         payload.Date,
+		"date":         int64(payload.Date),
 		"tags":         payload.Tags,
 		"event_links":  payload.EventLinks,
 		"alert_metric": payload.AlertMetric,
