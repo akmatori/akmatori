@@ -163,16 +163,7 @@ func (t *ZabbixTool) getConfig(ctx context.Context, incidentID string, logicalNa
 	}
 
 	// Get authentication - prefer token over username/password
-	if token, ok := settings["zabbix_token"].(string); ok && token != "" {
-		config.Token = token
-	} else {
-		if user, ok := settings["zabbix_user"].(string); ok {
-			config.Username = user
-		}
-		if pass, ok := settings["zabbix_password"].(string); ok {
-			config.Password = pass
-		}
-	}
+	applyAuthSettings(config, settings)
 
 	// Get SSL verification setting
 	if verify, ok := settings["zabbix_verify_ssl"].(bool); ok {
@@ -706,4 +697,23 @@ func (t *ZabbixTool) ClearCache() {
 func (t *ZabbixTool) InvalidateConfigCache(incidentID string) {
 	t.configCache.DeleteByPrefix(fmt.Sprintf("creds:%s:", incidentID))
 	t.logger.Printf("Config cache invalidated for incident %s", incidentID)
+}
+
+// applyAuthSettings copies the token or username/password from tool instance settings into config.
+// A token wins over credentials. The connector form saves the username as "zabbix_username";
+// "zabbix_user" is kept as a fallback for instances saved with the older key.
+func applyAuthSettings(config *ZabbixConfig, settings map[string]interface{}) {
+	if token, ok := settings["zabbix_token"].(string); ok && token != "" {
+		config.Token = token
+		return
+	}
+	for _, key := range []string{"zabbix_username", "zabbix_user"} {
+		if user, ok := settings[key].(string); ok && user != "" {
+			config.Username = user
+			break
+		}
+	}
+	if pass, ok := settings["zabbix_password"].(string); ok {
+		config.Password = pass
+	}
 }
