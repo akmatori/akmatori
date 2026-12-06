@@ -130,7 +130,7 @@ docker compose up -d
 The Helm chart ([`charts/akmatori`](charts/akmatori)) installs the same services and images. Each release publishes it to GHCR:
 
 ```bash
-helm upgrade --install akmatori oci://ghcr.io/akmatori/charts/akmatori --version 0.5.0 \
+helm upgrade --install akmatori oci://ghcr.io/akmatori/charts/akmatori --version 0.6.0 \
   --namespace akmatori --create-namespace --wait
 kubectl -n akmatori port-forward svc/akmatori 8080:80
 ```
