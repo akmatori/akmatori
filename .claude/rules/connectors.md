@@ -54,6 +54,10 @@ point at it through a nullable `connector_id`: `tool_instances`, `alert_source_i
   `EnsureConnectorToolTypes` at start (upgrade backfill). The gateway resolves the base URL and
   credentials from a tool instance of that type, so without the row the connector's tools cannot
   run. The worked example is `docs/examples/cve-watch/`
+- tool settings in API responses are masked by `database.ToolSecretKeys(schema)`: the built-in
+  secret keys plus every property the tool type's schema marks `"secret": true` (HTTP connector
+  auth fields). Callers preload `ToolType`; without it `redactToolInstance` drops the settings.
+  `UpdateToolInstance` restores masked values with the same keys
 
 # Remote MCP servers (custom connectors)
 
