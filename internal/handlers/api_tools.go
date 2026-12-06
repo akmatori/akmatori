@@ -196,11 +196,18 @@ func (h *APIHandler) rejectManagedTool(w http.ResponseWriter, id uint) bool {
 // redactToolInstance replaces instance.Settings with a copy safe for API
 // responses: SSH private keys stripped, secret settings masked. Every handler
 // that returns a ToolInstance (directly or nested) must call this first.
+// The secret keys come from the preloaded tool type's schema; without it the
+// settings are dropped (fail closed), because a connector type can name its
+// own secret fields.
 func redactToolInstance(instance *database.ToolInstance) {
 	if instance == nil {
 		return
 	}
-	instance.Settings = database.RedactToolSettings(instance.Settings)
+	if instance.ToolType.ID == 0 {
+		instance.Settings = nil
+		return
+	}
+	instance.Settings = database.RedactToolSettings(instance.Settings, instance.ToolType.Schema)
 }
 
 // redactToolInstances applies redactToolInstance to every element in place.
