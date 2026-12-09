@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -154,6 +155,7 @@ func TestRunChangeReview_OneRunPerMessage(t *testing.T) {
 
 	// The key expired, but the thread already has request work.
 	h.processedMsgs.Delete("CCHG:1700.3")
+	h.processedMsgs.Delete("change-review:CCHG:1700.3")
 	if err := db.Create(&database.AgentRun{RunID: "r-1", ScopeUUID: "ev-1", SlackThreadTS: "1700.3"}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -217,5 +219,151 @@ func TestFinishSlackMessage_NoCheckMarkReaction(t *testing.T) {
 		if len(fake.postsTo(ch)) == 0 {
 			t.Fatalf("no thread reply in %s", ch)
 		}
+	}
+}
+
+// newMentionChangeHandler builds a SlackHandler whose classifier answers
+// "change" for every mention, with channel CCHG as a listener channel.
+func newMentionChangeHandler(t *testing.T, channel *database.Channel) (*SlackHandler, *requestRunSkillService, *fakeSlackAPI) {
+	t.Helper()
+	db := setupEventsHandlerDB(t)
+	caller := &corrOneShotLLMCaller{respond: func(context.Context) (string, error) {
+		return `{"alert_name":"review PR 12","event_kind":"change","event_confidence":0.95,"event_reasoning":"PR to review"}`, nil
+	}}
+	fake := &fakeSlackAPI{}
+	srv := httptest.NewServer(http.HandlerFunc(fake.handler))
+	t.Cleanup(srv.Close)
+	svc := &requestRunSkillService{}
+	h := &SlackHandler{
+		client:         slack.New("xoxb-test", slack.OptionAPIURL(srv.URL+"/")),
+		skillService:   svc,
+		alertExtractor: extraction.NewAlertExtractor(caller),
+		eventService:   services.NewEventService(db, caller),
+		alertChannels:  map[string]*database.Channel{"CCHG": channel},
+	}
+	return h, svc, fake
+}
+
+// A post that @mentions the bot in an on_change=run channel gets the same
+// review as a post without the mention: the app_mention path answers first
+// and takes the message key, so it must start the review itself.
+func TestClassifyNewMention_ChangeOnRunChannelStartsReview(t *testing.T) {
+	channel := &database.Channel{
+		UUID: "ch-changes", ExternalID: "CCHG", CanListen: true, CanPost: true,
+		OnChange: "run", OnChangeFilter: `/pull/\d+`, OnChangeSkill: "pr-review",
+	}
+	h, svc, fake := newMentionChangeHandler(t, channel)
+
+	text := "please review <https://github.com/acme/api/pull/12|PR 12> (bot too please)"
+	evUUID, handled := h.classifyNewMention("CCHG", "1700.5", "1700.5", text, "U1")
+	if !handled || evUUID == "" {
+		t.Fatalf("handled=%v event=%q, want the mention handled with an event", handled, evUUID)
+	}
+	svc.runMu.Lock()
+	starts := append([]services.RunStart(nil), svc.starts...)
+	svc.runMu.Unlock()
+	if len(starts) != 1 {
+		t.Fatalf("runs started = %d, want 1", len(starts))
+	}
+	s := starts[0]
+	if s.SourceKind != database.IncidentSourceKindSlackMention || s.SourceUUID != "ch-changes" ||
+		s.SlackChannelID != "CCHG" || s.SlackThreadTS != "1700.5" || s.IncidentUUID != "" || s.EventUUID != evUUID {
+		t.Fatalf("run start = %+v, want request work in the post thread", s)
+	}
+	for _, p := range fake.postsTo("CCHG") {
+		if strings.Contains(p["text"], "Recorded as a change event") {
+			t.Fatalf("posted the stored-only ack %q, want the review run", p["text"])
+		}
+	}
+}
+
+// A mention classified as change is stored only (with the ack) when the
+// channel stores changes or the filter does not match.
+func TestClassifyNewMention_ChangeStoredWithoutRunConfig(t *testing.T) {
+	tests := []struct {
+		name    string
+		channel *database.Channel
+	}{
+		{"store channel", &database.Channel{UUID: "ch", ExternalID: "CCHG", CanListen: true, CanPost: true, OnChange: "store"}},
+		{"filter does not match", &database.Channel{UUID: "ch", ExternalID: "CCHG", CanListen: true, CanPost: true,
+			OnChange: "run", OnChangeFilter: `gitlab\.example/.+/merge_requests/\d+`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, svc, fake := newMentionChangeHandler(t, tt.channel)
+			_, handled := h.classifyNewMention("CCHG", "1700.6", "1700.6", "please review <https://github.com/acme/api/pull/12|PR 12>", "U1")
+			if !handled {
+				t.Fatal("handled = false, want the change stored")
+			}
+			if len(svc.starts) != 0 {
+				t.Fatalf("runs started = %d, want 0", len(svc.starts))
+			}
+			posts := fake.postsTo("CCHG")
+			if len(posts) != 1 || !strings.Contains(posts[0]["text"], "change event") {
+				t.Fatalf("posts = %+v, want one change-event ack", posts)
+			}
+		})
+	}
+}
+
+// A mention in the thread of a change post asks for the review that did not
+// run: the thread reply quotes the parent post, so the filter matches.
+func TestChangeFilterMatches_ThreadMentionWithParent(t *testing.T) {
+	ch := &database.Channel{UUID: "ch", CanPost: true, OnChange: "run", OnChangeFilter: `/pull/\d+`}
+	text := "Context — original message in this thread:\n---\nmerge <https://github.com/acme/api/pull/12|PR 12>\n---\n\nUser request: please review"
+	if !changeFilterMatches(ch, text) {
+		t.Error("changeFilterMatches = false, want true for a thread mention that quotes the PR post")
+	}
+	if changeRunMatches(ch, &slackevents.MessageEvent{TimeStamp: "1.2", ThreadTimeStamp: "1.1"}, text) {
+		t.Error("changeRunMatches = true for a listener thread reply, want false")
+	}
+}
+
+// Two mentions in one thread that are classified at the same time start one
+// review: the second one cannot see the first run's agent_runs row yet.
+func TestStartChangeReview_OneRunPerThread(t *testing.T) {
+	channel := &database.Channel{UUID: "ch", ExternalID: "CCHG", CanListen: true, CanPost: true, OnChange: "run"}
+	h, svc, _ := newMentionChangeHandler(t, channel)
+	r := changeReview{Channel: channel, ChannelID: "CCHG", ThreadTS: "1700.7", User: "U1", Text: "review PR 7",
+		SourceKind: database.IncidentSourceKindSlackMention}
+	r.EventUUID = "ev-a"
+	h.startChangeReview(r)
+	r.EventUUID = "ev-b"
+	h.startChangeReview(r)
+	if len(svc.starts) != 1 {
+		t.Fatalf("runs started = %d, want 1", len(svc.starts))
+	}
+}
+
+// failingPrepareSkillService fails PrepareRequestScope while fail is true.
+type failingPrepareSkillService struct {
+	*requestRunSkillService
+	fail bool
+}
+
+func (s *failingPrepareSkillService) PrepareRequestScope(skill, eventUUID string) (string, string, error) {
+	if s.fail {
+		return "", "", errors.New("scope dir not writable")
+	}
+	return s.requestRunSkillService.PrepareRequestScope(skill, eventUUID)
+}
+
+// A review that fails to start frees the thread: the next mention retries.
+func TestStartChangeReview_RetryAfterFailedStart(t *testing.T) {
+	channel := &database.Channel{UUID: "ch", ExternalID: "CCHG", CanListen: true, CanPost: true, OnChange: "run"}
+	h, svc, _ := newMentionChangeHandler(t, channel)
+	failing := &failingPrepareSkillService{requestRunSkillService: svc, fail: true}
+	h.skillService = failing
+	r := changeReview{Channel: channel, ChannelID: "CCHG", ThreadTS: "1700.8", User: "U1", Text: "review PR 8",
+		EventUUID: "ev-a", SourceKind: database.IncidentSourceKindSlackMention}
+	h.startChangeReview(r)
+	if len(svc.starts) != 0 {
+		t.Fatalf("runs started after failed prepare = %d, want 0", len(svc.starts))
+	}
+	failing.fail = false
+	r.EventUUID = "ev-b"
+	h.startChangeReview(r)
+	if len(svc.starts) != 1 {
+		t.Fatalf("runs started on retry = %d, want 1", len(svc.starts))
 	}
 }

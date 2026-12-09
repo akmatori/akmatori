@@ -127,7 +127,7 @@ func (h *SlackHandler) processMessage(channel, threadTS, messageTS, text, user s
 		}
 	} else {
 		var handled bool
-		eventUUID, handled = h.classifyNewMention(channel, threadID, messageTS, text)
+		eventUUID, handled = h.classifyNewMention(channel, threadID, messageTS, text, user)
 		if handled {
 			return
 		}
