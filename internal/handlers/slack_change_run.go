@@ -124,6 +124,8 @@ func (h *SlackHandler) startChangeReview(r changeReview) {
 	scopeUUID, _, err := h.skillService.PrepareRequestScope("incident-manager", r.EventUUID)
 	if err != nil {
 		slog.Error("failed to prepare change run", "channel", r.ChannelID, "err", err)
+		// No run row exists: let the next mention in the thread try again.
+		h.processedMsgs.Delete(threadKey)
 		h.postThreadError(r.ChannelID, r.ThreadTS, fmt.Sprintf("❌ Failed to start the agent: %v", err))
 		return
 	}

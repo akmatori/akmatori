@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -154,6 +155,7 @@ func TestRunChangeReview_OneRunPerMessage(t *testing.T) {
 
 	// The key expired, but the thread already has request work.
 	h.processedMsgs.Delete("CCHG:1700.3")
+	h.processedMsgs.Delete("change-review:CCHG:1700.3")
 	if err := db.Create(&database.AgentRun{RunID: "r-1", ScopeUUID: "ev-1", SlackThreadTS: "1700.3"}).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -330,5 +332,38 @@ func TestStartChangeReview_OneRunPerThread(t *testing.T) {
 	h.startChangeReview(r)
 	if len(svc.starts) != 1 {
 		t.Fatalf("runs started = %d, want 1", len(svc.starts))
+	}
+}
+
+// failingPrepareSkillService fails PrepareRequestScope while fail is true.
+type failingPrepareSkillService struct {
+	*requestRunSkillService
+	fail bool
+}
+
+func (s *failingPrepareSkillService) PrepareRequestScope(skill, eventUUID string) (string, string, error) {
+	if s.fail {
+		return "", "", errors.New("scope dir not writable")
+	}
+	return s.requestRunSkillService.PrepareRequestScope(skill, eventUUID)
+}
+
+// A review that fails to start frees the thread: the next mention retries.
+func TestStartChangeReview_RetryAfterFailedStart(t *testing.T) {
+	channel := &database.Channel{UUID: "ch", ExternalID: "CCHG", CanListen: true, CanPost: true, OnChange: "run"}
+	h, svc, _ := newMentionChangeHandler(t, channel)
+	failing := &failingPrepareSkillService{requestRunSkillService: svc, fail: true}
+	h.skillService = failing
+	r := changeReview{Channel: channel, ChannelID: "CCHG", ThreadTS: "1700.8", User: "U1", Text: "review PR 8",
+		EventUUID: "ev-a", SourceKind: database.IncidentSourceKindSlackMention}
+	h.startChangeReview(r)
+	if len(svc.starts) != 0 {
+		t.Fatalf("runs started after failed prepare = %d, want 0", len(svc.starts))
+	}
+	failing.fail = false
+	r.EventUUID = "ev-b"
+	h.startChangeReview(r)
+	if len(svc.starts) != 1 {
+		t.Fatalf("runs started on retry = %d, want 1", len(svc.starts))
 	}
 }
