@@ -50,12 +50,15 @@ func (h *SlackHandler) recordMentionFollowUp(channelID, messageTS, text string, 
 // it in one LLM call (extraction + class). handled is true when this function
 // finished the mention:
 //   - alert: a report of a problem goes to the correlation gate
+//   - change on a channel with on_change=run whose filter matches the text:
+//     the change review starts in the thread (the same run a listener post
+//     without the mention gets)
 //   - change / info: stored, with a short reply in the thread
 //
 // A request returns handled=false: the caller starts the agent run as before
 // and links eventUUID. Every failure is a request, the behaviour from before
 // events.
-func (h *SlackHandler) classifyNewMention(channelID, threadID, messageTS, text string) (eventUUID string, handled bool) {
+func (h *SlackHandler) classifyNewMention(channelID, threadID, messageTS, text, user string) (eventUUID string, handled bool) {
 	if h.eventService == nil {
 		return "", false
 	}
@@ -98,6 +101,21 @@ func (h *SlackHandler) classifyNewMention(channelID, threadID, messageTS, text s
 	case database.EventKindRequest:
 		return ev.UUID, false
 	case database.EventKindChange, database.EventKindInfo:
+		if ev.Kind == database.EventKindChange {
+			if ch, ok := h.isAlertChannel(channelID); ok && changeFilterMatches(ch, text) {
+				slog.Info("mention change message starts a run", "channel", channelID, "event_uuid", ev.UUID)
+				h.startChangeReview(changeReview{
+					Channel:    ch,
+					ChannelID:  channelID,
+					ThreadTS:   threadID,
+					User:       user,
+					Text:       text,
+					EventUUID:  ev.UUID,
+					SourceKind: database.IncidentSourceKindSlackMention,
+				})
+				return ev.UUID, true
+			}
+		}
 		h.postMentionAck(channelID, threadID, ev.Kind)
 		return ev.UUID, true
 	}
