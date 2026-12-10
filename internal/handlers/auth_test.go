@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/akmatori/akmatori/internal/middleware"
 )
 
 func TestNewAuthHandler(t *testing.T) {
@@ -378,5 +381,38 @@ func TestAuthHandler_handleVerify_AllMethods(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAuthHandler_handleLogin_ExpiresInFollowsConfiguredLifetime(t *testing.T) {
+	for _, hours := range []int{1, 24, 72} {
+		hash, err := middleware.HashPassword("test-password")
+		if err != nil {
+			t.Fatalf("HashPassword: %v", err)
+		}
+		jwtAuth := middleware.NewJWTAuthMiddleware(&middleware.JWTAuthConfig{
+			Enabled:           true,
+			AdminUsername:     "admin",
+			AdminPasswordHash: hash,
+			JWTSecret:         "test-secret-key-for-testing",
+			JWTExpiryHours:    hours,
+		})
+		h := NewAuthHandler(jwtAuth)
+
+		body := strings.NewReader(`{"username":"admin","password":"test-password"}`)
+		req := httptest.NewRequest(http.MethodPost, "/auth/login", body)
+		w := httptest.NewRecorder()
+		h.handleLogin(w, req)
+
+		if w.Code != http.StatusOK {
+			t.Fatalf("hours=%d: login = %d, want %d: %s", hours, w.Code, http.StatusOK, w.Body.String())
+		}
+		var resp LoginResponse
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatalf("hours=%d: decode: %v", hours, err)
+		}
+		if want := hours * 3600; resp.ExpiresIn != want {
+			t.Errorf("hours=%d: expires_in = %d, want %d", hours, resp.ExpiresIn, want)
+		}
 	}
 }

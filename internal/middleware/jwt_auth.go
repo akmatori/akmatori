@@ -86,17 +86,24 @@ func CheckPassword(password, hash string) bool {
 	return err == nil
 }
 
+// TokenLifetime returns how long a token issued now stays valid, from JWTExpiryHours.
+func (m *JWTAuthMiddleware) TokenLifetime() time.Duration {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return time.Duration(m.config.JWTExpiryHours) * time.Hour
+}
+
 // GenerateToken generates a JWT token for a user
 func (m *JWTAuthMiddleware) GenerateToken(username string) (string, error) {
 	m.mu.RLock()
 	secret := m.config.JWTSecret
-	expiryHours := m.config.JWTExpiryHours
 	m.mu.RUnlock()
+	lifetime := m.TokenLifetime()
 
 	claims := UserClaims{
 		Username: username,
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Duration(expiryHours) * time.Hour)),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(lifetime)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 			Issuer:    "akmatori",
 		},
