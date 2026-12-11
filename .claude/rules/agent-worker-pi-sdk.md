@@ -18,7 +18,7 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
 
 # SDK notes (`@earendil-works/pi-coding-agent`)
 
-- Versions: pi-coding-agent/pi-ai/pi-agent-core `1.7.0`; the `pi` CLI is
+- Versions: pi-coding-agent/pi-ai/pi-agent-core `1.9.1`; the `pi` CLI is
   `node_modules/.bin/pi`. `pi auth check --provider <id>` / `--model <provider>/<id>` (0.84.1) is the
   fastest way to diagnose a provider or model that will not resolve
 - `tokens_used` = `turn_end` usage + `compaction_end` `result.usage` (compaction's LLM call is
@@ -44,12 +44,12 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   Go (`models_settings.go`, `api_settings_llm.go`), web (types, `LLMSettingsSection.tsx`)
 - pi 1.3.0+ pins its internal `@earendil-works/*` deps exactly: bump all three pi packages in one
   commit. pi needs Node ≥ 22.19 (Dockerfile pins `node:22.23-bookworm`)
-- `undici`: our direct dependency is pinned to EXACTLY pi-coding-agent's own pin (8.12.4 on pi 1.7.0),
+- `undici`: our direct dependency is pinned to EXACTLY pi-coding-agent's own pin (8.12.4 on pi 1.7.0–1.9.1),
   so the tree has one copy (`npm ls undici`). No `overrides` block: with `"undici": "$undici"`, npm
   could not install a new pi (`Unable to resolve reference $undici`). On a pi bump, match the pin
   and run `npm audit --omit=dev`. Two copies would still share Node's global dispatcher (same
   `globalThis` symbol), so the proxy works either way; one copy is for audit
-- Codemode runs at most 2 QuickJS workers per process across all sessions; on 1.4.0–1.7.0 a third script waits
+- Codemode runs at most 2 QuickJS workers per process across all sessions; on 1.4.0–1.9.1 a third script waits
   up to 60 s, then fails. `PI_CODEMODE_MAX_WORKERS` raises the cap — size it before codemode leaves spike
 - Never pin pi `0.85.0`: it accidentally shipped internal experimental code; `0.85.1` fixed the SDK imports
 - **agentDir ownership.** `/home/agent/.pi/agent` must belong to `agent`. Compose bind-mounts
@@ -129,7 +129,9 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   `execute_script` broke kimi-k3.1-pro (Moonshot 8 MB cap). Never return a tool result unbounded
 - **System prompt.** `DefaultResourceLoader` gets `systemPrompt: AKMATORI_SYSTEM_PROMPT`
   (`system-prompt.ts`) instead of pi's "expert coding assistant" preamble. A custom prompt DROPS pi's
-  tool list and every tool's `promptGuidelines`, so tool rules the model needs go into that prompt
+  tool list and every tool's `promptGuidelines`, so tool rules the model needs go into that prompt.
+  pi still appends its own sections after ours: `<skills>`, `<cwd>` and (pi 1.9.1) `<model>` ("You are
+  powered by the model …"), which pi says makes Qwen4 reason on agent turns
 - **Tool results are plain text** (`model-text.ts`): `gateway_call` objects and JSON returned by
   `execute_script` render YAML-like with multi-line strings as blocks, never escaped `\n` JSON
 - **OpenRouter attribution.** `resolveModel()` adds `OPENROUTER_ATTRIBUTION_HEADERS` (Akmatori
