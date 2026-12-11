@@ -569,6 +569,48 @@ describe("runOneshotWithFallback", () => {
     expect(options.temperature).toBe(0);
   });
 
+  // pi 1.9.0 flags only MALFORMED_RESPONSE; an OpenRouter upstream failure
+  // that arrives as an empty `stop` must not return "" as a success.
+  it("uses the fallback when the primary returns an empty stop with a failure native reason", async () => {
+    const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
+    completeMock
+      .mockResolvedValueOnce({
+        ...assistantText(""),
+        content: [{ type: "thinking", thinking: "Let me think" }],
+        stopReason: "stop" as const,
+        rawStopReason: "stop.insufficient_system_resource",
+      })
+      .mockResolvedValueOnce(assistantText("from fallback"));
+    const out = await runOneshotWithFallback({
+      requestId: "r-empty",
+      user: "classify",
+      llmSettings: primary,
+      fallbackLlmSettings: fallback,
+    });
+    expect(out.text).toBe("from fallback");
+    expect(out.used.llm_fallback_reason).toBe(
+      "OpenRouter returned an empty response (native_finish_reason: insufficient_system_resource)",
+    );
+  });
+
+  it("keeps a clean empty end_turn as an empty answer", async () => {
+    const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
+    completeMock.mockResolvedValueOnce({
+      ...assistantText(""),
+      content: [],
+      stopReason: "stop" as const,
+      rawStopReason: "stop.end_turn",
+    });
+    const out = await runOneshotWithFallback({
+      requestId: "r-end-turn",
+      user: "classify",
+      llmSettings: primary,
+      fallbackLlmSettings: fallback,
+    });
+    expect(out.text).toBe("");
+    expect(completeMock).toHaveBeenCalledTimes(1);
+  });
+
   it("uses the fallback when the Codex primary has no usable sign-in", async () => {
     const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
     // An empty agent dir: no stored ChatGPT sign-in.

@@ -21,6 +21,7 @@ import { isMissingBaseUrlError, resolveModel } from "./agent-runner.js";
 import { CODEX_PROVIDER, createCodexRuntime, isCodexAuthError, resolveCodexAccessToken } from "./codex-auth.js";
 import { createSamplingPayloadHook } from "./sampling.js";
 import {
+  emptyStopFailure,
   isFallbackEligibleError,
   llmKey,
   primaryBreaker,
@@ -264,6 +265,13 @@ async function runOneshotBody(params: OneshotLLMParams): Promise<string> {
     throw new Error(
       `oneshot_llm: provider returned a non-final response (${result.stopReason})`,
     );
+  }
+
+  // An upstream failure reported as an empty `stop` (pi 1.9.0 flags only
+  // MALFORMED_RESPONSE): throw, so the fallback answers instead of "".
+  const emptyStop = emptyStopFailure(result);
+  if (emptyStop) {
+    throw new Error(emptyStop);
   }
 
   const text = result.content

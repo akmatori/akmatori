@@ -7,7 +7,7 @@ analyzes them with multi-provider LLM agents, and can execute remediation throug
 
 - Docker deployment: API, Agent Worker, MCP Gateway, PostgreSQL
 - Backend: Go 1.25 · Database: PostgreSQL 16 + GORM
-- Agent Worker: Node.js 22+ / TypeScript with `@earendil-works/pi-coding-agent` (`v1.7.0`)
+- Agent Worker: Node.js 22+ / TypeScript with `@earendil-works/pi-coding-agent` (`v1.9.1`)
 - Frontend: React 19 + TypeScript + Vite + Tailwind
 - LLM providers: Anthropic, OpenAI, Codex subscription, Google, OpenRouter, custom/on-prem.
   NVIDIA NIM, MiniMax, Ant Ling are retired (`RetiredLLMProviders`): no new configs, no seeding,
