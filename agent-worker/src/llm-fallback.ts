@@ -52,6 +52,46 @@ export function isFallbackEligibleError(errorMessage: string | undefined): boole
   } as AssistantMessage);
 }
 
+/**
+ * Native finish reasons that mean a clean stop (pi-ai 1.7.0's allowlist).
+ * OpenRouter reports any upstream finish reason it has no failure case for as
+ * `finish_reason: "stop"`, so an upstream failure (DeepSeek
+ * `insufficient_system_resource`, Gemini `OTHER`) can arrive as `stop` with
+ * only a thinking block. pi 1.9.0 narrowed its own check to
+ * `MALFORMED_RESPONSE`, so the worker keeps the allowlist.
+ */
+const CLEAN_STOP_NATIVE_REASONS = new Set([
+  "stop",
+  "end_turn",
+  "stop_sequence",
+  "eos",
+  "complete",
+  "completed",
+  "pause_turn",
+  "compaction",
+  "end_of_stream",
+]);
+
+/**
+ * Error text for an assistant message that ended with `stop` but has no
+ * visible output (text or tool calls; reasoning does not count) and a native
+ * finish reason that is not a clean stop; otherwise undefined. A legitimately
+ * empty `end_turn` stays a success. The text matches pi-ai's retry pattern,
+ * so `isFallbackEligibleError()` accepts it.
+ */
+export function emptyStopFailure(message: AssistantMessage): string | undefined {
+  if (message.stopReason !== "stop") return undefined;
+  const raw = message.rawStopReason;
+  if (!raw?.startsWith("stop.")) return undefined;
+  const native = raw.slice("stop.".length);
+  if (!native || CLEAN_STOP_NATIVE_REASONS.has(native.toLowerCase())) return undefined;
+  const visible = message.content.some(
+    (block) => block.type === "toolCall" || (block.type === "text" && block.text.trim().length > 0),
+  );
+  if (visible) return undefined;
+  return `OpenRouter returned an empty response (native_finish_reason: ${native})`;
+}
+
 /** Identity of an LLM config for the breaker: same endpoint + model = same key. */
 export function llmKey(settings: LLMSettings): string {
   return `${settings.provider}|${settings.model}|${settings.base_url ?? ""}`;

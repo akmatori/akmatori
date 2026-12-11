@@ -81,7 +81,10 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   OpenAI; `gemini-3-pro-preview`, `gemini-2.0-flash`, `meta/llama-3.*` on NIM, and (pi 1.7.0) `o4-mini`,
   `nvidia/llama-3.1-nemotron-70b-instruct` and the Ling 2.6 ids are no longer in pi's catalog (they
   still resolve via the synthesized spec, cost reported as 0; `RETIRED_CATALOG_MODELS` keeps pi
-  1.4.0's reasoning flag, limits and effort map for the four ids that 1.7.0 dropped). Ant Ling default is `Ling-3.1-flash`
+  1.4.0's reasoning flag, limits and effort map for the four ids that 1.7.0 dropped, and pi 1.7.0's
+  full spec — prices, image input, cache tiers — for `claude-sonnet-4-5` (+ dated id) and OpenRouter
+  `google/gemini-2.5-pro`, dropped in 1.8–1.9). On a bump, diff limits and prices of the ids we
+  offer, not only the id list. Ant Ling default is `Ling-3.1-flash`
   (pi's own); `migrateAntLingDefaultModel` moves unconfigured rows off `Ling-2.6-1T`. Check
   `getBuiltinModels(provider)` from `@earendil-works/pi-ai/providers/all` before adding a picker id
 - **Synthesized spec base URL** (`synthesizedBaseUrl()`). The OpenAI client turns `""` into
@@ -141,7 +144,10 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   case-SENSITIVELY, so keep pi's exact header spelling or both copies are sent
 - **Fallback LLM** (`llm-fallback.ts`, #105): frames may carry `fallback_llm`. After pi's own retries,
   a transient primary error (pi-ai `isRetryableAssistantError` + Node socket codes; never 401/403 or
-  context overflow) re-runs the request on the fallback: agent runs in a FRESH session
+  context overflow) re-runs the request on the fallback. An empty `stop` whose `rawStopReason` is
+  `stop.<native>` with a native reason off pi 1.7.0's clean-stop allowlist (`emptyStopFailure()`)
+  counts as such an error: pi 1.9.0 flags only `MALFORMED_RESPONSE`, so OpenRouter upstream failures
+  (DeepSeek `insufficient_system_resource`) would otherwise end as an empty success. Agent runs go to a FRESH session
   (`runWithFallback`), but ONLY when the primary attempt ran no side-effect tool (anything outside
   `READ_ONLY_TOOLS`) — a replay could repeat an ssh command. A `RunToken` keeps
   `hasActiveSession()` true across both attempts and `ownerCheck` stops a fallback session whose

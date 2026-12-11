@@ -514,6 +514,19 @@ describe("resolveModel", () => {
     expect(nemotron.reasoning).toBe(false);
     expect(nemotron.maxTokens).toBe(8192);
 
+    // Dropped in pi 1.8–1.9: pi 1.7.0's limits, image input, prices and cache tiers.
+    const sonnet45 = resolveModel("anthropic", "claude-sonnet-4-5");
+    expect(sonnet45.maxTokens).toBe(64_000);
+    expect(sonnet45.contextWindow).toBe(200_000);
+    expect(sonnet45.input).toContain("image");
+    expect(sonnet45.cost.input).toBe(3);
+    expect(sonnet45.promptCache).toEqual({ short: 300, long: 3600 });
+
+    const gemini25 = resolveModel("openrouter", "google/gemini-2.5-pro");
+    expect(gemini25.contextWindow).toBe(1_048_576);
+    expect(gemini25.maxTokens).toBe(65_536);
+    expect(gemini25.cost.input).toBe(1.25);
+
     const unknown = resolveModel("ant-ling", "Ling-retired-1T");
     expect(unknown.reasoning).toBe(true);
     expect(unknown.maxTokens).toBe(16_384);
@@ -2073,6 +2086,31 @@ describe("AgentRunner fallback LLM", () => {
     expect(createAgentSessionCalls).toHaveLength(1);
     expect(result.llm_fallback_from).toBeUndefined();
     expect(result.llm_model).toBe("deepseek-v4.1-flash");
+  });
+
+  // pi 1.9.0 no longer flags this OpenRouter empty stop; the run must not
+  // end as a silent success, and the fallback answers.
+  it("treats an empty stop with a failure native reason as a fallback-eligible error", async () => {
+    mockSession.prompt.mockImplementationOnce(async () => {
+      mockSession._emitEvent({
+        type: "turn_end",
+        message: {
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "Let me check" }],
+          stopReason: "stop",
+          rawStopReason: "stop.insufficient_system_resource",
+          usage: { totalTokens: 0 },
+        },
+        toolResults: [],
+      });
+    });
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    expect(createAgentSessionCalls).toHaveLength(2);
+    expect(result.llm_fallback_reason).toBe(
+      "OpenRouter returned an empty response (native_finish_reason: insufficient_system_resource)",
+    );
   });
 
   it("uses the fallback when the Codex primary has no usable sign-in", async () => {

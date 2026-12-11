@@ -22,12 +22,13 @@ import {
   type AgentSessionEvent,
 } from "@earendil-works/pi-coding-agent";
 import { getBuiltinModel, getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
-import type { Model, ThinkingLevel as PiThinkingLevel } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Model, ThinkingLevel as PiThinkingLevel } from "@earendil-works/pi-ai";
 import type { LLMSettings, ExecuteResult, ProxyConfig, ThinkingLevel, ToolAllowlistEntry } from "./types.js";
 import { applyProxyConfig } from "./proxy.js";
 import { CODEX_PROVIDER, createCodexRuntime, isCodexAuthError, resolveCodexAccessToken } from "./codex-auth.js";
 import { createSamplingPayloadHook, pickSamplingParams } from "./sampling.js";
 import {
+  emptyStopFailure,
   isFallbackEligibleError,
   llmKey,
   noReplayNotice,
@@ -400,12 +401,22 @@ const API_SDK_DEFAULT_PROVIDER: Record<string, string> = {
 };
 
 /**
- * Models that pi 1.5–1.7 removed from its catalog, but that saved Akmatori
+ * Models that pi 1.5–1.9 removed from its catalog, but that saved Akmatori
  * configurations can still use. A plain synthesized spec turns reasoning on
  * and uses a 16k output limit, which changes their requests (o4-mini gets
  * effort levels it rejects, Ling 2.6 gets a `thinking` field, Nemotron 70B
  * gets twice its output limit). These are pi-ai 1.4.0's catalog values.
  */
+const RETIRED_CLAUDE_SONNET_4_5: Partial<Model<any>> = {
+  reasoning: true,
+  input: ["text", "image"],
+  cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+  contextWindow: 200_000,
+  maxTokens: 64_000,
+  promptCache: { short: 300, long: 3600 },
+  compat: { supportsStrictTools: true },
+};
+
 const RETIRED_CATALOG_MODELS: Record<string, Partial<Model<any>>> = {
   "openai/o4-mini": {
     reasoning: true,
@@ -416,6 +427,24 @@ const RETIRED_CATALOG_MODELS: Record<string, Partial<Model<any>>> = {
   "nvidia/nvidia/llama-3.1-nemotron-70b-instruct": { reasoning: false, contextWindow: 128_000, maxTokens: 8192 },
   "ant-ling/Ling-2.6-1T": { reasoning: false, contextWindow: 262_144, maxTokens: 65_536 },
   "ant-ling/Ling-2.6-flash": { reasoning: false, contextWindow: 262_144, maxTokens: 65_536 },
+  // Removed in pi 1.8–1.9; pi-ai 1.7.0's catalog values.
+  "anthropic/claude-sonnet-4-5": RETIRED_CLAUDE_SONNET_4_5,
+  "anthropic/claude-sonnet-4-5-20250929": RETIRED_CLAUDE_SONNET_4_5,
+  "openrouter/google/gemini-2.5-pro": {
+    reasoning: true,
+    input: ["text", "image"],
+    cost: {
+      input: 1.25,
+      output: 10,
+      cacheRead: 0.125,
+      cacheWrite: 0.375,
+      tiers: [{ inputTokensAbove: 200_000, input: 2.5, output: 15, cacheRead: 0.25, cacheWrite: 0.375 }],
+    },
+    contextWindow: 1_048_576,
+    maxTokens: 65_536,
+    thinkingLevelMap: { off: null },
+    compat: { thinkingFormat: "openrouter", supportsStrictMode: true, sendSessionAffinityHeaders: true },
+  } as Partial<Model<any>>,
 };
 
 /**
@@ -547,12 +576,13 @@ function resolveModelSpec(
     contextWindow: 128_000,
     maxTokens: 16_384,
     ...(compat ? { compat } : {}),
-    ...RETIRED_CATALOG_MODELS[`${provider}/${modelId}`],
     // Declare Anthropic's 5-minute cache tier for an unlisted Claude id. pi's
     // own warming decision skips it (a synthesized spec costs 0), but without
     // a cache lifetime pi never asks an operator extension's
     // `cache_warming_decision` handler either.
     ...(apiType === "anthropic-messages" ? { promptCache: { short: 300 } } : {}),
+    // Last: a retired catalog model keeps its own cache tiers and prices.
+    ...RETIRED_CATALOG_MODELS[`${provider}/${modelId}`],
   } as Model<any>;
 }
 // ---------------------------------------------------------------------------
@@ -1238,7 +1268,13 @@ export class AgentRunner {
       if (event.type === "message_end" || event.type === "turn_end") {
         const msg = event.message;
         if (msg && "role" in msg && msg.role === "assistant") {
-          if (msg.stopReason === "error" && msg.errorMessage) {
+          // An upstream failure that OpenRouter reports as an empty `stop`
+          // ends the run quietly in pi 1.9; report it as an error so the run
+          // is not a silent success and the fallback can take over.
+          const emptyStop = emptyStopFailure(msg as AssistantMessage);
+          if (emptyStop) {
+            lastErrorMessage = emptyStop;
+          } else if (msg.stopReason === "error" && msg.errorMessage) {
             lastErrorMessage = msg.errorMessage;
           } else if (msg.stopReason !== "error") {
             // Clear any previously latched error — a successful retry or
