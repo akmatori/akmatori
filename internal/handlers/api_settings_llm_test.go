@@ -192,6 +192,10 @@ func TestHandleLLMSettings_Create(t *testing.T) {
 	if resp["is_configured"] != true {
 		t.Errorf("expected is_configured true")
 	}
+	// gpt-4 is not in pi's openai catalog: the UI warns that limits are guessed.
+	if resp["model_in_catalog"] != false {
+		t.Errorf("expected model_in_catalog false for gpt-4, got %v", resp["model_in_catalog"])
+	}
 }
 
 func TestHandleLLMSettings_Create_DefaultThinkingLevel(t *testing.T) {
