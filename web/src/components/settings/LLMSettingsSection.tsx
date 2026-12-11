@@ -10,12 +10,18 @@ import type { LLMConfig, LLMProvider, ThinkingLevel } from '../../types';
 import { MODEL_SUGGESTIONS } from './llmModelSuggestions';
 import {
   PI_VERSION,
-  catalogModel,
+  clampThinkingLevel,
   describeModel,
-  isRetiredModel,
+  filterModels,
+  isListedModel,
+  knownModel,
   otherCatalogModels,
+  recommendedModel,
   supportedThinkingLevels,
 } from './modelCatalog';
+
+// Show the model filter only for long lists (OpenRouter has ~400 ids).
+const MODEL_FILTER_MIN = 50;
 import CodexAccount from './CodexAccount';
 import {
   EMPTY_SAMPLING_FORM,
@@ -82,7 +88,7 @@ const emptyForm: FormState = {
   name: '',
   provider: 'openai',
   apiKey: '',
-  model: 'gpt-5.5',
+  model: recommendedModel('openai'),
   thinkingLevel: 'medium',
   baseUrl: '',
   sampling: EMPTY_SAMPLING_FORM,
@@ -107,6 +113,10 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
   const [formMode, setFormMode] = useState<FormMode>('closed');
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
+  // "Other (enter manually)" was chosen: keep the text input open while the
+  // operator types, even when the text happens to match a catalog id.
+  const [manualEntry, setManualEntry] = useState(false);
+  const [modelFilter, setModelFilter] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
 
@@ -145,6 +155,8 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
 
   const openCreateForm = () => {
     setForm(emptyForm);
+    setManualEntry(false);
+    setModelFilter('');
     setFormMode('create');
     setEditingId(null);
     setShowAdvanced(false);
@@ -162,6 +174,9 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
       baseUrl: config.base_url || '',
       sampling,
     });
+    // A saved id that is not an option stays editable as text.
+    setManualEntry(!isListedModel(config.provider, config.model));
+    setModelFilter('');
     setFormMode('edit');
     setEditingId(config.id);
     setShowAdvanced(!!config.base_url || (config.thinking_level && config.thinking_level !== 'medium')
@@ -176,14 +191,25 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
     setError(null);
   };
 
+  // A model change moves the thinking level to one the new model accepts.
+  // Opening a saved config does not: its saved level stays as it is.
+  const setModel = (model: string) => {
+    setForm(prev => ({
+      ...prev,
+      model,
+      thinkingLevel: clampThinkingLevel(prev.thinkingLevel, supportedThinkingLevels(prev.provider, model)),
+    }));
+  };
+
   const handleFormProviderChange = (provider: LLMProvider) => {
-    const suggestions = MODEL_SUGGESTIONS[provider];
-    const recommended = suggestions.find((s) => s.label.includes('(Recommended)'));
-    const fallback = suggestions.length > 0 ? suggestions[0].value : '';
+    const model = recommendedModel(provider);
+    setManualEntry(false);
+    setModelFilter('');
     setForm(prev => ({
       ...prev,
       provider,
-      model: recommended?.value ?? fallback,
+      model,
+      thinkingLevel: clampThinkingLevel(prev.thinkingLevel, supportedThinkingLevels(provider, model)),
     }));
   };
 
@@ -315,11 +341,13 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
     const isCodex = currentProvider === 'openai-codex';
     const suggestions = MODEL_SUGGESTIONS[currentProvider] || [];
     const otherModels = otherCatalogModels(currentProvider);
-    const modelListed = suggestions.some(s => s.value === form.model)
-      || otherModels.some(m => m.id === form.model);
-    const modelKnown = currentProvider === 'custom'
-      || !!catalogModel(currentProvider, form.model)
-      || isRetiredModel(currentProvider, form.model);
+    // The filter never hides the selected model.
+    const filtered = filterModels(otherModels, modelFilter);
+    const selectedOther = otherModels.find((m) => m.id === form.model);
+    const shownOthers = selectedOther && !filtered.includes(selectedOther)
+      ? [selectedOther, ...filtered]
+      : filtered;
+    const modelKnown = currentProvider === 'custom' || !!knownModel(currentProvider, form.model);
     const supportedLevels = supportedThinkingLevels(currentProvider, form.model);
     const thinkingOptions = THINKING_LEVELS.filter(
       (level) => !supportedLevels || supportedLevels.includes(level.value) || level.value === form.thinkingLevel,
@@ -405,13 +433,25 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
           </label>
           {suggestions.length > 0 || otherModels.length > 0 ? (
             <div>
+              {otherModels.length > MODEL_FILTER_MIN && (
+                <input
+                  type="search"
+                  value={modelFilter}
+                  onChange={(e) => setModelFilter(e.target.value)}
+                  placeholder={`Filter ${otherModels.length} models by id or name`}
+                  aria-label="Filter models"
+                  className="input-field mb-2"
+                />
+              )}
               <select
-                value={modelListed ? form.model : '__custom__'}
+                value={manualEntry ? '__custom__' : form.model}
                 onChange={(e) => {
                   if (e.target.value === '__custom__') {
-                    setForm(prev => ({ ...prev, model: '' }));
+                    setManualEntry(true);
+                    setModel('');
                   } else {
-                    setForm(prev => ({ ...prev, model: e.target.value }));
+                    setManualEntry(false);
+                    setModel(e.target.value);
                   }
                 }}
                 className="input-field"
@@ -423,28 +463,23 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
                     ))}
                   </optgroup>
                 )}
-                {otherModels.length > 0 && (
-                  <optgroup label={`All models in pi ${PI_VERSION} (${otherModels.length})`}>
-                    {otherModels.map((m) => (
-                      <option key={m.id} value={m.id}>{m.id} · {describeModel(m)}</option>
+                {shownOthers.length > 0 && (
+                  <optgroup label={`All models in pi ${PI_VERSION} (${shownOthers.length}${modelFilter.trim() ? ` of ${otherModels.length}` : ''})`}>
+                    {shownOthers.map((m) => (
+                      <option key={m.id} value={m.id}>{m.id} · {describeModel(m, currentProvider)}</option>
                     ))}
                   </optgroup>
                 )}
-                {!modelListed && form.model && (
+                {isCodex && manualEntry && form.model && (
                   <option value="__custom__">Custom: {form.model}</option>
                 )}
                 {!isCodex && <option value="__custom__">Other (enter manually)</option>}
               </select>
-              {form.model && !modelKnown && (
-                <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-                  {form.model} is not in pi {PI_VERSION}&apos;s catalog: the worker guesses its limits and reports its cost as 0.
-                </p>
-              )}
-              {!isCodex && (!modelListed || form.model === '') && (
+              {!isCodex && manualEntry && (
                 <input
                   type="text"
                   value={form.model}
-                  onChange={(e) => setForm(prev => ({ ...prev, model: e.target.value }))}
+                  onChange={(e) => setModel(e.target.value)}
                   placeholder="Enter model name"
                   className="input-field mt-2"
                 />
@@ -454,10 +489,15 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
             <input
               type="text"
               value={form.model}
-              onChange={(e) => setForm(prev => ({ ...prev, model: e.target.value }))}
+              onChange={(e) => setModel(e.target.value)}
               placeholder="Enter model name"
               className="input-field"
             />
+          )}
+          {form.model && !modelKnown && (
+            <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+              {form.model} is not in pi {PI_VERSION}&apos;s catalog: the worker guesses its limits and has no catalog price for it.
+            </p>
           )}
         </div>
 
@@ -625,7 +665,7 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
               </p>
               {activeConfig.model_in_catalog === false && (
                 <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">
-                  Model not in pi {PI_VERSION}&apos;s catalog: limits are guessed and cost shows 0
+                  Model not in pi {PI_VERSION}&apos;s catalog: limits are guessed, no catalog price
                 </p>
               )}
               <p className="text-xs text-fg-subtle mt-1">
@@ -695,7 +735,7 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
                   </p>
                   {config.model_in_catalog === false && (
                     <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">
-                      Model not in pi {PI_VERSION}&apos;s catalog: limits are guessed and cost shows 0
+                      Model not in pi {PI_VERSION}&apos;s catalog: limits are guessed, no catalog price
                     </p>
                   )}
                 </div>

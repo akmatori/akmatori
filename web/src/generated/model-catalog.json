@@ -551,5 +551,23 @@
       {"id":"Ling-3.2-flash","name":"Ling 3.2 Flash","reasoning":true,"input":["text","image"],"context_window":1000000,"max_tokens":32768,"cost_input":0,"cost_output":0,"thinking_levels":["off","high"]}
     ]
   },
-  "retired": ["ant-ling/Ling-2.6-1T","ant-ling/Ling-2.6-flash","anthropic/claude-sonnet-4-5","anthropic/claude-sonnet-4-5-20250929","nvidia/nvidia/llama-3.1-nemotron-70b-instruct","openai/o4-mini","openrouter/google/gemini-2.5-pro"]
+  "retired": {
+    "ant-ling": [
+      {"id":"Ling-2.6-1T","name":"Ling-2.6-1T","reasoning":false,"input":["text"],"context_window":262144,"max_tokens":65536,"cost_input":0,"cost_output":0,"thinking_levels":["off"]},
+      {"id":"Ling-2.6-flash","name":"Ling-2.6-flash","reasoning":false,"input":["text"],"context_window":262144,"max_tokens":65536,"cost_input":0,"cost_output":0,"thinking_levels":["off"]}
+    ],
+    "anthropic": [
+      {"id":"claude-sonnet-4-5","name":"claude-sonnet-4-5","reasoning":true,"input":["text","image"],"context_window":200000,"max_tokens":64000,"cost_input":3,"cost_output":15,"thinking_levels":["off","minimal","low","medium","high"]},
+      {"id":"claude-sonnet-4-5-20250929","name":"claude-sonnet-4-5-20250929","reasoning":true,"input":["text","image"],"context_window":200000,"max_tokens":64000,"cost_input":3,"cost_output":15,"thinking_levels":["off","minimal","low","medium","high"]}
+    ],
+    "nvidia": [
+      {"id":"nvidia/llama-3.1-nemotron-70b-instruct","name":"nvidia/llama-3.1-nemotron-70b-instruct","reasoning":false,"input":["text"],"context_window":128000,"max_tokens":8192,"cost_input":0,"cost_output":0,"thinking_levels":["off"]}
+    ],
+    "openai": [
+      {"id":"o4-mini","name":"o4-mini","reasoning":true,"input":["text"],"context_window":200000,"max_tokens":100000,"cost_input":0,"cost_output":0,"thinking_levels":["low","medium","high"]}
+    ],
+    "openrouter": [
+      {"id":"google/gemini-2.5-pro","name":"google/gemini-2.5-pro","reasoning":true,"input":["text","image"],"context_window":1048576,"max_tokens":65536,"cost_input":1.25,"cost_output":10,"thinking_levels":["minimal","low","medium","high"]}
+    ]
+  }
 }

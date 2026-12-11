@@ -21,8 +21,8 @@ func TestDefaultModelsAreInCatalog(t *testing.T) {
 		if model == "" {
 			continue
 		}
-		if !ModelInCatalog(p, model) {
-			t.Errorf("default model %s/%s is not in model_catalog.json", p, model)
+		if !modelInLiveCatalog(p, model) {
+			t.Errorf("default model %s/%s is not in pi's current catalog (model_catalog.json)", p, model)
 		}
 	}
 	if !IsValidCodexModel(CodexDefaultModel) {
@@ -41,7 +41,7 @@ func TestModelInCatalog(t *testing.T) {
 		{LLMProviderOpenRouter, "google/gemini-2.5-pro", true},
 		{LLMProviderOpenAI, "gpt-does-not-exist", false},
 		{LLMProviderCustom, "anything", true},
-		{LLMProviderOpenAI, "", true},
+		{LLMProviderOpenAI, "", false},
 	}
 	for _, c := range cases {
 		if got := ModelInCatalog(c.provider, c.model); got != c.want {

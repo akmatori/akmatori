@@ -43,8 +43,8 @@ export interface CatalogModel {
 export interface ModelCatalog {
   pi_version: string;
   providers: Record<string, CatalogModel[]>;
-  /** `provider/id` of models that left pi's catalog but keep a full spec in the worker. */
-  retired: string[];
+  /** Models that left pi's catalog but keep a full spec in the worker, per provider. */
+  retired: Record<string, CatalogModel[]>;
 }
 
 function toCatalogModel(m: Model<any>): CatalogModel {
@@ -80,10 +80,33 @@ export function buildModelCatalog(): ModelCatalog {
   for (const p of CATALOG_PROVIDERS) {
     providers[p] = (getBuiltinModels(p as any) ?? []).map(toCatalogModel).sort(byId);
   }
+  // A retired id resolves to a synthesized spec with the retained fields on
+  // top (as `resolveModel()` builds it), so its limits and thinking levels
+  // are the ones the worker uses.
+  const retired: Record<string, CatalogModel[]> = {};
+  for (const key of Object.keys(RETIRED_CATALOG_MODELS)) {
+    const slash = key.indexOf("/");
+    const provider = key.slice(0, slash);
+    const id = key.slice(slash + 1);
+    const spec = {
+      id,
+      name: id,
+      reasoning: true,
+      input: ["text"],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: 128_000,
+      maxTokens: 16_384,
+      ...RETIRED_CATALOG_MODELS[key],
+    } as Model<any>;
+    (retired[provider] ??= []).push(toCatalogModel(spec));
+  }
+  for (const models of Object.values(retired)) models.sort(byId);
+  const retiredSorted: Record<string, CatalogModel[]> = {};
+  for (const p of Object.keys(retired).sort()) retiredSorted[p] = retired[p];
   return {
     pi_version: piVersion(),
     providers,
-    retired: Object.keys(RETIRED_CATALOG_MODELS).sort(),
+    retired: retiredSorted,
   };
 }
 
@@ -92,17 +115,18 @@ export function buildModelCatalog(): ModelCatalog {
  * shows one diff line per changed model. Stable, one trailing newline.
  */
 export function renderModelCatalog(catalog: ModelCatalog): string {
-  const providers = Object.entries(catalog.providers)
-    .map(([p, models]) => {
-      const lines = models.map((m) => `      ${JSON.stringify(m)}`).join(",\n");
-      return `    ${JSON.stringify(p)}: [${models.length ? `\n${lines}\n    ` : ""}]`;
-    })
-    .join(",\n");
+  const group = (byProvider: Record<string, CatalogModel[]>) =>
+    Object.entries(byProvider)
+      .map(([p, models]) => {
+        const lines = models.map((m) => `      ${JSON.stringify(m)}`).join(",\n");
+        return `    ${JSON.stringify(p)}: [${models.length ? `\n${lines}\n    ` : ""}]`;
+      })
+      .join(",\n");
   return [
     "{",
     `  "pi_version": ${JSON.stringify(catalog.pi_version)},`,
-    `  "providers": {\n${providers}\n  },`,
-    `  "retired": ${JSON.stringify(catalog.retired)}`,
+    `  "providers": {\n${group(catalog.providers)}\n  },`,
+    `  "retired": {\n${group(catalog.retired)}\n  }`,
     "}",
     "",
   ].join("\n");

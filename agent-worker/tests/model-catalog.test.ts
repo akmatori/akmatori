@@ -33,6 +33,8 @@ describe("model catalog", () => {
     expect(catalog.providers["openai-codex"].length).toBeGreaterThan(0);
     const sol = catalog.providers["openai-codex"].find((m) => m.id === "gpt-6.2-sol");
     expect(sol?.thinking_levels).not.toContain("off");
-    expect(catalog.retired).toContain("openai/o4-mini");
+    const o4 = catalog.retired.openai.find((m) => m.id === "o4-mini");
+    expect(o4?.thinking_levels).toEqual(["low", "medium", "high"]);
+    expect(o4?.max_tokens).toBe(100_000);
   });
 });

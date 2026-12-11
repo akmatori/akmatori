@@ -27,17 +27,18 @@ type CatalogModel struct {
 }
 
 // ModelCatalog is the generated catalog: models per Akmatori provider, plus
-// `provider/id` of retired models that keep a full spec in the worker.
+// retired models (left pi's catalog, full spec kept in the worker).
 type ModelCatalog struct {
 	PiVersion string                    `json:"pi_version"`
 	Providers map[string][]CatalogModel `json:"providers"`
-	Retired   []string                  `json:"retired"`
+	Retired   map[string][]CatalogModel `json:"retired"`
 }
 
 var (
 	catalogOnce sync.Once
 	catalog     ModelCatalog
-	catalogIDs  map[string]bool // "provider/id", catalog and retired
+	catalogIDs  map[string]bool // "provider/id", live catalog and retired
+	liveIDs     map[string]bool // "provider/id", live catalog only
 )
 
 func loadCatalog() {
@@ -47,13 +48,17 @@ func loadCatalog() {
 			panic("database: invalid model_catalog.json: " + err.Error())
 		}
 		catalogIDs = make(map[string]bool)
+		liveIDs = make(map[string]bool)
 		for p, models := range catalog.Providers {
 			for _, m := range models {
 				catalogIDs[p+"/"+m.ID] = true
+				liveIDs[p+"/"+m.ID] = true
 			}
 		}
-		for _, key := range catalog.Retired {
-			catalogIDs[key] = true
+		for p, models := range catalog.Retired {
+			for _, m := range models {
+				catalogIDs[p+"/"+m.ID] = true
+			}
 		}
 	})
 }
@@ -66,14 +71,22 @@ func Catalog() ModelCatalog {
 
 // ModelInCatalog reports whether the worker knows the model's real spec: it is
 // in pi's catalog or in the worker's retired list. False means the worker
-// synthesizes a spec (guessed limits, cost 0). Always true for `custom`,
-// which has no catalog.
+// synthesizes a spec (guessed limits, no catalog price). Always true for
+// `custom`, which has no catalog. False for a blank model: the worker then
+// substitutes a default that is not this provider's.
 func ModelInCatalog(provider LLMProvider, model string) bool {
-	if provider == LLMProviderCustom || model == "" {
+	if provider == LLMProviderCustom {
 		return true
 	}
 	loadCatalog()
 	return catalogIDs[string(provider)+"/"+model]
+}
+
+// modelInLiveCatalog reports whether pi's current catalog has the model
+// (retired ids do not count).
+func modelInLiveCatalog(provider LLMProvider, model string) bool {
+	loadCatalog()
+	return liveIDs[string(provider)+"/"+model]
 }
 
 // catalogModelIDs returns the sorted ids of one provider's catalog.

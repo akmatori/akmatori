@@ -47,3 +47,22 @@ when the worker is offline, and Go can validate without a round trip.
 - Retired providers (nvidia, minimax, ant-ling): keep them in the JSON (existing keyed configs still
   edit their model) — yes, but no overlay.
 - OpenRouter `:free` / `:tee` / `~*-latest` ids: show them; they are real ids.
+
+## Codex review (2026-12-11, gpt-6.2-astra, reasoning high, read-only)
+
+Verdict: request changes. All fixed in the same PR:
+- P2: manual entry closed when the typed text matched a catalog id → explicit `manualEntry` state.
+- P2: a model change could save a thinking level the model rejects (gpt-4.1 + medium) → a model or
+  provider change clamps the level (`clampThinkingLevel`, nearest, ties lower); a saved level stays.
+- P2: no search in the 400-id OpenRouter list → filter box (id or name) above 50 models; the
+  selected model stays visible; the sorted list is cached per provider.
+- P3: retired ids lost their thinking levels → `retired` is now full entries per provider (the
+  worker's merged spec); the picker and the warning read it.
+- P3: Codex showed per-token prices → "subscription"; the warning says "no catalog price" (an
+  unlisted OpenRouter model can still report the billed cost).
+- P3: a blank model counted as a catalog hit → `ModelInCatalog` is false for a blank non-custom model.
+- P3: the Go default test accepted retired ids → it checks the live catalog only.
+- Pre-existing: the new-config form started on `gpt-5.5`, not the Recommended model → it starts on
+  `recommendedModel('openai')`.
+Codex confirmed: both copies match the generator byte for byte, all 533 ids resolve, Docker build
+contexts and the Go embed path include the files, Vite bundles the JSON.
