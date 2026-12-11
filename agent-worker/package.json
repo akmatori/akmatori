@@ -8,7 +8,8 @@
     "build": "tsc",
     "dev": "tsc --watch",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "gen:catalog": "UPDATE_MODEL_CATALOG=1 vitest run tests/model-catalog.test.ts"
   },
   "dependencies": {
     "@earendil-works/pi-agent-core": "^1.9.1",
