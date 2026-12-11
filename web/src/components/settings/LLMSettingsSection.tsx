@@ -8,6 +8,14 @@ import { getErrorMessage } from '../../utils/errors';
 import { llmSettingsApi } from '../../api/client';
 import type { LLMConfig, LLMProvider, ThinkingLevel } from '../../types';
 import { MODEL_SUGGESTIONS } from './llmModelSuggestions';
+import {
+  PI_VERSION,
+  catalogModel,
+  describeModel,
+  isRetiredModel,
+  otherCatalogModels,
+  supportedThinkingLevels,
+} from './modelCatalog';
 import CodexAccount from './CodexAccount';
 import {
   EMPTY_SAMPLING_FORM,
@@ -306,6 +314,16 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
     const currentProvider = form.provider;
     const isCodex = currentProvider === 'openai-codex';
     const suggestions = MODEL_SUGGESTIONS[currentProvider] || [];
+    const otherModels = otherCatalogModels(currentProvider);
+    const modelListed = suggestions.some(s => s.value === form.model)
+      || otherModels.some(m => m.id === form.model);
+    const modelKnown = currentProvider === 'custom'
+      || !!catalogModel(currentProvider, form.model)
+      || isRetiredModel(currentProvider, form.model);
+    const supportedLevels = supportedThinkingLevels(currentProvider, form.model);
+    const thinkingOptions = THINKING_LEVELS.filter(
+      (level) => !supportedLevels || supportedLevels.includes(level.value) || level.value === form.thinkingLevel,
+    );
 
     return (
       <div className="bg-surface border border-line rounded-lg p-5 space-y-4">
@@ -385,10 +403,10 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
           <label className="block text-sm font-medium text-fg mb-1.5">
             Model
           </label>
-          {suggestions.length > 0 ? (
+          {suggestions.length > 0 || otherModels.length > 0 ? (
             <div>
               <select
-                value={suggestions.some(s => s.value === form.model) ? form.model : '__custom__'}
+                value={modelListed ? form.model : '__custom__'}
                 onChange={(e) => {
                   if (e.target.value === '__custom__') {
                     setForm(prev => ({ ...prev, model: '' }));
@@ -398,15 +416,31 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
                 }}
                 className="input-field"
               >
-                {suggestions.map((s) => (
-                  <option key={s.value} value={s.value}>{s.label}</option>
-                ))}
-                {!suggestions.some(s => s.value === form.model) && form.model && (
+                {suggestions.length > 0 && (
+                  <optgroup label="Suggested">
+                    {suggestions.map((s) => (
+                      <option key={s.value} value={s.value}>{s.label}</option>
+                    ))}
+                  </optgroup>
+                )}
+                {otherModels.length > 0 && (
+                  <optgroup label={`All models in pi ${PI_VERSION} (${otherModels.length})`}>
+                    {otherModels.map((m) => (
+                      <option key={m.id} value={m.id}>{m.id} · {describeModel(m)}</option>
+                    ))}
+                  </optgroup>
+                )}
+                {!modelListed && form.model && (
                   <option value="__custom__">Custom: {form.model}</option>
                 )}
                 {!isCodex && <option value="__custom__">Other (enter manually)</option>}
               </select>
-              {!isCodex && (!suggestions.some(s => s.value === form.model) || form.model === '') && (
+              {form.model && !modelKnown && (
+                <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                  {form.model} is not in pi {PI_VERSION}&apos;s catalog: the worker guesses its limits and reports its cost as 0.
+                </p>
+              )}
+              {!isCodex && (!modelListed || form.model === '') && (
                 <input
                   type="text"
                   value={form.model}
@@ -451,8 +485,11 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
                 onChange={(e) => setForm(prev => ({ ...prev, thinkingLevel: e.target.value as ThinkingLevel }))}
                 className="input-field"
               >
-                {THINKING_LEVELS.map((level) => (
-                  <option key={level.value} value={level.value}>{level.label}</option>
+                {thinkingOptions.map((level) => (
+                  <option key={level.value} value={level.value}>
+                    {level.label}
+                    {supportedLevels && !supportedLevels.includes(level.value) ? ' (not supported: pi uses the nearest level)' : ''}
+                  </option>
                 ))}
               </select>
               <p className="mt-1 text-xs text-fg-subtle">
@@ -586,6 +623,11 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
                 {activeConfig.base_url && ` \u00B7 Custom URL`}
                 {describeSampling(activeConfig) && ` \u00B7 ${describeSampling(activeConfig)}`}
               </p>
+              {activeConfig.model_in_catalog === false && (
+                <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">
+                  Model not in pi {PI_VERSION}&apos;s catalog: limits are guessed and cost shows 0
+                </p>
+              )}
               <p className="text-xs text-fg-subtle mt-1">
                 {fallbackConfig
                   ? `Fallback: ${fallbackConfig.name} (${fallbackConfig.model || 'no model set'}) — used when this provider fails with a server or connection error`
@@ -651,6 +693,11 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
                     {config.base_url && ` \u00B7 Custom URL`}
                     {describeSampling(config) && ` \u00B7 ${describeSampling(config)}`}
                   </p>
+                  {config.model_in_catalog === false && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">
+                      Model not in pi {PI_VERSION}&apos;s catalog: limits are guessed and cost shows 0
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-1 ml-3">
                   <button
