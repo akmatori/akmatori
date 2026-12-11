@@ -2,7 +2,7 @@
 
 Status (2026-12-11): IN PROGRESS on branch `feat/catalog-picker` (worktree `wt/catalog-picker`).
 - Step 1 (generator + JSON + drift test): DONE (`src/model-catalog.ts`, `src/retired-models.ts`, `tests/model-catalog.test.ts`, `npm run gen:catalog`).
-- Steps 2–5: not started.
+- Step 2 (drift test): DONE with step 1. Step 3 (Go): DONE. Step 4 (web): DONE. Step 5 (rules): DONE.
 - Supersedes #138 (Codex list + drift test): close it when this PR merges.
 
 ## Facts checked on pi 1.9.1
