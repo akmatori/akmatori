@@ -1,5 +1,11 @@
 import type { LLMProvider } from '../../types';
 
+/**
+ * Curated picker entries, shown first ("Suggested") with a tag in the label.
+ * The model select also lists every other id of pi's catalog
+ * (`modelCatalog.ts`, generated). Every id here must be in that catalog: a
+ * test fails after a pi bump that drops one.
+ */
 export const MODEL_SUGGESTIONS: Record<LLMProvider, { value: string; label: string }[]> = {
   openai: [
     // GPT-6 line (pi-ai 1.0.1 OpenAI catalog): gpt-6.1-sol, gpt-6-sol,
@@ -24,7 +30,6 @@ export const MODEL_SUGGESTIONS: Record<LLMProvider, { value: string; label: stri
     { value: 'gpt-5.4-mini', label: 'gpt-5.4-mini (Fast)' },
     { value: 'gpt-5.3-codex', label: 'gpt-5.3-codex' },
     { value: 'gpt-5-mini', label: 'gpt-5-mini (Budget)' },
-    { value: 'o4-mini', label: 'o4-mini (Reasoning)' },
   ],
   'openai-codex': [
     { value: 'gpt-6.1-sol', label: 'gpt-6.1-sol (Recommended)' },
@@ -52,20 +57,15 @@ export const MODEL_SUGGESTIONS: Record<LLMProvider, { value: string; label: stri
     { value: 'claude-haiku-4-5', label: 'claude-haiku-4-5' },
   ],
   google: [
-    // pi-ai 1.0.1 catalog no longer lists gemini-3-pro-preview or
-    // gemini-2.0-flash; they still resolve through the synthesized spec
-    // (cost reported as 0) and are kept for existing configs.
     { value: 'gemini-3.1-pro-preview', label: 'gemini-3.1-pro-preview (Recommended)' },
     { value: 'gemini-3.8-flash', label: 'gemini-3.8-flash (Fast)' },
     { value: 'gemini-3.7-flash', label: 'gemini-3.7-flash' },
     { value: 'gemini-3.6-flash', label: 'gemini-3.6-flash' },
     { value: 'gemini-3.5-flash', label: 'gemini-3.5-flash' },
     { value: 'gemini-3.1-flash-lite', label: 'gemini-3.1-flash-lite (Budget)' },
-    { value: 'gemini-3-pro-preview', label: 'gemini-3-pro-preview' },
     { value: 'gemini-3-flash-preview', label: 'gemini-3-flash-preview' },
     { value: 'gemini-2.5-pro', label: 'gemini-2.5-pro' },
     { value: 'gemini-2.5-flash', label: 'gemini-2.5-flash' },
-    { value: 'gemini-2.0-flash', label: 'gemini-2.0-flash' },
   ],
   openrouter: [
     { value: 'anthropic/claude-fable-5', label: 'anthropic/claude-fable-5 (Most capable)' },
@@ -82,20 +82,12 @@ export const MODEL_SUGGESTIONS: Record<LLMProvider, { value: string; label: stri
     { value: 'openai/gpt-5.5', label: 'openai/gpt-5.5' },
     { value: 'openai/gpt-5.4', label: 'openai/gpt-5.4' },
     { value: 'openai/gpt-5.4-mini', label: 'openai/gpt-5.4-mini' },
-    { value: 'google/gemini-2.5-pro', label: 'google/gemini-2.5-pro' },
   ],
   nvidia: [
-    { value: 'meta/llama-3.3-70b-instruct', label: 'meta/llama-3.3-70b-instruct (Recommended)' },
-    { value: 'meta/llama-3.1-70b-instruct', label: 'meta/llama-3.1-70b-instruct' },
-    // nemotron-3-super-120b-a12b was removed: NVIDIA no longer serves it
-    // (pi 1.0.1 changelog). The ids below are pi-ai 1.0.1's NIM catalog;
-    // the Llama entries above are no longer in it but still resolve via the
-    // synthesized spec (cost reported as 0).
+    // Retired provider: no new configs. No Recommended entry.
     { value: 'nvidia/nemotron-3-ultra-550b-a55b', label: 'nvidia/nemotron-3-ultra-550b-a55b (Most capable)' },
     { value: 'nvidia/nemotron-3.5-lightning-30b-a3b', label: 'nvidia/nemotron-3.5-lightning-30b-a3b (Fast)' },
     { value: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning', label: 'nvidia/nemotron-3-nano-omni-30b-a3b-reasoning' },
-    { value: 'nvidia/llama-3.1-nemotron-70b-instruct', label: 'nvidia/llama-3.1-nemotron-70b-instruct' },
-    { value: 'nvidia/nemotron-3-nano-30b-a3b', label: 'nvidia/nemotron-3-nano-30b-a3b' },
   ],
   minimax: [
     { value: 'MiniMax-M3', label: 'MiniMax-M3 (Recommended)' },

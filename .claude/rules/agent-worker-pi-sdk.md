@@ -85,8 +85,15 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   full spec — prices, image input, cache tiers — for `claude-sonnet-4-5` (+ dated id) and OpenRouter
   `google/gemini-2.5-pro`, dropped in 1.8–1.9). On a bump, diff limits and prices of the ids we
   offer, not only the id list. Ant Ling default is `Ling-3.1-flash`
-  (pi's own); `migrateAntLingDefaultModel` moves unconfigured rows off `Ling-2.6-1T`. Check
-  `getBuiltinModels(provider)` from `@earendil-works/pi-ai/providers/all` before adding a picker id
+  (pi's own); `migrateAntLingDefaultModel` moves unconfigured rows off `Ling-2.6-1T`
+- **Generated model catalog** (#148): `src/model-catalog.ts` dumps `getBuiltinModels()` of every
+  Akmatori provider (limits, prices, `getSupportedThinkingLevels`) plus `RETIRED_CATALOG_MODELS`
+  (`src/retired-models.ts`) into `web/src/generated/model-catalog.json` and
+  `internal/database/model_catalog.json` (Go `//go:embed`: Codex allow-list, `model_in_catalog`).
+  On a pi bump: `npm run gen:catalog` in `agent-worker/`, review the JSON diff (one line per model:
+  look for dropped ids and changed limits/prices), then fix what the tests name — curated web ids
+  (`llmModelSuggestions.ts`), Go defaults (`defaultModelsPerProvider`, `CodexDefaultModel`). pi's
+  built-in models set no `rank`/`label`; the picker order is ours
 - **Synthesized spec base URL** (`synthesizedBaseUrl()`). The OpenAI client turns `""` into
   `https://api.openai.com/v1` (Anthropic's into api.anthropic.com), so a catalog miss on
   `ant-ling`/`nvidia`/`openrouter`/`minimax` with no operator base URL sent that provider's key and the

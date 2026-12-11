@@ -193,6 +193,8 @@ export interface LLMConfig {
   base_url: string;
   api_key: string;  // Masked for display
   is_configured: boolean;
+  /** False: not in pi's catalog, the worker guesses limits and cost. Absent on older APIs. */
+  model_in_catalog?: boolean;
   enabled: boolean;
   active: boolean;
   /** Used when the active config fails with a transient provider error. */

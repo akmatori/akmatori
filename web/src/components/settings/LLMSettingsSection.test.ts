@@ -24,7 +24,6 @@ describe('MODEL_SUGGESTIONS', () => {
   it('includes Google gemini-3 preview models', () => {
     expect(ids('google')).toEqual(
       expect.arrayContaining([
-        'gemini-3-pro-preview',
         'gemini-3.1-pro-preview',
         'gemini-3-flash-preview',
       ]),

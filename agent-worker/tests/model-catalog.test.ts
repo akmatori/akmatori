@@ -1,0 +1,40 @@
+import { describe, it, expect } from "vitest";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildModelCatalog, renderModelCatalog } from "../src/model-catalog.js";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const COPIES = [
+  resolve(root, "web/src/generated/model-catalog.json"),
+  resolve(root, "internal/database/model_catalog.json"),
+];
+
+// `npm run gen:catalog` sets this to rewrite the committed copies.
+const UPDATE = process.env.UPDATE_MODEL_CATALOG === "1";
+
+describe("model catalog", () => {
+  const text = renderModelCatalog(buildModelCatalog());
+
+  it.each(COPIES)("committed copy %s matches the installed pi", (path) => {
+    if (UPDATE) {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    }
+    expect(existsSync(path), `${path} is missing: run \`npm run gen:catalog\``).toBe(true);
+    expect(
+      readFileSync(path, "utf8") === text,
+      `${path} differs from the installed pi catalog: run \`npm run gen:catalog\` in agent-worker and review the diff`,
+    ).toBe(true);
+  });
+
+  it("covers every catalog provider and lists supported thinking levels", () => {
+    const catalog = buildModelCatalog();
+    expect(catalog.providers["openai-codex"].length).toBeGreaterThan(0);
+    const sol = catalog.providers["openai-codex"].find((m) => m.id === "gpt-6.2-sol");
+    expect(sol?.thinking_levels).not.toContain("off");
+    const o4 = catalog.retired.openai.find((m) => m.id === "o4-mini");
+    expect(o4?.thinking_levels).toEqual(["low", "medium", "high"]);
+    expect(o4?.max_tokens).toBe(100_000);
+  });
+});
