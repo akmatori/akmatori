@@ -958,6 +958,20 @@ func (h *AgentWSHandler) sendIncidentMessage(incidentID, runID string, callback 
 		return "", err
 	}
 
+	// Store the run's tool allowlist before the worker can call a tool: the
+	// gateway authorizes every call by X-Run-ID against this row and refuses
+	// a run without one. A nil allowlist is stored as [] (no tools). A failed
+	// write is logged; the run then gets no tools (fail closed).
+	allowlist := msg.ToolAllowlist
+	if allowlist == nil {
+		allowlist = []services.ToolAllowlistEntry{}
+	}
+	if allowlistJSON, err := json.Marshal(allowlist); err != nil {
+		slog.Warn("failed to encode run tool allowlist", "incident_id", incidentID, "run_id", runID, "err", err)
+	} else if err := database.StampAgentRunAllowlist(runID, incidentID, string(allowlistJSON)); err != nil {
+		slog.Warn("failed to store run tool allowlist; the run gets no tools", "incident_id", incidentID, "run_id", runID, "err", err)
+	}
+
 	h.mu.Lock()
 	conn := h.workerConn
 	if conn == nil {
