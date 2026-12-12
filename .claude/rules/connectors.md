@@ -89,8 +89,13 @@ point at it through a nullable `connector_id`: `tool_instances`, `alert_source_i
   tokens and drops all old tokens. Stored issuer and token endpoint are each compared with the
   discovered ones: a hand-entered client secret is never used with another server (Start refuses).
   The WWW-Authenticate metadata hint is used only on the server's origin; resource metadata whose
-  `resource` is not the server URL or a parent path stops the sign-in. An OAuth token is for its
-  MCP URL: any URL change drops it, and a test of another URL (API and gateway) runs without it.
+  `resource` is not the server URL or a parent path stops the sign-in (metadata with no `resource`
+  is skipped). An OAuth grant is for its exact MCP URL (escaped path and query; `/mcp` ≠ `/mcp/`):
+  any URL change drops the grant, the server binding, a registered client and a client secret not
+  given in the same edit; a test of another URL (API and gateway) runs without the token. Sent
+  auth that may not be used reaches the gateway as `{"type":"none"}`, never as "use stored". The
+  gateway probes an OAuth config with no access token without auth. Flow fields are dropped from
+  operator input of every auth type; a client ID change (also to empty) drops the grant.
   Outbound OAuth HTTP refuses loopback/link-local/metadata and redirects, and ignores `HTTP_PROXY` (through a proxy the dial check would see the proxy)
 - `mcp_server_configs.auth_version` increases on every URL or auth change. OAuth writes go through
   `StoreAuthIfVersion`: a callback only stores tokens if the version is still the one `Start`

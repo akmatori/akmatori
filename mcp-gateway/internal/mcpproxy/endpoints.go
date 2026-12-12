@@ -91,6 +91,9 @@ func (h *ProxyHandler) TestServer(ctx context.Context, req TestServerRequest, lo
 	if cfg.Transport == "" {
 		cfg.Transport = TransportHTTP
 	}
+	if oauthWithoutToken(cfg.AuthConfig) {
+		cfg.AuthConfig = nil
+	}
 
 	probe, err := h.pool.Probe(ctx, cfg)
 	if err != nil {
@@ -228,23 +231,41 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 }
 
 // isOAuthConfig reports whether an auth_config is of type oauth.
+// Keys match exactly, like parseAuthConfig, which sends the header.
 func isOAuthConfig(raw json.RawMessage) bool {
-	var v struct {
-		Type string `json:"type"`
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
 	}
-	return json.Unmarshal(raw, &v) == nil && strings.EqualFold(strings.TrimSpace(v.Type), "oauth")
+	var t string
+	_ = json.Unmarshal(fields["type"], &t)
+	return strings.EqualFold(strings.TrimSpace(t), "oauth")
+}
+
+// oauthWithoutToken reports an OAuth config with no access token yet (a
+// sign-in is needed): a probe then runs without auth and can get the
+// server's sign-in challenge.
+func oauthWithoutToken(raw json.RawMessage) bool {
+	if !isOAuthConfig(raw) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &fields)
+	var tok string
+	_ = json.Unmarshal(fields["access_token"], &tok)
+	return tok == ""
 }
 
 // sameResource reports whether two MCP URLs name the same resource: same
-// origin and the same path (a trailing slash ignored). Same rule as the
-// API's sameMCPResource.
+// origin, the same escaped path and the same query. Same rule as the API's
+// sameMCPResource.
 func sameResource(a, b string) bool {
 	if !sameOrigin(a, b) {
 		return false
 	}
 	ua, errA := url.Parse(strings.TrimSpace(a))
 	ub, errB := url.Parse(strings.TrimSpace(b))
-	return errA == nil && errB == nil && strings.TrimRight(ua.EscapedPath(), "/") == strings.TrimRight(ub.EscapedPath(), "/") && ua.RawQuery == ub.RawQuery
+	return errA == nil && errB == nil && ua.EscapedPath() == ub.EscapedPath() && ua.RawQuery == ub.RawQuery
 }
 
 // sameOrigin reports whether two URLs have the same scheme, host and port

@@ -274,8 +274,9 @@ func TestMCPServer_OAuthFlowFieldsOnCreateAndURLChange(t *testing.T) {
 	if _, ok := a.AuthConfig["access_token"]; ok {
 		t.Fatalf("OAuth token kept for another path: %v", a.AuthConfig)
 	}
-	if a.AuthConfig["client_id"] != "cid-123" {
-		t.Fatalf("client lost on a same-host move: %v", a.AuthConfig)
+	// A registered client goes too: the next sign-in registers again.
+	if _, ok := a.AuthConfig["client_id"]; ok || a.AuthConfig["type"] != "oauth" {
+		t.Fatalf("registered client kept after a move: %v", a.AuthConfig)
 	}
 
 	// A connection test of another path runs without the OAuth token.
@@ -283,7 +284,10 @@ func TestMCPServer_OAuthFlowFieldsOnCreateAndURLChange(t *testing.T) {
 	if got := MergeMCPAuthForTest(stored, database.JSONB{"type": "oauth", "access_token": MCPMaskedSecret}, "https://h.example.com/a", "https://h.example.com/b"); got != nil {
 		t.Fatalf("test auth for another path = %v", got)
 	}
-	if got := MergeMCPAuthForTest(stored, database.JSONB{"type": "oauth", "access_token": MCPMaskedSecret}, "https://h.example.com/a", "https://h.example.com/a/"); got["access_token"] != "at" {
+	if got := MergeMCPAuthForTest(stored, database.JSONB{"type": "oauth", "access_token": MCPMaskedSecret}, "https://h.example.com/a", "https://h.example.com/a/"); got != nil {
+		t.Fatalf("test auth for /a/ = %v (a trailing slash is another path)", got)
+	}
+	if got := MergeMCPAuthForTest(stored, database.JSONB{"type": "oauth", "access_token": MCPMaskedSecret}, "https://h.example.com/a", "https://h.example.com/a"); got["access_token"] != "at" {
 		t.Fatalf("test auth for the same resource = %v", got)
 	}
 }
@@ -302,7 +306,67 @@ func TestMCPOAuth_ResourceMetadataMustCoverServer(t *testing.T) {
 		t.Fatalf("parent resource refused: %v", err)
 	}
 	u, _ := url.Parse(f.auth.srv.URL + "/mcp")
-	if resourceCovers("https://evil.example.net/mcp", u) || resourceCovers(f.auth.srv.URL+"/mc", u) || !resourceCovers(f.auth.srv.URL+"/mcp/", u) {
+	if resourceCovers("https://evil.example.net/mcp", u) || resourceCovers(f.auth.srv.URL+"/mc", u) || !resourceCovers(f.auth.srv.URL+"/mcp/", u) ||
+		resourceCovers(f.auth.srv.URL+"/mcp?tenant=a", u) || resourceCovers(f.auth.srv.URL+"/a%2Fb", mustURL(t, f.auth.srv.URL+"/a/b")) {
 		t.Fatal("resourceCovers")
 	}
+}
+
+// A hand-entered client keeps its ID on a URL move, but its secret only
+// when the same edit gives it again.
+func TestMCPServer_URLMoveManualClient(t *testing.T) {
+	f := newOAuthFixture(t)
+	if err := f.mcp.StoreOAuthTokens(f.server.ID, database.JSONB{"type": "oauth", "client_id": "manual", "client_secret": "s1", "scope": "read"}); err != nil {
+		t.Fatal(err)
+	}
+	moved := f.auth.srv.URL + "/tenant-b/mcp"
+	if _, err := f.mcp.UpdateMCPServer(f.server.ID, MCPServerPatch{URL: &moved}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := f.mcp.GetMCPServer(f.server.ID)
+	if a.AuthConfig["client_id"] != "manual" || a.AuthConfig["scope"] != "read" || a.AuthConfig["client_secret"] != nil {
+		t.Fatalf("after move = %v", a.AuthConfig)
+	}
+	again := f.auth.srv.URL + "/tenant-c/mcp"
+	if _, err := f.mcp.UpdateMCPServer(f.server.ID, MCPServerPatch{URL: &again, Auth: &MCPAuthPatch{Value: database.JSONB{
+		"type": "oauth", "client_id": "manual", "client_secret": "s2",
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ = f.mcp.GetMCPServer(f.server.ID)
+	if a.AuthConfig["client_secret"] != "s2" {
+		t.Fatalf("secret given with the move was dropped: %v", a.AuthConfig)
+	}
+}
+
+// Clearing the client ID counts as a client change: the grant goes.
+func TestMCPOAuth_ClearedClientIDDropsGrant(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.signIn(t)
+	if _, err := f.mcp.UpdateMCPServer(f.server.ID, MCPServerPatch{Auth: &MCPAuthPatch{Value: database.JSONB{
+		"type": "oauth", "client_id": "", "refresh_token": MCPMaskedSecret,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := f.mcp.GetMCPServer(f.server.ID)
+	if _, ok := a.AuthConfig["refresh_token"]; ok {
+		t.Fatalf("grant kept with a cleared client ID: %v", a.AuthConfig)
+	}
+}
+
+// Flow fields are dropped from operator input of any type.
+func TestWithoutOAuthFlowFieldsAnyType(t *testing.T) {
+	got := withoutOAuthFlowFields(database.JSONB{"type": "bearer", "token": "t", "token_endpoint": "x", "issuer": "y"})
+	if got["token"] != "t" || got["token_endpoint"] != nil || got["issuer"] != nil {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func mustURL(t *testing.T, raw string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
 }

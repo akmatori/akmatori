@@ -58,10 +58,10 @@ var oauthFlowFields = []string{
 	"access_token", "refresh_token", "token_type", "expires_at", "oauth_error",
 }
 
-// withoutOAuthFlowFields drops oauthFlowFields from an OAuth config that
-// came from an operator (create, update): only the OAuth flow writes them.
+// withoutOAuthFlowFields drops oauthFlowFields from a config that came from
+// an operator (create, update), of any type: only the OAuth flow writes them.
 func withoutOAuthFlowFields(cfg database.JSONB) database.JSONB {
-	if cfg == nil || cfg["type"] != "oauth" {
+	if cfg == nil {
 		return cfg
 	}
 	next := database.JSONB{}
@@ -99,11 +99,43 @@ func withoutOAuthGrant(cfg database.JSONB) database.JSONB {
 	return next
 }
 
+// withoutOAuthForMove is cfg for a server whose URL changed. For OAuth it
+// keeps the operator's settings (scope, a hand-entered client ID) but not
+// the grant, the server binding, a dynamically registered client (the next
+// sign-in registers again), or a client secret that this edit did not give.
+func withoutOAuthForMove(cfg, prev database.JSONB, patch *MCPAuthPatch) database.JSONB {
+	if cfg == nil || cfg["type"] != "oauth" {
+		return cfg
+	}
+	next := database.JSONB{}
+	for k, v := range cfg {
+		if !isOAuthFlowField(k) {
+			next[k] = v
+		}
+	}
+	if reg, _ := prev["client_registered"].(bool); reg && prev["client_id"] == next["client_id"] {
+		delete(next, "client_id")
+		delete(next, "client_secret")
+		delete(next, "token_endpoint_auth_method")
+	}
+	given := false
+	if patch != nil && patch.Value != nil {
+		if sec, ok := patch.Value["client_secret"].(string); ok && sec != "" && sec != MCPMaskedSecret {
+			given = true
+		}
+	}
+	if !given {
+		delete(next, "client_secret")
+	}
+	return next
+}
+
 // oauthClientChanged reports whether an OAuth patch sets another client ID
 // or a new client secret.
 func oauthClientChanged(stored, patch database.JSONB) bool {
-	if id, ok := patch["client_id"].(string); ok && id != "" {
-		if old, _ := stored["client_id"].(string); id != old {
+	if v, ok := patch["client_id"]; ok {
+		id, isStr := v.(string)
+		if old, _ := stored["client_id"].(string); !isStr || id != old {
 			return true
 		}
 	}
@@ -327,14 +359,15 @@ func MergeMCPAuthForTest(stored, sent database.JSONB, storedURL, testURL string)
 }
 
 // sameMCPResource reports whether two MCP URLs name the same resource:
-// same origin and the same path (a trailing slash ignored).
+// same origin, the same escaped path and the same query (a trailing slash
+// counts: /mcp and /mcp/ can be different handlers).
 func sameMCPResource(a, b string) bool {
 	if !SameMCPOrigin(a, b) {
 		return false
 	}
 	ua, errA := url.Parse(strings.TrimSpace(a))
 	ub, errB := url.Parse(strings.TrimSpace(b))
-	return errA == nil && errB == nil && strings.TrimRight(ua.EscapedPath(), "/") == strings.TrimRight(ub.EscapedPath(), "/") && ua.RawQuery == ub.RawQuery
+	return errA == nil && errB == nil && ua.EscapedPath() == ub.EscapedPath() && ua.RawQuery == ub.RawQuery
 }
 
 // SameMCPOrigin reports whether two MCP server URLs have the same scheme,
@@ -533,6 +566,7 @@ func (s *MCPServerService) updateMCPServerOnce(id uint, patch MCPServerPatch) (*
 			}
 			config.NamespacePrefix = *patch.NamespacePrefix
 		}
+		prevAuth := config.AuthConfig
 		switch {
 		case patch.Auth != nil && originChanged:
 			if patch.Auth.Clear {
@@ -547,10 +581,11 @@ func (s *MCPServerService) updateMCPServerOnce(id uint, patch MCPServerPatch) (*
 		case originChanged:
 			config.AuthConfig = withoutSecrets(config.AuthConfig)
 		}
-		// An OAuth access token is issued for one MCP resource (its URL):
-		// another path on the same host may be another server.
+		// An OAuth grant is for one MCP resource (its URL): another path on
+		// the same host may be another server. Its client goes too, unless
+		// this edit gives one for the new URL.
 		if urlChanged {
-			config.AuthConfig = withoutOAuthGrant(config.AuthConfig)
+			config.AuthConfig = withoutOAuthForMove(config.AuthConfig, prevAuth, patch.Auth)
 		}
 		if patch.DisabledTools != nil {
 			config.DisabledTools = database.StringList(dedupe(*patch.DisabledTools))

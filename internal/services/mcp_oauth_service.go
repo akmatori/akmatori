@@ -227,7 +227,13 @@ func (s *MCPOAuthService) discoverResource(ctx context.Context, serverURL *url.U
 			continue
 		}
 		if len(md.AuthorizationServers) > 0 {
-			if md.Resource != "" && !resourceCovers(md.Resource, serverURL) {
+			// RFC 9728: the document names its resource. Without one it
+			// cannot say it is for this server.
+			if md.Resource == "" {
+				lastErr = fmt.Errorf("%s names no resource", c)
+				continue
+			}
+			if !resourceCovers(md.Resource, serverURL) {
 				return nil, fmt.Errorf("%w: it is for %q, not for this server's URL", errResourceMismatch, md.Resource)
 			}
 			return &md, nil
@@ -252,8 +258,11 @@ func resourceCovers(resource string, serverURL *url.URL) bool {
 	if err != nil || !SameMCPOrigin(resource, serverURL.String()) {
 		return false
 	}
-	rp := strings.TrimRight(r.Path, "/")
-	sp := strings.TrimRight(serverURL.Path, "/")
+	if r.RawQuery != "" && r.RawQuery != serverURL.RawQuery {
+		return false
+	}
+	rp := strings.TrimRight(r.EscapedPath(), "/")
+	sp := strings.TrimRight(serverURL.EscapedPath(), "/")
 	return rp == "" || sp == rp || strings.HasPrefix(sp, rp+"/")
 }
 
@@ -675,9 +684,12 @@ func (s *MCPOAuthService) Disconnect(id uint) error {
 		if err != nil {
 			return err
 		}
+		// Only an OAuth config has a client worth keeping.
 		next := database.JSONB{}
-		for k, v := range cfg.AuthConfig {
-			next[k] = v
+		if cfg.AuthConfig["type"] == "oauth" {
+			for k, v := range cfg.AuthConfig {
+				next[k] = v
+			}
 		}
 		for _, k := range []string{"access_token", "refresh_token", "expires_at", "oauth_error"} {
 			delete(next, k)

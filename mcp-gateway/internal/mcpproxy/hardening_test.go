@@ -907,7 +907,17 @@ func TestTestServer_OAuthTokenStaysOnItsResource(t *testing.T) {
 	}
 	id := uint(5)
 	h.TestServer(context.Background(), TestServerRequest{ID: &id, URL: srv.URL + "/tenant-b"}, lookup)
+	// A trailing slash is another path too.
 	h.TestServer(context.Background(), TestServerRequest{ID: &id, URL: srv.URL + "/tenant-a/"}, lookup)
+	h.TestServer(context.Background(), TestServerRequest{ID: &id, URL: srv.URL + "/tenant-a"}, lookup)
+	// An OAuth config with no token yet is probed without auth (no local error).
+	h.TestServer(context.Background(), TestServerRequest{ID: &id, URL: srv.URL + "/tenant-a",
+		AuthConfig: json.RawMessage(`{"type":"oauth"}`)}, lookup)
+	// A type key in another case does not hide OAuth from the check.
+	mixed := func(context.Context, uint) (MCPServerConfig, error) {
+		return MCPServerConfig{Transport: TransportHTTP, URL: srv.URL + "/tenant-a", AuthConfig: json.RawMessage(`{"type":"oauth","TYPE":1,"access_token":"stored"}`)}, nil
+	}
+	h.TestServer(context.Background(), TestServerRequest{ID: &id, URL: srv.URL + "/tenant-b"}, mixed)
 	other.mu.Lock()
 	var tokens []string
 	for _, r := range other.requests {
@@ -916,8 +926,8 @@ func TestTestServer_OAuthTokenStaysOnItsResource(t *testing.T) {
 		}
 	}
 	other.mu.Unlock()
-	if strings.Join(tokens, ",") != ",Bearer stored" {
-		t.Fatalf("auth sent = %q, want none for the other path, then the stored token", tokens)
+	if strings.Join(tokens, ",") != ",,Bearer stored,," {
+		t.Fatalf("auth sent = %q, want none, none, the stored token, none, none", tokens)
 	}
 }
 

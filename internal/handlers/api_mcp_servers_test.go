@@ -549,3 +549,20 @@ func TestHandleMCPServers_CreateRefusesSecondServerInConnector(t *testing.T) {
 		t.Fatalf("status = %d, created = %v", w.Code, mock.lastCreate)
 	}
 }
+
+// Auth that was sent but may not be used goes to the gateway as an explicit
+// "none", so the gateway does not fall back to the stored secret.
+func TestHandleMCPServerTest_UnusableAuthIsExplicitNone(t *testing.T) {
+	gw := &fakeMCPGateway{testRes: &services.MCPTestResult{OK: true}}
+	mock := &mockMCPServerService{configs: []database.MCPServerConfig{newTestMCPServerConfig()}}
+	h := newMCPHandler(mock)
+	h.SetMCPGateway(gw)
+
+	w := doMCP(t, h, http.MethodPost, "/api/mcp-servers/1/test", `{"url":"https://mcp.example.com/other","auth_config":{"type":"oauth","access_token":"********"}}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	if gw.lastTest.AuthConfig["type"] != "none" || len(gw.lastTest.AuthConfig) != 1 {
+		t.Fatalf("gateway auth = %v, want {type: none}", gw.lastTest.AuthConfig)
+	}
+}
