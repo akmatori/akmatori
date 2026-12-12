@@ -29,6 +29,15 @@ gateway resolves routing, enforces allowlists, executes, returns output.
   are refused; private ranges are allowed unless `MCP_BLOCK_PRIVATE_NETWORKS=true`;
   `MCP_ALLOW_LOOPBACK=true` for dev/tests; no redirects; no env proxy (it would hide the
   destination); 10 MiB response cap. Streamable HTTP responses may be JSON or `text/event-stream`
+- protocol (`mcpproxy/stateless.go`, #153): `initialize` with `2025-06-18` first, so older servers
+  see no change. Only an answered rejection (JSON-RPC error, or HTTP 400) or an `initialize` answered
+  with `2026-07-28` switches the connection to the stateless revision: `server/discover` (also used
+  as ping), no session id, `_meta` with version/clientInfo/capabilities on every request,
+  `Mcp-Method`/`Mcp-Name` headers, `Mcp-Param-*` for `x-mcp-header` arguments (tools with an invalid
+  annotation are left out; a `-32020` mismatch re-lists and sends once more), 4xx + JSON-RPC body is
+  an answer, `input_required` results are refused. With `tools.listChanged` a `subscriptions/listen`
+  SSE stream (no client timeout) refreshes the tool list; the 5-min refresh still runs. `tools/list`
+  follows `nextCursor` (max 100 pages). Network errors, timeouts, 401 and 5xx never trigger discover
 - reload closes and re-initializes only servers whose url/transport/auth/namespace/disabled_tools
   changed, and closes removed ones. Reload records the wanted config per server (`pool.Expect`);
   a connect that finishes with another config, or for a removed server, is dropped with

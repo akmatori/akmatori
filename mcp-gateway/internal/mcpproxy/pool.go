@@ -123,8 +123,16 @@ type MCPConnection struct {
 	httpClient      *http.Client
 	auth            *authHeader // injected into every request; secret
 	sessionID       string      // MCP Streamable HTTP session ID (if established)
-	protocolVersion string      // negotiated in initialize
-	serverInfo      ServerInfo  // from the initialize result
+	protocolVersion string      // negotiated in initialize, or StatelessProtocolVersion
+	serverInfo      ServerInfo  // from the initialize or server/discover result
+
+	// Stateless revision (2026-07-28, see stateless.go)
+	stateless        bool                        // no session; every request carries _meta
+	toolsListChanged bool                        // server/discover announced tools.listChanged
+	toolHeaders      map[string][]headerBinding  // x-mcp-header bindings per upstream tool
+	listenCancel     context.CancelFunc          // stops the subscriptions/listen loop
+	relistTools      func(context.Context) error // re-fetch tools (header bindings) after -32020
+	streamClient     *http.Client                // no overall timeout, for the listen stream
 
 	// JSON-RPC state
 	nextID int
@@ -384,6 +392,7 @@ func (p *MCPConnectionPool) GetOrConnect(ctx context.Context, instanceID uint, c
 	if replaced != nil {
 		replaced.close()
 	}
+	p.startListen(conn)
 
 	p.logger.Info("connected to MCP server",
 		"instance_id", instanceID,
@@ -396,14 +405,29 @@ func (p *MCPConnectionPool) GetOrConnect(ctx context.Context, instanceID uint, c
 
 // newConnection builds an unconnected connection that uses the pool's policy.
 func (p *MCPConnectionPool) newConnection(instanceID uint, config MCPServerConfig, auth *authHeader) *MCPConnection {
-	return &MCPConnection{
-		config:     config,
-		instanceID: instanceID,
-		lastUsed:   time.Now(),
-		httpClient: p.policy.NewHTTPClient(DefaultConnectTimeout),
-		auth:       auth,
-		logger:     p.logger.With("instance_id", instanceID, "transport", config.Transport),
+	conn := &MCPConnection{
+		config:       config,
+		instanceID:   instanceID,
+		lastUsed:     time.Now(),
+		httpClient:   p.policy.NewHTTPClient(DefaultConnectTimeout),
+		streamClient: p.policy.NewHTTPClient(0),
+		auth:         auth,
+		logger:       p.logger.With("instance_id", instanceID, "transport", config.Transport),
 	}
+	conn.relistTools = func(ctx context.Context) error {
+		tools, err := p.fetchToolSchemas(ctx, conn)
+		if err != nil {
+			return err
+		}
+		conn.mu.Lock()
+		conn.tools = tools
+		conn.mu.Unlock()
+		if instanceID != 0 {
+			p.schemaCache.Set(fmt.Sprintf("tools:%d", instanceID), tools)
+		}
+		return nil
+	}
+	return conn
 }
 
 // GetCachedTools returns cached tool schemas for an instance without connecting.
@@ -913,27 +937,76 @@ func (p *MCPConnectionPool) cleanupIdle() {
 
 // fetchToolSchemas sends tools/list to the external MCP server.
 func (p *MCPConnectionPool) fetchToolSchemas(ctx context.Context, conn *MCPConnection) ([]mcp.Tool, error) {
-	resp, err := conn.sendRequest(ctx, "tools/list", nil)
-	if err != nil {
-		return nil, fmt.Errorf("tools/list: %w", err)
+	var tools []mcp.Tool
+	seen := map[string]bool{}
+	cursor := ""
+	for page := 0; ; page++ {
+		if page >= maxListPages {
+			return nil, fmt.Errorf("tools/list exceeded %d pages", maxListPages)
+		}
+		var params interface{}
+		if cursor != "" {
+			params = map[string]string{"cursor": cursor}
+		}
+		resp, err := conn.sendRequest(ctx, "tools/list", params, nil)
+		if err != nil {
+			return nil, fmt.Errorf("tools/list: %w", err)
+		}
+		if resp.Error != nil {
+			return nil, fmt.Errorf("tools/list error: %s (code %d)", resp.Error.Message, resp.Error.Code)
+		}
+		resultBytes, err := json.Marshal(resp.Result)
+		if err != nil {
+			return nil, fmt.Errorf("marshal tools/list result: %w", err)
+		}
+		var listResult struct {
+			mcp.ListToolsResult
+			NextCursor *string `json:"nextCursor"`
+		}
+		if err := json.Unmarshal(resultBytes, &listResult); err != nil {
+			return nil, fmt.Errorf("unmarshal tools/list result: %w", err)
+		}
+		tools = append(tools, listResult.Tools...)
+		if listResult.NextCursor == nil || *listResult.NextCursor == "" {
+			break
+		}
+		cursor = *listResult.NextCursor
+		if seen[cursor] {
+			return nil, fmt.Errorf("tools/list returned duplicate cursor: %s", cursor)
+		}
+		seen[cursor] = true
 	}
 
-	if resp.Error != nil {
-		return nil, fmt.Errorf("tools/list error: %s (code %d)", resp.Error.Message, resp.Error.Code)
+	conn.mu.RLock()
+	stateless := conn.stateless
+	conn.mu.RUnlock()
+	if !stateless {
+		return tools, nil
 	}
-
-	resultBytes, err := json.Marshal(resp.Result)
-	if err != nil {
-		return nil, fmt.Errorf("marshal tools/list result: %w", err)
+	// The stateless revision mirrors x-mcp-header arguments into headers;
+	// a tool whose annotation is invalid must be left out.
+	kept := tools[:0]
+	headers := map[string][]headerBinding{}
+	for _, t := range tools {
+		schema, _ := json.Marshal(t.InputSchema)
+		bindings, err := toolHeaderBindings(schema)
+		if err != nil {
+			conn.log().Warn("excluded MCP tool with an invalid header annotation", "tool", t.Name, "error", err)
+			continue
+		}
+		if len(bindings) > 0 {
+			headers[t.Name] = bindings
+		}
+		kept = append(kept, t)
 	}
-
-	var listResult mcp.ListToolsResult
-	if err := json.Unmarshal(resultBytes, &listResult); err != nil {
-		return nil, fmt.Errorf("unmarshal tools/list result: %w", err)
-	}
-
-	return listResult.Tools, nil
+	conn.mu.Lock()
+	conn.toolHeaders = headers
+	conn.mu.Unlock()
+	return kept, nil
 }
+
+// maxListPages bounds a paginated tools/list.
+const maxListPages = 100
 
 // --- MCPConnection methods ---
 
@@ -962,7 +1035,7 @@ func (c *MCPConnection) nextRequestID() int {
 	return c.nextID
 }
 
-func (c *MCPConnection) sendRequest(ctx context.Context, method string, params interface{}) (*mcp.Response, error) {
+func (c *MCPConnection) sendRequest(ctx context.Context, method string, params interface{}, headers map[string]string) (*mcp.Response, error) {
 	c.mu.RLock()
 	closed := c.closed
 	c.mu.RUnlock()
@@ -970,7 +1043,7 @@ func (c *MCPConnection) sendRequest(ctx context.Context, method string, params i
 	if closed {
 		return nil, fmt.Errorf("connection is closed")
 	}
-	return c.sendHTTPRequest(ctx, method, params)
+	return c.sendHTTPRequest(ctx, method, params, headers)
 }
 
 // rpcMessage is any JSON-RPC message the server may send back.
@@ -1000,7 +1073,11 @@ func idMatches(raw json.RawMessage, id int) bool {
 	return s == strconv.Itoa(id) || s == `"`+strconv.Itoa(id)+`"`
 }
 
-func (c *MCPConnection) sendHTTPRequest(ctx context.Context, method string, params interface{}) (*mcp.Response, error) {
+// sendHTTPRequest sends one JSON-RPC request. On the stateless revision the
+// params get the request metadata, the body is mirrored into Mcp-Method /
+// Mcp-Name headers, extra headers (Mcp-Param-*) are added, and a result that
+// asks for more is refused.
+func (c *MCPConnection) sendHTTPRequest(ctx context.Context, method string, params interface{}, headers map[string]string) (*mcp.Response, error) {
 	var paramsRaw json.RawMessage
 	if params != nil {
 		b, err := json.Marshal(params)
@@ -1008,6 +1085,21 @@ func (c *MCPConnection) sendHTTPRequest(ctx context.Context, method string, para
 			return nil, fmt.Errorf("marshal params: %w", err)
 		}
 		paramsRaw = b
+	}
+	c.mu.RLock()
+	stateless := c.stateless
+	c.mu.RUnlock()
+	var allHeaders map[string]string
+	if stateless {
+		allHeaders = standardRequestHeaders(method, paramsRaw)
+		for k, v := range headers {
+			allHeaders[k] = v
+		}
+		withMeta, err := withStatelessMeta(paramsRaw)
+		if err != nil {
+			return nil, err
+		}
+		paramsRaw = withMeta
 	}
 
 	id := c.nextRequestID()
@@ -1020,13 +1112,22 @@ func (c *MCPConnection) sendHTTPRequest(ctx context.Context, method string, para
 	if err != nil {
 		return nil, fmt.Errorf("marshal request: %w", err)
 	}
-	return c.post(ctx, bodyBytes, &id)
+	resp, err := c.post(ctx, bodyBytes, &id, allHeaders)
+	if err != nil {
+		return nil, err
+	}
+	if stateless && resp.Error == nil {
+		if err := checkStatelessResult(method, resp.Result); err != nil {
+			return nil, err
+		}
+	}
+	return resp, nil
 }
 
 // sendNotification posts a JSON-RPC notification (no id, no response expected).
 func (c *MCPConnection) sendNotification(ctx context.Context, method string) error {
 	body, _ := json.Marshal(map[string]string{"jsonrpc": "2.0", "method": method})
-	_, err := c.post(ctx, body, nil)
+	_, err := c.post(ctx, body, nil, nil)
 	return err
 }
 
@@ -1034,7 +1135,7 @@ func (c *MCPConnection) sendNotification(ctx context.Context, method string) err
 // header on every request, session and protocol-version headers once known,
 // JSON or SSE response bodies, and 202 Accepted for notifications. When
 // expectID is nil the call is a notification and the response body is ignored.
-func (c *MCPConnection) post(ctx context.Context, body []byte, expectID *int) (*mcp.Response, error) {
+func (c *MCPConnection) post(ctx context.Context, body []byte, expectID *int, headers map[string]string) (*mcp.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.config.URL, bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("create request: %w", err)
@@ -1047,8 +1148,12 @@ func (c *MCPConnection) post(ctx context.Context, body []byte, expectID *int) (*
 	protocolVersion := c.protocolVersion
 	auth := c.auth
 	client := c.httpClient
+	stateless := c.stateless
 	c.mu.RUnlock()
-	if sessionID != "" {
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	if sessionID != "" && !stateless {
 		req.Header.Set("Mcp-Session-Id", sessionID)
 	}
 	if protocolVersion != "" {
@@ -1068,7 +1173,7 @@ func (c *MCPConnection) post(ctx context.Context, body []byte, expectID *int) (*
 		resp.Body.Close()
 	}()
 
-	if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" {
+	if sid := resp.Header.Get("Mcp-Session-Id"); sid != "" && !stateless {
 		c.mu.Lock()
 		c.sessionID = sid
 		c.mu.Unlock()
@@ -1089,6 +1194,16 @@ func (c *MCPConnection) post(ctx context.Context, body []byte, expectID *int) (*
 			return nil, nil
 		}
 		return nil, statusError(resp)
+	}
+
+	// Stateless servers answer a refused request with a 4xx and a JSON-RPC
+	// error body; that is an answer, not a transport failure.
+	if stateless && resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusUnauthorized {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if e := jsonRPCErrorIn(string(b)); e != nil {
+			return &mcp.Response{JSONRPC: "2.0", ID: *expectID, Error: e}, nil
+		}
+		return nil, &HTTPStatusError{StatusCode: resp.StatusCode, WWWAuthenticate: resp.Header.Get("WWW-Authenticate"), Body: strings.TrimSpace(string(b))}
 	}
 
 	if resp.StatusCode != http.StatusOK {
@@ -1180,9 +1295,31 @@ func (c *MCPConnection) callTool(ctx context.Context, toolName string, args map[
 		Arguments: args,
 	}
 
-	resp, err := c.sendRequest(ctx, "tools/call", params)
+	call := func() (*mcp.Response, error) {
+		c.mu.RLock()
+		bindings := c.toolHeaders[toolName]
+		c.mu.RUnlock()
+		var headers map[string]string
+		if len(bindings) > 0 {
+			headers = toolParamHeaders(bindings, args)
+		}
+		return c.sendRequest(ctx, "tools/call", params, headers)
+	}
+	resp, err := call()
 	if err != nil {
 		return nil, err
+	}
+	c.mu.RLock()
+	stateless := c.stateless
+	c.mu.RUnlock()
+	if stateless && resp.Error != nil && resp.Error.Code == headerMismatchErrorCode && c.relistTools != nil {
+		// The tool's header annotations changed: list again, send once more.
+		if err := c.relistTools(ctx); err != nil {
+			return nil, fmt.Errorf("tool call error: %s (code %d); re-listing tools failed: %w", resp.Error.Message, resp.Error.Code, err)
+		}
+		if resp, err = call(); err != nil {
+			return nil, err
+		}
 	}
 
 	if resp.Error != nil {
@@ -1203,7 +1340,13 @@ func (c *MCPConnection) callTool(ctx context.Context, toolName string, args map[
 }
 
 func (c *MCPConnection) ping(ctx context.Context) error {
-	resp, err := c.sendRequest(ctx, "ping", nil)
+	c.mu.RLock()
+	method := "ping"
+	if c.stateless {
+		method = "server/discover" // the stateless revision has no ping
+	}
+	c.mu.RUnlock()
+	resp, err := c.sendRequest(ctx, method, nil, nil)
 	if err != nil {
 		return fmt.Errorf("ping failed: %w", err)
 	}
@@ -1222,6 +1365,12 @@ func (c *MCPConnection) close() {
 	}
 	c.closed = true
 	c.connected = false
+	if c.listenCancel != nil {
+		c.listenCancel()
+	}
+	if c.streamClient != nil {
+		c.streamClient.CloseIdleConnections()
+	}
 
 	if c.httpClient != nil {
 		c.httpClient.CloseIdleConnections()
@@ -1236,7 +1385,7 @@ func defaultConnect(ctx context.Context, conn *MCPConnection) error {
 	if conn.config.URL == "" {
 		return fmt.Errorf("URL is required")
 	}
-	return initialize(ctx, conn)
+	return connectMCP(ctx, conn)
 }
 
 // initialize performs the MCP initialize handshake and sends the
@@ -1246,14 +1395,14 @@ func initialize(ctx context.Context, conn *MCPConnection) error {
 	params := map[string]interface{}{
 		"protocolVersion": MCPProtocolVersion,
 		"capabilities":    map[string]interface{}{},
-		"clientInfo":      map[string]string{"name": "akmatori-gateway", "version": "1.0.0"},
+		"clientInfo":      gatewayClientInfo,
 	}
-	resp, err := conn.sendHTTPRequest(ctx, "initialize", params)
+	resp, err := conn.sendHTTPRequest(ctx, "initialize", params, nil)
 	if err != nil {
 		return fmt.Errorf("initialize: %w", err)
 	}
 	if resp.Error != nil {
-		return fmt.Errorf("initialize error: %s (code %d)", resp.Error.Message, resp.Error.Code)
+		return fmt.Errorf("initialize error: %w", &RPCError{Code: resp.Error.Code, Message: resp.Error.Message})
 	}
 
 	var result struct {
@@ -1266,6 +1415,9 @@ func initialize(ctx context.Context, conn *MCPConnection) error {
 	}
 	if result.ProtocolVersion == "" {
 		result.ProtocolVersion = MCPProtocolVersion
+	}
+	if result.ProtocolVersion == StatelessProtocolVersion {
+		return errStatelessInitialize
 	}
 
 	conn.mu.Lock()
