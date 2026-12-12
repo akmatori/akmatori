@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // TestConnectionTimeout bounds POST /mcp-servers/test.
@@ -220,8 +223,14 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 }
 
 // sameOrigin reports whether two URLs have the same scheme, host and port
-// (default ports filled in). Unparsable URLs never match.
+// (default ports filled in). Unparsable URLs never match. The same rule is
+// in the API (services.SameMCPOrigin): keep them equal.
 func sameOrigin(a, b string) bool {
+	if strings.TrimSpace(a) == strings.TrimSpace(b) && strings.TrimSpace(a) != "" {
+		return true
+	}
+	// ASCII letters are folded; IP addresses and ports get one spelling. A
+	// non-ASCII host is not folded (Unicode case rules and IDNA disagree).
 	origin := func(raw string) (string, bool) {
 		u, err := url.Parse(strings.TrimSpace(raw))
 		if err != nil || u.Host == "" {
@@ -236,8 +245,29 @@ func sameOrigin(a, b string) bool {
 			case "http":
 				port = "80"
 			}
+		} else {
+			n, err := strconv.Atoi(port)
+			if err != nil || n < 0 || n > 65535 {
+				return "", false
+			}
+			port = strconv.Itoa(n)
 		}
-		return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port, true
+		host := u.Hostname()
+		if addr, err := netip.ParseAddr(host); err == nil {
+			host = addr.String()
+		} else {
+			ascii := true
+			for i := 0; i < len(host); i++ {
+				if host[i] >= utf8.RuneSelf {
+					ascii = false
+					break
+				}
+			}
+			if ascii {
+				host = strings.ToLower(host)
+			}
+		}
+		return scheme + "://" + host + ":" + port, true
 	}
 	oa, okA := origin(a)
 	ob, okB := origin(b)

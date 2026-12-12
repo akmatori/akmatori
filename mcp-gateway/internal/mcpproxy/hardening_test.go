@@ -201,6 +201,9 @@ func TestParseAuthConfig(t *testing.T) {
 		`{"type":"header","header_name":"X-K","value":"a\r\nb"}`,
 		`{"type":"basic","token":"x"}`,
 		`[1,2]`,
+		// Keys match exactly, like the API's masking and validation.
+		`{"type":"oauth","ACCESS_TOKEN":"x"}`,
+		`{"type":"bearer","Token":"x"}`,
 	}
 	for _, raw := range bad {
 		_, err := parseAuthConfig(json.RawMessage(raw))
@@ -903,6 +906,11 @@ func TestSameOrigin(t *testing.T) {
 		{"https://h/mcp", "http://h/mcp", false},
 		{"https://h:8443/mcp", "https://h/mcp", false},
 		{"https://h/mcp", "not a url", false},
+		{"https://h:0443/a", "https://h/b", true},
+		{"https://[2001:db8::1]/mcp", "https://[2001:0db8:0:0:0:0:0:1]:443/x", true},
+		{"https://\u0130.example.com/mcp", "https://i.example.com/mcp", false},
+		{"https://B\u00dcCHER.example/mcp", "https://b\u00fccher.example/mcp", false},
+		{"https://h:99999/mcp", "https://h:99999/x", false},
 	}
 	for _, c := range cases {
 		if got := sameOrigin(c.a, c.b); got != c.want {

@@ -384,6 +384,11 @@ func (h *APIHandler) handleMCPServerTest(w http.ResponseWriter, r *http.Request,
 				api.RespondError(w, http.StatusBadRequest, "validation failed: the test URL is on another host, so the stored secret is not used: enter it again ("+err.Error()+")")
 				return
 			}
+			// The secret came from this read of the row: send its URL too,
+			// so the gateway cannot pair it with a URL saved in between.
+			if testReq.URL == "" {
+				testReq.URL = stored.URL
+			}
 		}
 		if err := services.ValidateMCPAuth(v); err != nil {
 			api.RespondError(w, http.StatusBadRequest, "validation failed: "+err.Error())

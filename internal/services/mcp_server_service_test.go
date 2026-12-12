@@ -349,6 +349,50 @@ func TestMergeAuth_Rules(t *testing.T) {
 	if _, ok := got["token"]; ok {
 		t.Errorf("stored secret merged for another origin: %v", got)
 	}
+	// OAuth on another origin with no new token: no auth at all, so the
+	// probe reaches the server and gets its sign-in challenge.
+	got = MergeMCPAuthForTest(database.JSONB{"type": "oauth", "access_token": "real"}, database.JSONB{"type": "oauth", "access_token": MCPMaskedSecret}, "https://mcp.example.com/mcp", "https://other.example.net/mcp")
+	if got != nil {
+		t.Errorf("cross-origin OAuth test auth = %v, want nil", got)
+	}
+}
+
+func TestSameMCPOrigin(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"https://mcp.example.com/mcp", "https://MCP.example.com:443/other", true},
+		{"http://h:80/a", "http://h/b", true},
+		{"https://h:0443/a", "https://h/b", true},
+		{"https://[2001:db8::1]/mcp", "https://[2001:0db8:0:0:0:0:0:1]:443/x", true},
+		{"https://xn--bcher-kva.example/mcp", "https://xn--bcher-kva.example/other", true},
+		{"https://b\u00fccher.example/mcp", "https://b\u00fccher.example/mcp", true},
+		// Go folds U+0130 to "i", but IDNA gives another host.
+		{"https://\u0130.example.com/mcp", "https://i.example.com/mcp", false},
+		{"https://B\u00dcCHER.example/mcp", "https://b\u00fccher.example/mcp", false},
+		{"https://mcp.example.com/mcp", "https://evil.example.com/mcp", false},
+		{"https://h/mcp", "http://h/mcp", false},
+		{"https://h:8443/mcp", "https://h/mcp", false},
+		{"https://h:99999/mcp", "https://h:99999/x", false},
+		{"https://h/mcp", "not a url", false},
+	}
+	for _, c := range cases {
+		if got := SameMCPOrigin(c.a, c.b); got != c.want {
+			t.Errorf("SameMCPOrigin(%q, %q) = %v", c.a, c.b, got)
+		}
+	}
+}
+
+func TestIsMCPSecretFieldAnyCase(t *testing.T) {
+	for _, k := range []string{"token", "TOKEN", "Access_Token", "refresh_token", "CLIENT_SECRET", "value"} {
+		if !IsMCPSecretField(k) {
+			t.Errorf("%q not a secret field", k)
+		}
+	}
+	if IsMCPSecretField("header_name") || IsMCPSecretField("type") {
+		t.Error("non-secret field reported as secret")
+	}
 }
 
 func TestValidateMCPAuth(t *testing.T) {

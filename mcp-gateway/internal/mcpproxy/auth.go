@@ -58,15 +58,22 @@ func parseAuthConfig(raw json.RawMessage) (*authHeader, error) {
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return nil, nil
 	}
-	var cfg struct {
-		Type        string `json:"type"`
-		Token       string `json:"token"`
-		HeaderName  string `json:"header_name"`
-		Value       string `json:"value"`
-		AccessToken string `json:"access_token"`
-	}
-	if err := json.Unmarshal(trimmed, &cfg); err != nil {
+	// Keys match exactly, like the API's validation and secret masking: a
+	// struct decode would also take "TOKEN" or "Access_Token".
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &fields); err != nil || fields == nil {
 		return nil, fmt.Errorf("auth_config is not a JSON object")
+	}
+	str := func(key string) string {
+		var s string
+		if raw, ok := fields[key]; ok {
+			_ = json.Unmarshal(raw, &s)
+		}
+		return s
+	}
+	cfg := struct{ Type, Token, HeaderName, Value, AccessToken string }{
+		Type: str("type"), Token: str("token"), HeaderName: str("header_name"),
+		Value: str("value"), AccessToken: str("access_token"),
 	}
 	switch strings.ToLower(strings.TrimSpace(cfg.Type)) {
 	case "", "none":
