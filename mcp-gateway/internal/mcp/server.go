@@ -494,13 +494,20 @@ func (s *Server) handleGetToolDetail(ctx context.Context, req *Request, incident
 		return NewErrorResponse(req.ID, MethodNotFound, fmt.Sprintf("Tool not found: %s", params.ToolName), nil)
 	}
 
+	// A tool type outside the allowlist answers like an unknown tool, so its
+	// schema is not disclosed.
+	allowlist, enforced := s.allowlistFor(ctx, incidentID)
+	if enforced && allowlist != nil && !allowlistTypes(allowlist)[detail.ToolType] {
+		return NewErrorResponse(req.ID, MethodNotFound, fmt.Sprintf("Tool not found: %s", params.ToolName), nil)
+	}
+
 	// Populate instances if lookup is available
 	if s.instanceLookup != nil {
 		detail.Instances = s.instanceLookup(detail.ToolType)
 	}
 
 	// Filter instances by allowlist
-	if allowlist, enforced := s.allowlistFor(ctx, incidentID); enforced && allowlist != nil {
+	if enforced && allowlist != nil {
 		detail.Instances = filterInstancesByAllowlist(detail.Instances, detail.ToolType, allowlist)
 	}
 

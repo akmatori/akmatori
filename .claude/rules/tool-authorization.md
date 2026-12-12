@@ -69,11 +69,14 @@ returns, enforce it in the gateway per run, never through SKILL.md text.
 
 - `AgentWSHandler.sendIncidentMessage` stores the run's allowlist as JSON in
   `agent_runs.tool_allowlist` (`StampAgentRunAllowlist`) BEFORE it writes the frame to the worker.
-  A nil allowlist is stored as `[]` (no tools); a failed write leaves the run with no tools
+  A nil allowlist is stored and sent as `[]` (no tools); a failed write stops the dispatch
 - the gateway (`auth.RunAllowlists`, wired with `SetRunAllowlists`) authorizes every `tools/*`
-  request by `X-Run-ID`: the run must exist, belong to the `X-Incident-ID` scope, not be
-  `completed`/`failed`/`superseded`, and have a stored allowlist. Anything else = no tools, also for
-  `tools/list*` and `tools/detail`. Lookups are cached per run for 10 s
+  request by `X-Run-ID`: the run must exist, belong to the `X-Incident-ID` scope, be `running` with no
+  `completed_at`, and have a stored allowlist. Anything else = no tools, also for `tools/list*` and
+  `tools/detail` (answers like an unknown tool). The row is read per request, not cached, so a run
+  loses its tools as soon as it ends
+- a script that calls the gateway itself (`$MCP_GATEWAY_URL` from the bash tool) must send
+  `X-Incident-ID: $INCIDENT_ID` and `X-Run-ID: $AKMATORI_RUN_ID`
 - the `X-Tool-Allowlist` header is ignored when `SetRunAllowlists` is wired; the worker still sends
   it. The legacy header `Authorizer` (no allowlist = allow all) is only for tests
 - a new caller of the gateway's tool endpoints needs a run row with an allowlist, not a header

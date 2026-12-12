@@ -32,8 +32,13 @@ func setupOneshotTest(t *testing.T) (*AgentWSHandler, *websocket.Conn, func()) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&database.ProxySettings{}); err != nil {
-		t.Fatalf("migrate proxy_settings: %v", err)
+	// Each connection has its own in-memory DB: keep exactly one.
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	// The run table: dispatch stores the run's allowlist before it sends.
+	if err := db.AutoMigrate(&database.ProxySettings{}, &database.Incident{}, &database.AgentRun{}); err != nil {
+		t.Fatalf("migrate: %v", err)
 	}
 	prevDB := database.DB
 	database.DB = db

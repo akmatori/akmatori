@@ -130,3 +130,25 @@ func TestRunAllowlist_ListToolsWithoutRunIsEmpty(t *testing.T) {
 		t.Fatalf("expected only the run's ssh tool, got %+v", result.Tools)
 	}
 }
+
+// The detail of a tool outside the run's allowlist answers like an unknown
+// tool: no description and no schema.
+func TestRunAllowlist_ToolDetailNeedsTheToolType(t *testing.T) {
+	s := newRunAuthServer(t)
+	detail := func(toolType string, headers map[string]string) Response {
+		name := toolType + ".some_tool"
+		s.SetDiscoverer(&mockDiscoverer{detail: &GetToolDetailResult{Name: name, ToolType: toolType, InputSchema: InputSchema{Type: "object"}}})
+		return sendJSONRPCWithHeaders(t, s, "tools/detail", GetToolDetailParams{ToolName: name}, headers)
+	}
+	run := map[string]string{"X-Incident-ID": "inc-1", RunIDHeader: "run-1"}
+
+	if resp := detail("ssh", run); resp.Error != nil {
+		t.Fatalf("detail of the run's tool: %s", resp.Error.Message)
+	}
+	if resp := detail("zabbix", run); resp.Error == nil || resp.Error.Code != MethodNotFound || resp.Result != nil {
+		t.Fatalf("detail of another tool: got %+v, want not found", resp)
+	}
+	if resp := detail("ssh", map[string]string{"X-Incident-ID": "inc-1"}); resp.Error == nil || resp.Result != nil {
+		t.Fatalf("detail without a run: got %+v, want not found", resp)
+	}
+}

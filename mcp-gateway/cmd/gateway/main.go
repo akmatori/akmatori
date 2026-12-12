@@ -82,7 +82,7 @@ func main() {
 	// run of its scope gets no tools; the X-Tool-Allowlist header is ignored.
 	authorizer := auth.NewAuthorizer(1 * time.Hour)
 	server.SetAuthorizer(authorizer)
-	server.SetRunAllowlists(auth.NewRunAllowlists(database.GetDB(), 10*time.Second))
+	server.SetRunAllowlists(auth.NewRunAllowlists(database.GetDB()))
 
 	// Setup HTTP handlers
 	mux := http.NewServeMux()
