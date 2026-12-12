@@ -74,6 +74,11 @@ func (h *ProxyHandler) TestServer(ctx context.Context, req TestServerRequest, lo
 			if !sameOrigin(stored.URL, req.URL) {
 				cfg.AuthConfig = nil
 			}
+			// An OAuth token is for its MCP resource (URL): another path,
+			// even on the same host, is tested without it.
+			if isOAuthConfig(stored.AuthConfig) && !sameResource(stored.URL, req.URL) {
+				cfg.AuthConfig = nil
+			}
 			cfg.URL = req.URL
 		}
 		if len(req.AuthConfig) != 0 {
@@ -85,6 +90,9 @@ func (h *ProxyHandler) TestServer(ctx context.Context, req TestServerRequest, lo
 	}
 	if cfg.Transport == "" {
 		cfg.Transport = TransportHTTP
+	}
+	if oauthWithoutToken(cfg.AuthConfig) {
+		cfg.AuthConfig = nil
 	}
 
 	probe, err := h.pool.Probe(ctx, cfg)
@@ -220,6 +228,44 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// isOAuthConfig reports whether an auth_config is of type oauth.
+// Keys match exactly, like parseAuthConfig, which sends the header.
+func isOAuthConfig(raw json.RawMessage) bool {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return false
+	}
+	var t string
+	_ = json.Unmarshal(fields["type"], &t)
+	return strings.EqualFold(strings.TrimSpace(t), "oauth")
+}
+
+// oauthWithoutToken reports an OAuth config with no access token yet (a
+// sign-in is needed): a probe then runs without auth and can get the
+// server's sign-in challenge.
+func oauthWithoutToken(raw json.RawMessage) bool {
+	if !isOAuthConfig(raw) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	_ = json.Unmarshal(raw, &fields)
+	var tok string
+	_ = json.Unmarshal(fields["access_token"], &tok)
+	return tok == ""
+}
+
+// sameResource reports whether two MCP URLs name the same resource: same
+// origin, the same escaped path and the same query. Same rule as the API's
+// sameMCPResource.
+func sameResource(a, b string) bool {
+	if !sameOrigin(a, b) {
+		return false
+	}
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	return errA == nil && errB == nil && ua.EscapedPath() == ub.EscapedPath() && ua.RawQuery == ub.RawQuery
 }
 
 // sameOrigin reports whether two URLs have the same scheme, host and port

@@ -367,6 +367,7 @@ func (h *APIHandler) handleMCPServerTest(w http.ResponseWriter, r *http.Request,
 		testReq.Transport = string(database.MCPServerTransportHTTP)
 	}
 	if rawPresent(req.AuthConfig) {
+		anonymous := false
 		var v database.JSONB
 		if err := json.Unmarshal(req.AuthConfig, &v); err != nil {
 			api.RespondError(w, http.StatusBadRequest, "auth_config must be an object")
@@ -379,7 +380,11 @@ func (h *APIHandler) handleMCPServerTest(w http.ResponseWriter, r *http.Request,
 				respondMCPError(w, err, "Failed to load MCP server")
 				return
 			}
+			sent := len(v) > 0
 			v = services.MergeMCPAuthForTest(stored.AuthConfig, v, stored.URL, testReq.URL)
+			// Auth was sent but nothing of it may be used: test without
+			// auth, said explicitly, or the gateway would use the stored one.
+			anonymous = sent && len(v) == 0
 			if err := services.ValidateMCPAuth(v); err != nil && testReq.URL != "" && !services.SameMCPOrigin(stored.URL, testReq.URL) {
 				api.RespondError(w, http.StatusBadRequest, "validation failed: the test URL is on another host, so the stored secret is not used: enter it again ("+err.Error()+")")
 				return
@@ -395,6 +400,9 @@ func (h *APIHandler) handleMCPServerTest(w http.ResponseWriter, r *http.Request,
 			return
 		}
 		testReq.AuthConfig = v
+		if anonymous {
+			testReq.AuthConfig = database.JSONB{"type": "none"}
+		}
 	}
 	if id == 0 {
 		probe := database.MCPServerConfig{Name: "test", NamespacePrefix: "ext.test", Transport: database.MCPServerTransport(testReq.Transport), URL: testReq.URL}

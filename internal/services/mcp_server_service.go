@@ -50,6 +50,103 @@ const MCPMaskedSecret = "********"
 // never returned by the API and are kept on update when omitted.
 var mcpSecretFields = []string{"token", "value", "access_token", "refresh_token", "client_secret"}
 
+// oauthFlowFields are the OAuth auth_config keys that only the OAuth flow
+// (sign-in, refresh, sign-out) writes. Tokens are bound to the
+// authorization server that issued them, so an edit never sets these.
+var oauthFlowFields = []string{
+	"issuer", "token_endpoint", "redirect_uri", "resource", "client_registered",
+	"access_token", "refresh_token", "token_type", "expires_at", "oauth_error",
+}
+
+// withoutOAuthFlowFields drops oauthFlowFields from a config that came from
+// an operator (create, update), of any type: only the OAuth flow writes them.
+func withoutOAuthFlowFields(cfg database.JSONB) database.JSONB {
+	if cfg == nil {
+		return cfg
+	}
+	next := database.JSONB{}
+	for k, v := range cfg {
+		next[k] = v
+	}
+	for _, k := range oauthFlowFields {
+		delete(next, k)
+	}
+	return next
+}
+
+func isOAuthFlowField(k string) bool {
+	for _, f := range oauthFlowFields {
+		if f == k {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutOAuthGrant drops the tokens of an OAuth config and keeps the
+// client and its server binding.
+func withoutOAuthGrant(cfg database.JSONB) database.JSONB {
+	if cfg == nil || cfg["type"] != "oauth" {
+		return cfg
+	}
+	next := database.JSONB{}
+	for k, v := range cfg {
+		next[k] = v
+	}
+	for _, k := range []string{"access_token", "refresh_token", "token_type", "expires_at", "oauth_error", "resource"} {
+		delete(next, k)
+	}
+	return next
+}
+
+// withoutOAuthForMove is cfg for a server whose URL changed. For OAuth it
+// keeps the operator's settings (scope, a hand-entered client ID) but not
+// the grant, the server binding, a dynamically registered client (the next
+// sign-in registers again), or a client secret that this edit did not give.
+func withoutOAuthForMove(cfg, prev database.JSONB, patch *MCPAuthPatch) database.JSONB {
+	if cfg == nil || cfg["type"] != "oauth" {
+		return cfg
+	}
+	next := database.JSONB{}
+	for k, v := range cfg {
+		if !isOAuthFlowField(k) {
+			next[k] = v
+		}
+	}
+	if reg, _ := prev["client_registered"].(bool); reg && prev["client_id"] == next["client_id"] {
+		delete(next, "client_id")
+		delete(next, "client_secret")
+		delete(next, "token_endpoint_auth_method")
+	}
+	given := false
+	if patch != nil && patch.Value != nil {
+		if sec, ok := patch.Value["client_secret"].(string); ok && sec != "" && sec != MCPMaskedSecret {
+			given = true
+		}
+	}
+	if !given {
+		delete(next, "client_secret")
+	}
+	return next
+}
+
+// oauthClientChanged reports whether an OAuth patch sets another client ID
+// or a new client secret.
+func oauthClientChanged(stored, patch database.JSONB) bool {
+	if v, ok := patch["client_id"]; ok {
+		id, isStr := v.(string)
+		if old, _ := stored["client_id"].(string); !isStr || id != old {
+			return true
+		}
+	}
+	if sec, ok := patch["client_secret"].(string); ok && sec != "" && sec != MCPMaskedSecret {
+		if old, _ := stored["client_secret"].(string); sec != old {
+			return true
+		}
+	}
+	return false
+}
+
 // IsMCPSecretField reports whether an auth_config key holds a secret.
 func IsMCPSecretField(key string) bool {
 	// Any letter case: the gateway's JSON decoder matches keys without case.
@@ -133,6 +230,8 @@ func (s *MCPServerService) CreateMCPServer(config *database.MCPServerConfig) (*d
 	if config.Transport == "" {
 		config.Transport = database.MCPServerTransportHTTP
 	}
+	// OAuth tokens and their server binding come only from the sign-in.
+	config.AuthConfig = withoutOAuthFlowFields(config.AuthConfig)
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		if config.NamespacePrefix == "" {
 			config.NamespacePrefix = s.uniqueNamespace(tx, DefaultMCPNamespace(config.Name))
@@ -184,6 +283,35 @@ func mergeAuth(stored database.JSONB, patch *MCPAuthPatch) database.JSONB {
 	for k, v := range patch.Value {
 		next[k] = v
 	}
+	// Only the OAuth flow writes these: an edit that set a new token
+	// endpoint would send the stored refresh token and client there.
+	next = withoutOAuthFlowFields(next)
+	if next["type"] == "oauth" && stored != nil && stored["type"] == "oauth" {
+		if oauthClientChanged(stored, next) {
+			// A new client: the stored grant and its server binding belong
+			// to the old one, and the old secret is not for a new ID.
+			for k, v := range stored {
+				if _, ok := next[k]; !ok && !IsMCPSecretField(k) && !isOAuthFlowField(k) {
+					next[k] = v
+				}
+			}
+			if v, _ := next["client_secret"].(string); v == "" || v == MCPMaskedSecret {
+				delete(next, "client_secret")
+				if next["client_id"] == stored["client_id"] {
+					if old, ok := stored["client_secret"]; ok {
+						next["client_secret"] = old
+					}
+				}
+			}
+			next["client_registered"] = false
+			return next
+		}
+		for _, k := range oauthFlowFields {
+			if v, ok := stored[k]; ok {
+				next[k] = v
+			}
+		}
+	}
 	if stored != nil && stored["type"] == next["type"] {
 		for _, f := range mcpSecretFields {
 			if v, ok := next[f]; !ok || v == "" || v == nil || v == MCPMaskedSecret {
@@ -211,6 +339,11 @@ func mergeAuth(stored database.JSONB, patch *MCPAuthPatch) database.JSONB {
 // another origin than the stored URL, stored secrets are never used: they
 // would go to a host they were not given for.
 func MergeMCPAuthForTest(stored, sent database.JSONB, storedURL, testURL string) database.JSONB {
+	// An OAuth token is for its MCP resource (URL): a test of another URL,
+	// even on the same host, runs without it.
+	if t, _ := sent["type"].(string); t == "oauth" && testURL != "" && !sameMCPResource(storedURL, testURL) {
+		return nil
+	}
 	if testURL != "" && !SameMCPOrigin(storedURL, testURL) {
 		next := withoutUnsentSecrets(sent)
 		// OAuth with no new access token: test without auth, so the
@@ -223,6 +356,18 @@ func MergeMCPAuthForTest(stored, sent database.JSONB, storedURL, testURL string)
 		return next
 	}
 	return mergeAuth(stored, &MCPAuthPatch{Value: sent})
+}
+
+// sameMCPResource reports whether two MCP URLs name the same resource:
+// same origin, the same escaped path and the same query (a trailing slash
+// counts: /mcp and /mcp/ can be different handlers).
+func sameMCPResource(a, b string) bool {
+	if !SameMCPOrigin(a, b) {
+		return false
+	}
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	return errA == nil && errB == nil && ua.EscapedPath() == ub.EscapedPath() && ua.RawQuery == ub.RawQuery
 }
 
 // SameMCPOrigin reports whether two MCP server URLs have the same scheme,
@@ -349,6 +494,24 @@ var httpHeaderName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 
 // UpdateMCPServer applies a partial update and re-syncs the managed tool.
 func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*database.MCPServerConfig, error) {
+	// An OAuth sign-in, refresh or sign-out can write the row between the
+	// read and the save: then read again and apply the patch to that.
+	for attempt := 0; ; attempt++ {
+		config, err := s.updateMCPServerOnce(id, patch)
+		if errors.Is(err, errMCPRowMoved) {
+			if attempt < 4 {
+				continue
+			}
+			return nil, ErrMCPAuthStale
+		}
+		return config, err
+	}
+}
+
+// errMCPRowMoved: the row's AuthVersion changed after it was read.
+var errMCPRowMoved = errors.New("MCP server row changed during update")
+
+func (s *MCPServerService) updateMCPServerOnce(id uint, patch MCPServerPatch) (*database.MCPServerConfig, error) {
 	var config database.MCPServerConfig
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.First(&config, id).Error; err != nil {
@@ -356,6 +519,20 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 				return ErrMCPServerNotFound
 			}
 			return err
+		}
+		readVersion := config.AuthVersion
+		// The save writes the whole row: only if no other write moved
+		// AuthVersion since the read (a stale save would undo new tokens,
+		// or let an old sign-in match the moved server's version).
+		save := func() error {
+			res := tx.Model(&config).Where("auth_version = ?", readVersion).Select("*").Updates(&config)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return errMCPRowMoved
+			}
+			return nil
 		}
 		oldPrefix := config.NamespacePrefix
 		if patch.Name != nil {
@@ -374,9 +551,10 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 		}
 		// A URL on another origin must not inherit the stored secrets: the
 		// next connect would send them to that host.
-		originChanged := false
+		originChanged, urlChanged := false, false
 		if patch.URL != nil {
 			if u := strings.TrimSpace(*patch.URL); u != config.URL {
+				urlChanged = true
 				originChanged = !SameMCPOrigin(config.URL, u)
 				config.URL = u
 				config.AuthVersion++
@@ -388,12 +566,13 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 			}
 			config.NamespacePrefix = *patch.NamespacePrefix
 		}
+		prevAuth := config.AuthConfig
 		switch {
 		case patch.Auth != nil && originChanged:
 			if patch.Auth.Clear {
 				config.AuthConfig = nil
 			} else {
-				config.AuthConfig = withoutUnsentSecrets(patch.Auth.Value)
+				config.AuthConfig = withoutOAuthFlowFields(withoutUnsentSecrets(patch.Auth.Value))
 			}
 			config.AuthVersion++
 		case patch.Auth != nil:
@@ -401,6 +580,12 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 			config.AuthVersion++
 		case originChanged:
 			config.AuthConfig = withoutSecrets(config.AuthConfig)
+		}
+		// An OAuth grant is for one MCP resource (its URL): another path on
+		// the same host may be another server. Its client goes too, unless
+		// this edit gives one for the new URL.
+		if urlChanged {
+			config.AuthConfig = withoutOAuthForMove(config.AuthConfig, prevAuth, patch.Auth)
 		}
 		if patch.DisabledTools != nil {
 			config.DisabledTools = database.StringList(dedupe(*patch.DisabledTools))
@@ -411,7 +596,7 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 		// A legacy stdio row can still be disabled or deleted, but not
 		// re-enabled or edited into anything but a remote server.
 		if config.Transport == database.MCPServerTransportStdio && !config.Enabled && patch.URL == nil && patch.Transport == nil {
-			return tx.Save(&config).Error
+			return save()
 		}
 		// Moving off stdio: the old command fields must go.
 		if config.Transport != database.MCPServerTransportStdio {
@@ -426,7 +611,10 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 			}
 			return fmt.Errorf("validation failed: %w", err)
 		}
-		if err := tx.Save(&config).Error; err != nil {
+		if err := save(); err != nil {
+			if errors.Is(err, errMCPRowMoved) {
+				return err
+			}
 			return fmt.Errorf("failed to update MCP server config: %w", err)
 		}
 		return syncManagedTool(tx, &config, oldPrefix)
