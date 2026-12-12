@@ -32,27 +32,53 @@ var toolSecretSettingKeys = map[string]struct{}{
 }
 
 // IsToolSecretSetting reports whether a top-level tool settings key holds a
-// credential that must never be returned over the API in plaintext.
+// credential that must never be returned over the API in plaintext. It knows
+// only the built-in keys; use ToolSecretKeys when the tool type is known.
 func IsToolSecretSetting(key string) bool {
 	_, ok := toolSecretSettingKeys[key]
 	return ok
 }
 
+// ToolSecretKeys returns the top-level settings keys that hold credentials for
+// a tool type: the built-in keys plus every schema property marked
+// `"secret": true`. HTTP connector types name their own auth fields (a token
+// field, "password"), so the fixed list alone does not cover them.
+func ToolSecretKeys(schema JSONB) map[string]struct{} {
+	keys := make(map[string]struct{}, len(toolSecretSettingKeys))
+	for k := range toolSecretSettingKeys {
+		keys[k] = struct{}{}
+	}
+	props, _ := schema["properties"].(map[string]interface{})
+	for name, raw := range props {
+		prop, ok := raw.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if secret, _ := prop["secret"].(bool); secret {
+			keys[name] = struct{}{}
+		}
+	}
+	return keys
+}
+
 // RedactToolSettings returns a copy of settings that is safe to return over
 // the API: each ssh_keys entry loses its private_key, and every non-empty
 // secret setting is replaced with ToolSecretMask. Empty secrets stay empty so
-// the UI can still tell "not configured" apart from "configured". The input
-// is never mutated (it may be shared with a cached or preloaded row).
-func RedactToolSettings(settings JSONB) JSONB {
+// the UI can still tell "not configured" apart from "configured". schema is
+// the tool type's settings schema (see ToolSecretKeys). The input is never
+// mutated (it may be shared with a cached or preloaded row).
+func RedactToolSettings(settings, schema JSONB) JSONB {
 	if settings == nil {
 		return nil
 	}
+	secrets := ToolSecretKeys(schema)
 	out := make(JSONB, len(settings))
 	for k, v := range settings {
+		_, secret := secrets[k]
 		switch {
 		case k == "ssh_keys":
 			out[k] = redactSSHKeys(v)
-		case IsToolSecretSetting(k):
+		case secret:
 			if s, ok := v.(string); (ok && s == "") || v == nil {
 				out[k] = v
 			} else {
@@ -93,12 +119,13 @@ func redactSSHKeys(v interface{}) interface{} {
 // RestoreToolSecretSettings fills in stored secrets on an incoming settings
 // object before it replaces the stored one: a secret key that is omitted, or
 // whose value is ToolSecretMask, keeps its stored value. An explicit empty
-// string clears the secret. incoming is modified in place.
-func RestoreToolSecretSettings(incoming, stored JSONB) {
+// string clears the secret. schema is the tool type's settings schema (see
+// ToolSecretKeys). incoming is modified in place.
+func RestoreToolSecretSettings(incoming, stored, schema JSONB) {
 	if incoming == nil {
 		return
 	}
-	for key := range toolSecretSettingKeys {
+	for key := range ToolSecretKeys(schema) {
 		newVal, present := incoming[key]
 		storedVal, hasStored := stored[key]
 		if present {

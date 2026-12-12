@@ -20,7 +20,7 @@ func TestRedactToolSettings(t *testing.T) {
 		},
 	}
 
-	got := RedactToolSettings(stored)
+	got := RedactToolSettings(stored, nil)
 
 	if got["zabbix_url"] != "https://zbx.example.com" {
 		t.Errorf("non-secret changed: %v", got["zabbix_url"])
@@ -51,7 +51,7 @@ func TestRedactToolSettings(t *testing.T) {
 		t.Error("input private_key was mutated")
 	}
 
-	if RedactToolSettings(nil) != nil {
+	if RedactToolSettings(nil, nil) != nil {
 		t.Error("nil settings must stay nil")
 	}
 }
@@ -75,7 +75,7 @@ func TestRestoreToolSecretSettings(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			RestoreToolSecretSettings(tt.incoming, stored)
+			RestoreToolSecretSettings(tt.incoming, stored, nil)
 			if len(tt.incoming) != len(tt.want) {
 				t.Fatalf("got %v, want %v", tt.incoming, tt.want)
 			}
@@ -139,5 +139,40 @@ func TestToolSecretSettingKeys_MatchGatewaySchemas(t *testing.T) {
 	}
 	if len(extra) > 0 {
 		t.Errorf("toolSecretSettingKeys entries not marked Secret in gateway schemas: %v", extra)
+	}
+}
+
+// HTTP connector tool types name their own auth fields and mark them secret
+// in the stored schema; redact and restore must honour that.
+func TestToolSecrets_SchemaMarkedFields(t *testing.T) {
+	schema := JSONB{"properties": map[string]interface{}{
+		"base_url":  map[string]interface{}{"type": "string"},
+		"api_token": map[string]interface{}{"type": "string", "secret": true},
+		"password":  map[string]interface{}{"type": "string", "secret": true},
+		"username":  map[string]interface{}{"type": "string", "secret": false},
+	}}
+	stored := JSONB{"base_url": "https://api.example.com", "api_token": "tok-1", "password": "pw-1", "username": "bot"}
+
+	got := RedactToolSettings(stored, schema)
+	if got["api_token"] != ToolSecretMask || got["password"] != ToolSecretMask {
+		t.Errorf("schema secrets not masked: %v", got)
+	}
+	if got["base_url"] != "https://api.example.com" || got["username"] != "bot" {
+		t.Errorf("non-secrets changed: %v", got)
+	}
+
+	incoming := JSONB{"base_url": "https://api.example.com", "api_token": ToolSecretMask, "username": "bot"}
+	RestoreToolSecretSettings(incoming, stored, schema)
+	if incoming["api_token"] != "tok-1" || incoming["password"] != "pw-1" {
+		t.Errorf("schema secrets not restored: %v", incoming)
+	}
+
+	// Without the schema the same fields are not known as secrets.
+	if RedactToolSettings(stored, nil)["api_token"] != "tok-1" {
+		t.Error("expected the built-in list alone not to know api_token")
+	}
+	// A malformed schema falls back to the built-in list.
+	if _, ok := ToolSecretKeys(JSONB{"properties": "x"})["zabbix_token"]; !ok {
+		t.Error("built-in keys missing for a malformed schema")
 	}
 }

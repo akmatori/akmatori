@@ -103,7 +103,7 @@ type ToolInstanceUpdate struct {
 // UpdateToolInstance applies a partial update to a tool instance.
 func (s *ToolService) UpdateToolInstance(id uint, upd ToolInstanceUpdate) error {
 	var existing database.ToolInstance
-	if err := s.db.First(&existing, id).Error; err != nil {
+	if err := s.db.Preload("ToolType").First(&existing, id).Error; err != nil {
 		return fmt.Errorf("failed to find tool instance: %w", err)
 	}
 
@@ -142,7 +142,7 @@ func (s *ToolService) UpdateToolInstance(id uint, upd ToolInstanceUpdate) error 
 		} else {
 			delete(settings, "ssh_keys")
 		}
-		database.RestoreToolSecretSettings(settings, existing.Settings)
+		database.RestoreToolSecretSettings(settings, existing.Settings, existing.ToolType.Schema)
 		updates["settings"] = settings
 	}
 
