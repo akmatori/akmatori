@@ -1466,6 +1466,21 @@ export class AgentRunner {
         break;
       }
 
+      case "entry_appended": {
+        // Model calls that no assistant message carries, recorded by pi as
+        // `usage` session entries: cache-warm requests (kind "cache_warm",
+        // during long tool calls under cacheWarming "streaming") and usage an
+        // extension adds with `pi.appendUsage()`. pi counts them in its own
+        // session stats; count each once here so `agent_runs` cost is
+        // complete. Counted from the live event, not from the entries list,
+        // for the same reason as compaction below.
+        const entry = event.entry as { type?: string; usage?: RunUsage };
+        if (entry?.type === "usage" && entry.usage) {
+          onUsage(entry.usage);
+        }
+        break;
+      }
+
       case "compaction_start": {
         const compactLine = `\n📦 Compacting context (${event.reason})...\n`;
         onOutput(compactLine);

@@ -22,7 +22,8 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   `node_modules/.bin/pi`. `pi auth check --provider <id>` / `--model <provider>/<id>` (0.84.1) is the
   fastest way to diagnose a provider or model that will not resolve
 - `tokens_used` = `turn_end` usage + `compaction_end` `result.usage` (compaction's LLM call is
-  invisible to `turn_end`); the same events also feed input/output/cacheRead/cacheWrite splits and
+  invisible to `turn_end`) + `entry_appended` entries of type `usage` (pi's cache warms, kind
+  `cache_warm`, and any `pi.appendUsage()` by an extension; #152); the same events also feed input/output/cacheRead/cacheWrite splits and
   `usage.cost.total` (SDK-computed from per-model pricing; 0 for synthesized custom specs) — sent on
   `agent_completed` as `input_tokens`/`output_tokens`/`cache_read_tokens`/`cache_write_tokens`/`cost_usd`
   and persisted per run in the API's `agent_runs` table (keyed by `run_id`; rows survive incident
