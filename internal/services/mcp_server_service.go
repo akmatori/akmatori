@@ -50,6 +50,14 @@ const MCPMaskedSecret = "********"
 // never returned by the API and are kept on update when omitted.
 var mcpSecretFields = []string{"token", "value", "access_token", "refresh_token", "client_secret"}
 
+// oauthFlowFields are the OAuth auth_config keys that only the OAuth flow
+// (sign-in, refresh, sign-out) writes. Tokens are bound to the
+// authorization server that issued them, so an edit never sets these.
+var oauthFlowFields = []string{
+	"issuer", "token_endpoint", "redirect_uri", "resource", "client_registered",
+	"access_token", "refresh_token", "token_type", "expires_at", "oauth_error",
+}
+
 // IsMCPSecretField reports whether an auth_config key holds a secret.
 func IsMCPSecretField(key string) bool {
 	// Any letter case: the gateway's JSON decoder matches keys without case.
@@ -183,6 +191,20 @@ func mergeAuth(stored database.JSONB, patch *MCPAuthPatch) database.JSONB {
 	next := database.JSONB{}
 	for k, v := range patch.Value {
 		next[k] = v
+	}
+	// Only the OAuth flow writes these: an edit that set a new token
+	// endpoint would send the stored refresh token and client there.
+	if next["type"] == "oauth" {
+		for _, k := range oauthFlowFields {
+			delete(next, k)
+		}
+		if stored != nil && stored["type"] == "oauth" {
+			for _, k := range oauthFlowFields {
+				if v, ok := stored[k]; ok {
+					next[k] = v
+				}
+			}
+		}
 	}
 	if stored != nil && stored["type"] == next["type"] {
 		for _, f := range mcpSecretFields {
@@ -349,6 +371,24 @@ var httpHeaderName = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]+$")
 
 // UpdateMCPServer applies a partial update and re-syncs the managed tool.
 func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*database.MCPServerConfig, error) {
+	// An OAuth sign-in, refresh or sign-out can write the row between the
+	// read and the save: then read again and apply the patch to that.
+	for attempt := 0; ; attempt++ {
+		config, err := s.updateMCPServerOnce(id, patch)
+		if errors.Is(err, errMCPRowMoved) {
+			if attempt < 4 {
+				continue
+			}
+			return nil, ErrMCPAuthStale
+		}
+		return config, err
+	}
+}
+
+// errMCPRowMoved: the row's AuthVersion changed after it was read.
+var errMCPRowMoved = errors.New("MCP server row changed during update")
+
+func (s *MCPServerService) updateMCPServerOnce(id uint, patch MCPServerPatch) (*database.MCPServerConfig, error) {
 	var config database.MCPServerConfig
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.First(&config, id).Error; err != nil {
@@ -356,6 +396,20 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 				return ErrMCPServerNotFound
 			}
 			return err
+		}
+		readVersion := config.AuthVersion
+		// The save writes the whole row: only if no other write moved
+		// AuthVersion since the read (a stale save would undo new tokens,
+		// or let an old sign-in match the moved server's version).
+		save := func() error {
+			res := tx.Model(&config).Where("auth_version = ?", readVersion).Select("*").Updates(&config)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return errMCPRowMoved
+			}
+			return nil
 		}
 		oldPrefix := config.NamespacePrefix
 		if patch.Name != nil {
@@ -411,7 +465,7 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 		// A legacy stdio row can still be disabled or deleted, but not
 		// re-enabled or edited into anything but a remote server.
 		if config.Transport == database.MCPServerTransportStdio && !config.Enabled && patch.URL == nil && patch.Transport == nil {
-			return tx.Save(&config).Error
+			return save()
 		}
 		// Moving off stdio: the old command fields must go.
 		if config.Transport != database.MCPServerTransportStdio {
@@ -426,7 +480,10 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 			}
 			return fmt.Errorf("validation failed: %w", err)
 		}
-		if err := tx.Save(&config).Error; err != nil {
+		if err := save(); err != nil {
+			if errors.Is(err, errMCPRowMoved) {
+				return err
+			}
 			return fmt.Errorf("failed to update MCP server config: %w", err)
 		}
 		return syncManagedTool(tx, &config, oldPrefix)

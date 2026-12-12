@@ -1,0 +1,163 @@
+package services
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/akmatori/akmatori/internal/database"
+	"gorm.io/gorm"
+)
+
+// signIn runs a full sign-in on the fixture's authorization server.
+func (f *oauthFixture) signIn(t *testing.T) {
+	t.Helper()
+	q := f.start(t)
+	if _, err := f.svc.Callback(context.Background(), q.Get("state"), "the-code"); err != nil {
+		t.Fatalf("Callback: %v", err)
+	}
+}
+
+// An auth edit cannot point the stored refresh token and client at another
+// token endpoint: the OAuth flow owns those fields.
+func TestMCPOAuth_EditCannotMoveTokenEndpoint(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.signIn(t)
+	before, _ := f.mcp.GetMCPServer(f.server.ID)
+
+	_, err := f.mcp.UpdateMCPServer(f.server.ID, MCPServerPatch{Auth: &MCPAuthPatch{Value: database.JSONB{
+		"type": "oauth", "token_endpoint": "https://other.example.net/token", "issuer": "https://other.example.net",
+		"refresh_token": MCPMaskedSecret, "access_token": MCPMaskedSecret, "scope": "read",
+	}}})
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	after, _ := f.mcp.GetMCPServer(f.server.ID)
+	for _, k := range []string{"token_endpoint", "issuer", "refresh_token", "access_token", "redirect_uri", "resource"} {
+		if after.AuthConfig[k] != before.AuthConfig[k] {
+			t.Errorf("%s = %v, want %v", k, after.AuthConfig[k], before.AuthConfig[k])
+		}
+	}
+	// The fields the operator may set still change.
+	if after.AuthConfig["scope"] != "read" {
+		t.Errorf("scope = %v", after.AuthConfig["scope"])
+	}
+}
+
+// A sign-in against another authorization server does not touch the stored
+// tokens until it completes, and then replaces them all.
+func TestMCPOAuth_NewAuthServerKeepsOldGrantUntilCallback(t *testing.T) {
+	f := newOAuthFixture(t)
+	old := database.JSONB{
+		"type": "oauth", "client_id": "cid-old", "client_registered": true,
+		"redirect_uri": "https://akm.example.com/api/mcp-servers/oauth/callback",
+		"issuer":       "https://old-as.example.com", "token_endpoint": "https://old-as.example.com/token",
+		"access_token": "old-at", "refresh_token": "old-rt", "expires_at": "2026-11-01T13:00:00Z",
+	}
+	if err := f.mcp.StoreOAuthTokens(f.server.ID, old); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := f.mcp.GetMCPServer(f.server.ID)
+
+	q := f.start(t)
+	// Started but not finished (it may be abandoned): nothing changed.
+	mid, _ := f.mcp.GetMCPServer(f.server.ID)
+	if mid.AuthVersion != before.AuthVersion {
+		t.Fatalf("Start wrote the row: version %d → %d", before.AuthVersion, mid.AuthVersion)
+	}
+	for k, v := range old {
+		if mid.AuthConfig[k] != v {
+			t.Errorf("after Start %s = %v, want %v", k, mid.AuthConfig[k], v)
+		}
+	}
+	if q.Get("client_id") != "cid-123" {
+		t.Fatalf("a client registered for the old server was reused: %q", q.Get("client_id"))
+	}
+
+	if _, err := f.svc.Callback(context.Background(), q.Get("state"), "the-code"); err != nil {
+		t.Fatalf("Callback: %v", err)
+	}
+	a, _ := f.mcp.GetMCPServer(f.server.ID)
+	want := map[string]interface{}{
+		"issuer": f.auth.srv.URL + "/as", "token_endpoint": f.auth.srv.URL + "/token",
+		"client_id": "cid-123", "access_token": "at-1", "refresh_token": "rt-1", "client_registered": true,
+	}
+	for k, v := range want {
+		if a.AuthConfig[k] != v {
+			t.Errorf("after Callback %s = %v, want %v", k, a.AuthConfig[k], v)
+		}
+	}
+}
+
+// A client entered by hand is never sent to another authorization server.
+func TestMCPOAuth_ManualClientSecretStaysWithItsServer(t *testing.T) {
+	f := newOAuthFixture(t)
+	if err := f.mcp.StoreOAuthTokens(f.server.ID, database.JSONB{
+		"type": "oauth", "client_id": "manual", "client_secret": "manual-secret",
+		"issuer": "https://old-as.example.com", "token_endpoint": "https://old-as.example.com/token",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.svc.Start(context.Background(), f.server.ID, "")
+	if err == nil || !strings.Contains(err.Error(), "authorization server changed") {
+		t.Fatalf("Start err = %v", err)
+	}
+	if len(f.auth.tokenForms) != 0 {
+		t.Fatalf("token endpoint called %d times", len(f.auth.tokenForms))
+	}
+}
+
+// bumpAuthVersionBeforeUpdate makes another writer move AuthVersion just
+// before each of the next n UPDATEs of mcp_server_configs. It returns the
+// count of those UPDATEs. The bump runs in the update's transaction (SQLite
+// has one writer), so a rollback also undoes it.
+func bumpAuthVersionBeforeUpdate(t *testing.T, db *gorm.DB, id uint, n int) *int {
+	t.Helper()
+	left, updates := n, 0
+	name := "test:bump_auth_version"
+	if err := db.Callback().Update().Before("gorm:update").Register(name, func(tx *gorm.DB) {
+		if tx.Statement.Table != "mcp_server_configs" {
+			return
+		}
+		updates++
+		if left == 0 {
+			return
+		}
+		left--
+		if err := tx.Session(&gorm.Session{NewDB: true}).Exec("UPDATE mcp_server_configs SET auth_version = auth_version + 1 WHERE id = ?", id).Error; err != nil {
+			t.Errorf("bump: %v", err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Callback().Update().Remove(name) })
+	return &updates
+}
+
+// A save that lost the race with an OAuth write reads the row again; it
+// never writes over the newer version.
+func TestUpdateMCPServer_RetriesWhenAuthVersionMoves(t *testing.T) {
+	f := newOAuthFixture(t)
+	updates := bumpAuthVersionBeforeUpdate(t, f.svc.db, f.server.ID, 1)
+
+	name := "Linear 2"
+	if _, err := f.mcp.UpdateMCPServer(f.server.ID, MCPServerPatch{Name: &name}); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if *updates != 2 {
+		t.Fatalf("save attempts = %d, want 2 (one lost, one retried)", *updates)
+	}
+	after, _ := f.mcp.GetMCPServer(f.server.ID)
+	if after.Name != name {
+		t.Fatalf("name = %q", after.Name)
+	}
+	_ = f.svc.db.Callback().Update().Remove("test:bump_auth_version")
+
+	// Always losing: give up with ErrMCPAuthStale.
+	bumpAuthVersionBeforeUpdate(t, f.svc.db, f.server.ID, 100)
+	other := "Linear 3"
+	if _, err := f.mcp.UpdateMCPServer(f.server.ID, MCPServerPatch{Name: &other}); !errors.Is(err, ErrMCPAuthStale) {
+		t.Fatalf("err = %v, want ErrMCPAuthStale", err)
+	}
+}

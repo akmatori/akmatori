@@ -81,11 +81,18 @@ point at it through a nullable `connector_id`: `tool_instances`, `alert_source_i
   public callback `/api/mcp-servers/oauth/callback` (in the JWT skip list; one-time state, 15 min,
   in memory) → tokens in auth_config, gateway reload. `RefreshDue` runs every minute (5 min lead);
   `invalid_grant` clears tokens and sets `oauth_error`. The redirect URL needs
-  `GeneralSettings.BaseURL`. Outbound OAuth HTTP refuses loopback/link-local/metadata and
+  `GeneralSettings.BaseURL`. Only the OAuth flow writes `oauthFlowFields` (issuer, token_endpoint,
+  redirect_uri, resource, client_registered, tokens, expiry, oauth_error): an auth PUT keeps the
+  stored values. A `Start` that finds another issuer or token endpoint than the stored ones, while
+  tokens are stored, writes nothing: the pending client lives in the flow, and `Callback` writes it
+  with the new tokens (old tokens are always dropped there). A hand-entered client secret is never
+  used with another authorization server (Start refuses). Outbound OAuth HTTP refuses loopback/link-local/metadata and
   redirects, and ignores `HTTP_PROXY` (through a proxy the dial check would see the proxy)
 - `mcp_server_configs.auth_version` increases on every URL or auth change. OAuth writes go through
   `StoreAuthIfVersion`: a callback only stores tokens if the version is still the one `Start`
   wrote, and refresh and sign-out only write if it did not move, so a slow refresh cannot undo a
-  sign-out and an old sign-in cannot put tokens on a changed server
+  sign-out and an old sign-in cannot put tokens on a changed server. `UpdateMCPServer` saves the
+  row only if `auth_version` is still the one it read (else it reads again, at most 5 tries, then
+  `ErrMCPAuthStale` → 409), so a settings save never writes over a newer OAuth write
 - connection tests and status go through the gateway (`MCPGatewayClient`), never from the API, so
   the same network policy applies

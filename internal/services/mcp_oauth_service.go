@@ -69,6 +69,7 @@ type oauthFlow struct {
 	resource      string
 	issuer        string
 	scope         string
+	registered    bool
 	created       time.Time
 	// version is the server's AuthVersion after Start stored the client;
 	// the callback only writes tokens while it is unchanged.
@@ -369,9 +370,18 @@ func (s *MCPOAuthService) Start(ctx context.Context, id uint, wwwAuthenticate st
 	storedRedirect, _ := stored["redirect_uri"].(string)
 	storedIssuer, _ := stored["issuer"].(string)
 	registered, _ := stored["client_registered"].(bool)
+	storedTokenEndpoint, _ := stored["token_endpoint"].(string)
+	// Another authorization server than the one the stored client and
+	// tokens belong to.
+	newServer := storedIssuer != "" && (storedIssuer != as.Issuer || storedTokenEndpoint != as.TokenEndpoint)
 	// A dynamically registered client is bound to its redirect URI and issuer.
-	if registered && (storedRedirect != redirectURI || storedIssuer != as.Issuer) {
+	if registered && (storedRedirect != redirectURI || newServer) {
 		clientID, clientSecret, authMethod = "", "", ""
+	}
+	// A client entered by hand belongs to its server: its secret never goes
+	// to another one.
+	if !registered && clientSecret != "" && newServer {
+		return "", fmt.Errorf("the authorization server changed (%s): enter the client ID and secret for the new server", as.Issuer)
 	}
 	if clientID == "" {
 		if as.RegistrationEndpoint == "" {
@@ -392,6 +402,11 @@ func (s *MCPOAuthService) Start(ctx context.Context, id uint, wwwAuthenticate st
 	}
 
 	// Remember the client (not the tokens) right away, so a retry reuses it.
+	// Not when the server has tokens from another authorization server:
+	// they stay bound to that one until this sign-in completes.
+	accessTok, _ := stored["access_token"].(string)
+	refreshTok, _ := stored["refresh_token"].(string)
+	keepPending := newServer && (accessTok != "" || refreshTok != "")
 	next := database.JSONB{}
 	for k, v := range stored {
 		next[k] = v
@@ -409,9 +424,11 @@ func (s *MCPOAuthService) Start(ctx context.Context, id uint, wwwAuthenticate st
 	next["issuer"] = as.Issuer
 	next["token_endpoint"] = as.TokenEndpoint
 	next["resource"] = resource
-	version, err := s.mcp.StoreAuthIfVersion(id, cfg.AuthVersion, next)
-	if err != nil {
-		return "", err
+	version := cfg.AuthVersion
+	if !keepPending {
+		if version, err = s.mcp.StoreAuthIfVersion(id, cfg.AuthVersion, next); err != nil {
+			return "", err
+		}
 	}
 
 	verifier := randomToken(48)
@@ -422,7 +439,7 @@ func (s *MCPOAuthService) Start(ctx context.Context, id uint, wwwAuthenticate st
 	s.flows[state] = &oauthFlow{
 		serverID: id, verifier: verifier, redirectURI: redirectURI, tokenEndpoint: as.TokenEndpoint,
 		clientID: clientID, clientSecret: clientSecret, authMethod: authMethod, resource: resource,
-		issuer: as.Issuer, scope: scope, created: s.now(), version: version,
+		issuer: as.Issuer, scope: scope, created: s.now(), version: version, registered: registered,
 	}
 	s.mu.Unlock()
 
@@ -595,11 +612,41 @@ func (s *MCPOAuthService) Callback(ctx context.Context, state, code string) (uin
 	if cfg.AuthVersion != flow.version {
 		return flow.serverID, ErrMCPAuthStale
 	}
-	if _, err := s.mcp.StoreAuthIfVersion(flow.serverID, flow.version, s.applyTokens(cfg.AuthConfig, tr)); err != nil {
+	if _, err := s.mcp.StoreAuthIfVersion(flow.serverID, flow.version, s.applyTokens(flowAuth(cfg.AuthConfig, flow), tr)); err != nil {
 		return flow.serverID, err
 	}
 	s.reloadGateway()
 	return flow.serverID, nil
+}
+
+// flowAuth is cfg with the client and authorization server of flow, and
+// without the old tokens: the new tokens replace them all, so an old refresh
+// token never stays next to another server's token endpoint.
+func flowAuth(cfg database.JSONB, flow *oauthFlow) database.JSONB {
+	next := database.JSONB{}
+	for k, v := range cfg {
+		next[k] = v
+	}
+	for _, k := range []string{"access_token", "refresh_token", "token_type", "expires_at", "oauth_error"} {
+		delete(next, k)
+	}
+	set := func(k, v string) {
+		if v == "" {
+			delete(next, k)
+		} else {
+			next[k] = v
+		}
+	}
+	next["type"] = "oauth"
+	set("client_id", flow.clientID)
+	set("client_secret", flow.clientSecret)
+	set("token_endpoint_auth_method", flow.authMethod)
+	next["client_registered"] = flow.registered
+	set("redirect_uri", flow.redirectURI)
+	set("issuer", flow.issuer)
+	set("token_endpoint", flow.tokenEndpoint)
+	set("resource", flow.resource)
+	return next
 }
 
 // Cancel drops a pending flow (the authorization server returned an
