@@ -67,7 +67,11 @@ point at it through a nullable `connector_id`: `tool_instances`, `alert_source_i
   `SyncAllManagedTools` at start); `/api/tools` PUT/DELETE on a managed instance → 409
 - `auth_config` types: `bearer` (token), `header` (header_name + value), `oauth` (tokens from the
   OAuth flow). GET masks secrets as `********`; PUT: absent = keep, null = clear, object = replace,
-  and a missing/empty/masked secret keeps the stored one when the type does not change
+  and a missing/empty/masked secret keeps the stored one when the type does not change. Stored
+  secrets never follow a URL to another origin (scheme, host, port; `SameMCPOrigin`): such a save
+  drops them (bearer/header then need the secret again, OAuth needs a new sign-in), and a
+  connection test with an overridden URL on another origin runs without them (API merge and
+  gateway `TestServer` both check)
 - OAuth (`mcp_oauth_service.go`): RFC 9728 resource metadata (WWW-Authenticate hint first) → RFC
   8414 / OIDC discovery → stored client or RFC 7591 registration → PKCE S256 + `resource` →
   public callback `/api/mcp-servers/oauth/callback` (in the JWT skip list; one-time state, 15 min,

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -65,6 +66,11 @@ func (h *ProxyHandler) TestServer(ctx context.Context, req TestServerRequest, lo
 		// a new token with no URL tests the new token against the stored URL.
 		cfg = stored
 		if req.URL != "" {
+			// Stored credentials belong to the stored server: a URL on
+			// another origin is tested without them unless new auth is given.
+			if !sameOrigin(stored.URL, req.URL) {
+				cfg.AuthConfig = nil
+			}
 			cfg.URL = req.URL
 		}
 		if len(req.AuthConfig) != 0 {
@@ -211,4 +217,29 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// sameOrigin reports whether two URLs have the same scheme, host and port
+// (default ports filled in). Unparsable URLs never match.
+func sameOrigin(a, b string) bool {
+	origin := func(raw string) (string, bool) {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Host == "" {
+			return "", false
+		}
+		scheme := strings.ToLower(u.Scheme)
+		port := u.Port()
+		if port == "" {
+			switch scheme {
+			case "https":
+				port = "443"
+			case "http":
+				port = "80"
+			}
+		}
+		return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port, true
+	}
+	oa, okA := origin(a)
+	ob, okB := origin(b)
+	return okA && okB && oa == ob
 }

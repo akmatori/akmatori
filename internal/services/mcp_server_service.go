@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -202,10 +203,74 @@ func mergeAuth(stored database.JSONB, patch *MCPAuthPatch) database.JSONB {
 }
 
 // MergeMCPAuthForTest fills masked or omitted secrets of a test auth config
-// from the stored one (same rules as an update).
-func MergeMCPAuthForTest(stored, sent database.JSONB) database.JSONB {
+// from the stored one (same rules as an update). When the test URL is on
+// another origin than the stored URL, stored secrets are never used: they
+// would go to a host they were not given for.
+func MergeMCPAuthForTest(stored, sent database.JSONB, storedURL, testURL string) database.JSONB {
+	if testURL != "" && !SameMCPOrigin(storedURL, testURL) {
+		return withoutUnsentSecrets(sent)
+	}
 	return mergeAuth(stored, &MCPAuthPatch{Value: sent})
 }
+
+// SameMCPOrigin reports whether two MCP server URLs have the same scheme,
+// host and port (default ports filled in). Unparsable URLs never match.
+func SameMCPOrigin(a, b string) bool {
+	oa, okA := mcpOrigin(a)
+	ob, okB := mcpOrigin(b)
+	return okA && okB && oa == ob
+}
+
+func mcpOrigin(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	}
+	return scheme + "://" + strings.ToLower(u.Hostname()) + ":" + port, true
+}
+
+// withoutUnsentSecrets drops secret fields that are empty or masked: there
+// is no stored value to fill them from.
+func withoutUnsentSecrets(cfg database.JSONB) database.JSONB {
+	if len(cfg) == 0 {
+		return nil
+	}
+	next := database.JSONB{}
+	for k, v := range cfg {
+		if IsMCPSecretField(k) && (v == nil || v == "" || v == MCPMaskedSecret) {
+			continue
+		}
+		next[k] = v
+	}
+	return next
+}
+
+// withoutSecrets drops every secret field (tokens, keys) and keeps the rest.
+func withoutSecrets(cfg database.JSONB) database.JSONB {
+	if len(cfg) == 0 {
+		return cfg
+	}
+	next := database.JSONB{}
+	for k, v := range cfg {
+		if !IsMCPSecretField(k) {
+			next[k] = v
+		}
+	}
+	return next
+}
+
+// errMCPSecretNotMoved explains a validation failure after a host change.
+const errMCPSecretNotMoved = "the URL moved to another host, so the stored secret was not kept: enter it again"
 
 // ValidateMCPAuth checks the shape of an auth_config.
 func ValidateMCPAuth(cfg database.JSONB) error {
@@ -265,8 +330,12 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 		if patch.Transport != nil {
 			config.Transport = database.MCPServerTransport(*patch.Transport)
 		}
+		// A URL on another origin must not inherit the stored secrets: the
+		// next connect would send them to that host.
+		originChanged := false
 		if patch.URL != nil {
 			if u := strings.TrimSpace(*patch.URL); u != config.URL {
+				originChanged = !SameMCPOrigin(config.URL, u)
 				config.URL = u
 				config.AuthVersion++
 			}
@@ -277,9 +346,19 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 			}
 			config.NamespacePrefix = *patch.NamespacePrefix
 		}
-		if patch.Auth != nil {
+		switch {
+		case patch.Auth != nil && originChanged:
+			if patch.Auth.Clear {
+				config.AuthConfig = nil
+			} else {
+				config.AuthConfig = withoutUnsentSecrets(patch.Auth.Value)
+			}
+			config.AuthVersion++
+		case patch.Auth != nil:
 			config.AuthConfig = mergeAuth(config.AuthConfig, patch.Auth)
 			config.AuthVersion++
+		case originChanged:
+			config.AuthConfig = withoutSecrets(config.AuthConfig)
 		}
 		if patch.DisabledTools != nil {
 			config.DisabledTools = database.StringList(dedupe(*patch.DisabledTools))
@@ -300,6 +379,9 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 			return fmt.Errorf("validation failed: %w", err)
 		}
 		if err := ValidateMCPAuth(config.AuthConfig); err != nil {
+			if originChanged {
+				return fmt.Errorf("validation failed: %s (%w)", errMCPSecretNotMoved, err)
+			}
 			return fmt.Errorf("validation failed: %w", err)
 		}
 		if err := tx.Save(&config).Error; err != nil {

@@ -60,11 +60,11 @@ func (m *mockCronJobManager) CreateJob(name, schedule, prompt string, channelUUI
 		return nil, m.createErr
 	}
 	row := &database.CronJob{
-		UUID:        "uuid-" + name,
-		Name:        name,
-		Schedule:    schedule,
-		Prompt:      prompt,
-		Enabled:     enabled,
+		UUID:         "uuid-" + name,
+		Name:         name,
+		Schedule:     schedule,
+		Prompt:       prompt,
+		Enabled:      enabled,
 		PostResults:  postResults,
 		ToolsEnabled: tools.ToolsEnabled,
 		BuiltinTools: database.StringList(tools.BuiltinTools),
