@@ -40,6 +40,10 @@ var reservedAuthHeaders = map[string]bool{
 	"Transfer-Encoding":    true,
 	"Mcp-Session-Id":       true,
 	"Mcp-Protocol-Version": true,
+	// Stateless revision (2026-07-28) request headers; Mcp-Param-* is
+	// checked by prefix.
+	"Mcp-Method": true,
+	"Mcp-Name":   true,
 }
 
 // parseAuthConfig turns the stored auth_config JSON into a header. Supported:
@@ -83,7 +87,7 @@ func parseAuthConfig(raw json.RawMessage) (*authHeader, error) {
 		if !validHeaderName(name) {
 			return nil, fmt.Errorf("auth_config: invalid header_name %q", cfg.HeaderName)
 		}
-		if reservedAuthHeaders[name] {
+		if reservedAuthHeaders[name] || strings.HasPrefix(name, "Mcp-Param-") {
 			return nil, fmt.Errorf("auth_config: header %q cannot be used for auth", name)
 		}
 		if cfg.Value == "" {
