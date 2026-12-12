@@ -1699,7 +1699,12 @@ describe("AgentRunner", () => {
               usage: { totalTokens: 40_001, input: 1, output: 0, cacheRead: 40_000, cacheWrite: 0, cost: { total: 0.012 } },
             },
           });
-          // Other entries (messages, labels) carry no usage to count.
+          // Other entries add nothing: a compaction entry carries usage too,
+          // but compaction is counted from compaction_end only.
+          sub({
+            type: "entry_appended",
+            entry: { type: "compaction", summary: "s", firstKeptEntryId: "e1", tokensBefore: 9000, usage: { totalTokens: 999, cost: { total: 1 } } },
+          });
           sub({ type: "entry_appended", entry: { type: "label", targetId: "e1", label: "x" } });
           sub({ type: "entry_appended", entry: { type: "message", message: { role: "user", content: "hi" } } });
         }
