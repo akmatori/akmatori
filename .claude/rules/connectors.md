@@ -82,15 +82,19 @@ point at it through a nullable `connector_id`: `tool_instances`, `alert_source_i
   in memory) → tokens in auth_config, gateway reload. `RefreshDue` runs every minute (5 min lead);
   `invalid_grant` clears tokens and sets `oauth_error`. The redirect URL needs
   `GeneralSettings.BaseURL`. Only the OAuth flow writes `oauthFlowFields` (issuer, token_endpoint,
-  redirect_uri, resource, client_registered, tokens, expiry, oauth_error): an auth PUT keeps the
-  stored values. A `Start` that finds another issuer or token endpoint than the stored ones, while
-  tokens are stored, writes nothing: the pending client lives in the flow, and `Callback` writes it
-  with the new tokens (old tokens are always dropped there). A hand-entered client secret is never
-  used with another authorization server (Start refuses). Outbound OAuth HTTP refuses loopback/link-local/metadata and
-  redirects, and ignores `HTTP_PROXY` (through a proxy the dial check would see the proxy)
+  redirect_uri, resource, client_registered, tokens, expiry, oauth_error): create and auth PUT drop
+  them from the input, and a PUT keeps the stored ones. A PUT with a new client ID or secret drops
+  the grant and the server binding. `Start` writes nothing (the client of a sign-in lives in the
+  pending flow; a retry registers again); `Callback` writes the whole client tuple with the new
+  tokens and drops all old tokens. Stored issuer and token endpoint are each compared with the
+  discovered ones: a hand-entered client secret is never used with another server (Start refuses).
+  The WWW-Authenticate metadata hint is used only on the server's origin; resource metadata whose
+  `resource` is not the server URL or a parent path stops the sign-in. An OAuth token is for its
+  MCP URL: any URL change drops it, and a test of another URL (API and gateway) runs without it.
+  Outbound OAuth HTTP refuses loopback/link-local/metadata and redirects, and ignores `HTTP_PROXY` (through a proxy the dial check would see the proxy)
 - `mcp_server_configs.auth_version` increases on every URL or auth change. OAuth writes go through
   `StoreAuthIfVersion`: a callback only stores tokens if the version is still the one `Start`
-  wrote, and refresh and sign-out only write if it did not move, so a slow refresh cannot undo a
+  read, and refresh and sign-out only write if it did not move, so a slow refresh cannot undo a
   sign-out and an old sign-in cannot put tokens on a changed server. `UpdateMCPServer` saves the
   row only if `auth_version` is still the one it read (else it reads again, at most 5 tries, then
   `ErrMCPAuthStale` → 409), so a settings save never writes over a newer OAuth write

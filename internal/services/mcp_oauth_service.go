@@ -71,7 +71,7 @@ type oauthFlow struct {
 	scope         string
 	registered    bool
 	created       time.Time
-	// version is the server's AuthVersion after Start stored the client;
+	// version is the server's AuthVersion when Start read it;
 	// the callback only writes tokens while it is unchanged.
 	version int
 }
@@ -210,7 +210,9 @@ func wellKnown(u *url.URL, name string) string {
 // The server's WWW-Authenticate resource_metadata hint wins when present.
 func (s *MCPOAuthService) discoverResource(ctx context.Context, serverURL *url.URL, hint string) (*resourceMetadata, error) {
 	candidates := []string{}
-	if hint != "" {
+	// The hint comes with the connection test result: use it only on the
+	// server's own origin, so it cannot pick another authorization server.
+	if hint != "" && SameMCPOrigin(hint, serverURL.String()) {
 		candidates = append(candidates, hint)
 	}
 	candidates = append(candidates, wellKnown(serverURL, "oauth-protected-resource"))
@@ -225,6 +227,9 @@ func (s *MCPOAuthService) discoverResource(ctx context.Context, serverURL *url.U
 			continue
 		}
 		if len(md.AuthorizationServers) > 0 {
+			if md.Resource != "" && !resourceCovers(md.Resource, serverURL) {
+				return nil, fmt.Errorf("%w: it is for %q, not for this server's URL", errResourceMismatch, md.Resource)
+			}
 			return &md, nil
 		}
 		lastErr = fmt.Errorf("%s lists no authorization_servers", c)
@@ -233,6 +238,23 @@ func (s *MCPOAuthService) discoverResource(ctx context.Context, serverURL *url.U
 		lastErr = errors.New("no protected resource metadata")
 	}
 	return nil, lastErr
+}
+
+// errResourceMismatch: the protected resource metadata is for another
+// resource. Start stops instead of falling back to the server origin.
+var errResourceMismatch = errors.New("the protected resource metadata does not match this server")
+
+// resourceCovers reports whether resource (from protected resource
+// metadata) is the server URL or a parent of it on the same origin: a token
+// for it is meant for this server.
+func resourceCovers(resource string, serverURL *url.URL) bool {
+	r, err := url.Parse(resource)
+	if err != nil || !SameMCPOrigin(resource, serverURL.String()) {
+		return false
+	}
+	rp := strings.TrimRight(r.Path, "/")
+	sp := strings.TrimRight(serverURL.Path, "/")
+	return rp == "" || sp == rp || strings.HasPrefix(sp, rp+"/")
 }
 
 // discoverAS reads the authorization server metadata of issuer.
@@ -340,7 +362,11 @@ func (s *MCPOAuthService) Start(ctx context.Context, id uint, wwwAuthenticate st
 	resource := strings.TrimRight(cfg.URL, "/")
 	issuer := serverURL.Scheme + "://" + serverURL.Host
 	var scopes []string
-	if md, err := s.discoverResource(ctx, serverURL, resourceMetadataHint(wwwAuthenticate)); err == nil && md != nil && len(md.AuthorizationServers) > 0 {
+	md, err := s.discoverResource(ctx, serverURL, resourceMetadataHint(wwwAuthenticate))
+	if errors.Is(err, errResourceMismatch) {
+		return "", err
+	}
+	if err == nil && md != nil && len(md.AuthorizationServers) > 0 {
 		issuer = md.AuthorizationServers[0]
 		if md.Resource != "" {
 			resource = md.Resource
@@ -373,7 +399,8 @@ func (s *MCPOAuthService) Start(ctx context.Context, id uint, wwwAuthenticate st
 	storedTokenEndpoint, _ := stored["token_endpoint"].(string)
 	// Another authorization server than the one the stored client and
 	// tokens belong to.
-	newServer := storedIssuer != "" && (storedIssuer != as.Issuer || storedTokenEndpoint != as.TokenEndpoint)
+	newServer := (storedIssuer != "" && storedIssuer != as.Issuer) ||
+		(storedTokenEndpoint != "" && storedTokenEndpoint != as.TokenEndpoint)
 	// A dynamically registered client is bound to its redirect URI and issuer.
 	if registered && (storedRedirect != redirectURI || newServer) {
 		clientID, clientSecret, authMethod = "", "", ""
@@ -401,35 +428,11 @@ func (s *MCPOAuthService) Start(ctx context.Context, id uint, wwwAuthenticate st
 		scope = strings.Join(scopes, " ")
 	}
 
-	// Remember the client (not the tokens) right away, so a retry reuses it.
-	// Not when the server has tokens from another authorization server:
-	// they stay bound to that one until this sign-in completes.
-	accessTok, _ := stored["access_token"].(string)
-	refreshTok, _ := stored["refresh_token"].(string)
-	keepPending := newServer && (accessTok != "" || refreshTok != "")
-	next := database.JSONB{}
-	for k, v := range stored {
-		next[k] = v
-	}
-	next["type"] = "oauth"
-	next["client_id"] = clientID
-	if clientSecret != "" {
-		next["client_secret"] = clientSecret
-	}
-	if authMethod != "" {
-		next["token_endpoint_auth_method"] = authMethod
-	}
-	next["client_registered"] = registered
-	next["redirect_uri"] = redirectURI
-	next["issuer"] = as.Issuer
-	next["token_endpoint"] = as.TokenEndpoint
-	next["resource"] = resource
+	// Start writes nothing: the client and server of this sign-in live in
+	// the pending flow until Callback stores them with the new tokens, so
+	// the stored grant and a new client are never mixed (an abandoned
+	// sign-in changes nothing; a retry registers a client again).
 	version := cfg.AuthVersion
-	if !keepPending {
-		if version, err = s.mcp.StoreAuthIfVersion(id, cfg.AuthVersion, next); err != nil {
-			return "", err
-		}
-	}
 
 	verifier := randomToken(48)
 	sum := sha256.Sum256([]byte(verifier))

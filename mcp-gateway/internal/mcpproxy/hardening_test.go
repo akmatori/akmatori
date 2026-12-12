@@ -895,6 +895,32 @@ func TestTestServer_StoredAuthStaysOnItsOrigin(t *testing.T) {
 	}
 }
 
+// An OAuth token is for its MCP resource: another path on the same host is
+// tested without it.
+func TestTestServer_OAuthTokenStaysOnItsResource(t *testing.T) {
+	other := &fakeMCP{tools: []mcp.Tool{{Name: "b"}}}
+	srv := newFakeServer(t, other)
+	h := NewProxyHandler(realPool(t), nil)
+	defer h.Stop()
+	lookup := func(context.Context, uint) (MCPServerConfig, error) {
+		return MCPServerConfig{Transport: TransportHTTP, URL: srv.URL + "/tenant-a", AuthConfig: json.RawMessage(`{"type":"oauth","access_token":"stored"}`)}, nil
+	}
+	id := uint(5)
+	h.TestServer(context.Background(), TestServerRequest{ID: &id, URL: srv.URL + "/tenant-b"}, lookup)
+	h.TestServer(context.Background(), TestServerRequest{ID: &id, URL: srv.URL + "/tenant-a/"}, lookup)
+	other.mu.Lock()
+	var tokens []string
+	for _, r := range other.requests {
+		if r.method == "initialize" {
+			tokens = append(tokens, r.headers.Get("Authorization"))
+		}
+	}
+	other.mu.Unlock()
+	if strings.Join(tokens, ",") != ",Bearer stored" {
+		t.Fatalf("auth sent = %q, want none for the other path, then the stored token", tokens)
+	}
+}
+
 func TestSameOrigin(t *testing.T) {
 	cases := []struct {
 		a, b string

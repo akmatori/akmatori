@@ -74,6 +74,11 @@ func (h *ProxyHandler) TestServer(ctx context.Context, req TestServerRequest, lo
 			if !sameOrigin(stored.URL, req.URL) {
 				cfg.AuthConfig = nil
 			}
+			// An OAuth token is for its MCP resource (URL): another path,
+			// even on the same host, is tested without it.
+			if isOAuthConfig(stored.AuthConfig) && !sameResource(stored.URL, req.URL) {
+				cfg.AuthConfig = nil
+			}
 			cfg.URL = req.URL
 		}
 		if len(req.AuthConfig) != 0 {
@@ -220,6 +225,26 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// isOAuthConfig reports whether an auth_config is of type oauth.
+func isOAuthConfig(raw json.RawMessage) bool {
+	var v struct {
+		Type string `json:"type"`
+	}
+	return json.Unmarshal(raw, &v) == nil && strings.EqualFold(strings.TrimSpace(v.Type), "oauth")
+}
+
+// sameResource reports whether two MCP URLs name the same resource: same
+// origin and the same path (a trailing slash ignored). Same rule as the
+// API's sameMCPResource.
+func sameResource(a, b string) bool {
+	if !sameOrigin(a, b) {
+		return false
+	}
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	return errA == nil && errB == nil && strings.TrimRight(ua.EscapedPath(), "/") == strings.TrimRight(ub.EscapedPath(), "/") && ua.RawQuery == ub.RawQuery
 }
 
 // sameOrigin reports whether two URLs have the same scheme, host and port

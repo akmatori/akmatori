@@ -30,6 +30,8 @@ type fakeAuthServer struct {
 	tokenForms    []url.Values
 	registrations int
 	refreshFails  bool
+	noRefresh     bool // the code exchange returns no refresh token
+	prmResource   string
 }
 
 func newFakeAuthServer(t *testing.T) *fakeAuthServer {
@@ -45,8 +47,12 @@ func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 			_, _ = w.Write([]byte(`{}`))
 			return
 		}
+		resource := f.srv.URL + "/mcp"
+		if f.prmResource != "" {
+			resource = f.prmResource
+		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"resource":              f.srv.URL + "/mcp",
+			"resource":              resource,
 			"authorization_servers": []string{f.srv.URL + "/as"},
 			"scopes_supported":      []string{"read", "write"},
 		})
@@ -95,9 +101,13 @@ func newFakeAuthServer(t *testing.T) *fakeAuthServer {
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": "invalid_grant", "error_description": "bad code or verifier"})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			resp := map[string]interface{}{
 				"access_token": "at-1", "refresh_token": "rt-1", "token_type": "Bearer", "expires_in": 3600, "scope": "read",
-			})
+			}
+			if f.noRefresh {
+				delete(resp, "refresh_token")
+			}
+			_ = json.NewEncoder(w).Encode(resp)
 		case "refresh_token":
 			if refreshFails || r.PostForm.Get("refresh_token") != "rt-1" {
 				w.WriteHeader(http.StatusBadRequest)
@@ -183,9 +193,9 @@ func TestMCPOAuth_HappyPath(t *testing.T) {
 		t.Fatalf("missing state or challenge: %v", q)
 	}
 
-	// The client registration is stored right away (no tokens yet).
+	// Start writes nothing: the client is stored with the tokens.
 	stored, _ := f.mcp.GetMCPServer(f.server.ID)
-	if stored.AuthConfig["client_id"] != "cid-123" || stored.AuthConfig["type"] != "oauth" || stored.AuthConfig["access_token"] != nil {
+	if len(stored.AuthConfig) != 0 {
 		t.Fatalf("auth after Start = %v", stored.AuthConfig)
 	}
 
@@ -195,7 +205,7 @@ func TestMCPOAuth_HappyPath(t *testing.T) {
 	}
 	stored, _ = f.mcp.GetMCPServer(f.server.ID)
 	a := stored.AuthConfig
-	if a["access_token"] != "at-1" || a["refresh_token"] != "rt-1" || a["scope"] != "read" || a["token_type"] != "Bearer" {
+	if a["access_token"] != "at-1" || a["refresh_token"] != "rt-1" || a["scope"] != "read" || a["token_type"] != "Bearer" || a["client_id"] != "cid-123" || a["client_registered"] != true {
 		t.Fatalf("tokens not stored: %v", a)
 	}
 	if a["expires_at"] != f.now.Add(time.Hour).Format(time.RFC3339) {

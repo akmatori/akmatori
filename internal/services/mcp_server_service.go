@@ -58,6 +58,63 @@ var oauthFlowFields = []string{
 	"access_token", "refresh_token", "token_type", "expires_at", "oauth_error",
 }
 
+// withoutOAuthFlowFields drops oauthFlowFields from an OAuth config that
+// came from an operator (create, update): only the OAuth flow writes them.
+func withoutOAuthFlowFields(cfg database.JSONB) database.JSONB {
+	if cfg == nil || cfg["type"] != "oauth" {
+		return cfg
+	}
+	next := database.JSONB{}
+	for k, v := range cfg {
+		next[k] = v
+	}
+	for _, k := range oauthFlowFields {
+		delete(next, k)
+	}
+	return next
+}
+
+func isOAuthFlowField(k string) bool {
+	for _, f := range oauthFlowFields {
+		if f == k {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutOAuthGrant drops the tokens of an OAuth config and keeps the
+// client and its server binding.
+func withoutOAuthGrant(cfg database.JSONB) database.JSONB {
+	if cfg == nil || cfg["type"] != "oauth" {
+		return cfg
+	}
+	next := database.JSONB{}
+	for k, v := range cfg {
+		next[k] = v
+	}
+	for _, k := range []string{"access_token", "refresh_token", "token_type", "expires_at", "oauth_error", "resource"} {
+		delete(next, k)
+	}
+	return next
+}
+
+// oauthClientChanged reports whether an OAuth patch sets another client ID
+// or a new client secret.
+func oauthClientChanged(stored, patch database.JSONB) bool {
+	if id, ok := patch["client_id"].(string); ok && id != "" {
+		if old, _ := stored["client_id"].(string); id != old {
+			return true
+		}
+	}
+	if sec, ok := patch["client_secret"].(string); ok && sec != "" && sec != MCPMaskedSecret {
+		if old, _ := stored["client_secret"].(string); sec != old {
+			return true
+		}
+	}
+	return false
+}
+
 // IsMCPSecretField reports whether an auth_config key holds a secret.
 func IsMCPSecretField(key string) bool {
 	// Any letter case: the gateway's JSON decoder matches keys without case.
@@ -141,6 +198,8 @@ func (s *MCPServerService) CreateMCPServer(config *database.MCPServerConfig) (*d
 	if config.Transport == "" {
 		config.Transport = database.MCPServerTransportHTTP
 	}
+	// OAuth tokens and their server binding come only from the sign-in.
+	config.AuthConfig = withoutOAuthFlowFields(config.AuthConfig)
 	err := s.db.Transaction(func(tx *gorm.DB) error {
 		if config.NamespacePrefix == "" {
 			config.NamespacePrefix = s.uniqueNamespace(tx, DefaultMCPNamespace(config.Name))
@@ -194,15 +253,30 @@ func mergeAuth(stored database.JSONB, patch *MCPAuthPatch) database.JSONB {
 	}
 	// Only the OAuth flow writes these: an edit that set a new token
 	// endpoint would send the stored refresh token and client there.
-	if next["type"] == "oauth" {
-		for _, k := range oauthFlowFields {
-			delete(next, k)
-		}
-		if stored != nil && stored["type"] == "oauth" {
-			for _, k := range oauthFlowFields {
-				if v, ok := stored[k]; ok {
+	next = withoutOAuthFlowFields(next)
+	if next["type"] == "oauth" && stored != nil && stored["type"] == "oauth" {
+		if oauthClientChanged(stored, next) {
+			// A new client: the stored grant and its server binding belong
+			// to the old one, and the old secret is not for a new ID.
+			for k, v := range stored {
+				if _, ok := next[k]; !ok && !IsMCPSecretField(k) && !isOAuthFlowField(k) {
 					next[k] = v
 				}
+			}
+			if v, _ := next["client_secret"].(string); v == "" || v == MCPMaskedSecret {
+				delete(next, "client_secret")
+				if next["client_id"] == stored["client_id"] {
+					if old, ok := stored["client_secret"]; ok {
+						next["client_secret"] = old
+					}
+				}
+			}
+			next["client_registered"] = false
+			return next
+		}
+		for _, k := range oauthFlowFields {
+			if v, ok := stored[k]; ok {
+				next[k] = v
 			}
 		}
 	}
@@ -233,6 +307,11 @@ func mergeAuth(stored database.JSONB, patch *MCPAuthPatch) database.JSONB {
 // another origin than the stored URL, stored secrets are never used: they
 // would go to a host they were not given for.
 func MergeMCPAuthForTest(stored, sent database.JSONB, storedURL, testURL string) database.JSONB {
+	// An OAuth token is for its MCP resource (URL): a test of another URL,
+	// even on the same host, runs without it.
+	if t, _ := sent["type"].(string); t == "oauth" && testURL != "" && !sameMCPResource(storedURL, testURL) {
+		return nil
+	}
 	if testURL != "" && !SameMCPOrigin(storedURL, testURL) {
 		next := withoutUnsentSecrets(sent)
 		// OAuth with no new access token: test without auth, so the
@@ -245,6 +324,17 @@ func MergeMCPAuthForTest(stored, sent database.JSONB, storedURL, testURL string)
 		return next
 	}
 	return mergeAuth(stored, &MCPAuthPatch{Value: sent})
+}
+
+// sameMCPResource reports whether two MCP URLs name the same resource:
+// same origin and the same path (a trailing slash ignored).
+func sameMCPResource(a, b string) bool {
+	if !SameMCPOrigin(a, b) {
+		return false
+	}
+	ua, errA := url.Parse(strings.TrimSpace(a))
+	ub, errB := url.Parse(strings.TrimSpace(b))
+	return errA == nil && errB == nil && strings.TrimRight(ua.EscapedPath(), "/") == strings.TrimRight(ub.EscapedPath(), "/") && ua.RawQuery == ub.RawQuery
 }
 
 // SameMCPOrigin reports whether two MCP server URLs have the same scheme,
@@ -428,9 +518,10 @@ func (s *MCPServerService) updateMCPServerOnce(id uint, patch MCPServerPatch) (*
 		}
 		// A URL on another origin must not inherit the stored secrets: the
 		// next connect would send them to that host.
-		originChanged := false
+		originChanged, urlChanged := false, false
 		if patch.URL != nil {
 			if u := strings.TrimSpace(*patch.URL); u != config.URL {
+				urlChanged = true
 				originChanged = !SameMCPOrigin(config.URL, u)
 				config.URL = u
 				config.AuthVersion++
@@ -447,7 +538,7 @@ func (s *MCPServerService) updateMCPServerOnce(id uint, patch MCPServerPatch) (*
 			if patch.Auth.Clear {
 				config.AuthConfig = nil
 			} else {
-				config.AuthConfig = withoutUnsentSecrets(patch.Auth.Value)
+				config.AuthConfig = withoutOAuthFlowFields(withoutUnsentSecrets(patch.Auth.Value))
 			}
 			config.AuthVersion++
 		case patch.Auth != nil:
@@ -455,6 +546,11 @@ func (s *MCPServerService) updateMCPServerOnce(id uint, patch MCPServerPatch) (*
 			config.AuthVersion++
 		case originChanged:
 			config.AuthConfig = withoutSecrets(config.AuthConfig)
+		}
+		// An OAuth access token is issued for one MCP resource (its URL):
+		// another path on the same host may be another server.
+		if urlChanged {
+			config.AuthConfig = withoutOAuthGrant(config.AuthConfig)
 		}
 		if patch.DisabledTools != nil {
 			config.DisabledTools = database.StringList(dedupe(*patch.DisabledTools))

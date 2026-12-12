@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -159,5 +160,149 @@ func TestUpdateMCPServer_RetriesWhenAuthVersionMoves(t *testing.T) {
 	other := "Linear 3"
 	if _, err := f.mcp.UpdateMCPServer(f.server.ID, MCPServerPatch{Name: &other}); !errors.Is(err, ErrMCPAuthStale) {
 		t.Fatalf("err = %v, want ErrMCPAuthStale", err)
+	}
+}
+
+// A new registration replaces the whole client: the secret of the old
+// server's client never stays next to the new public client, and old tokens
+// never survive a token response without a refresh token.
+func TestMCPOAuth_CallbackReplacesWholeClientAndGrant(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.auth.noRefresh = true
+	if err := f.mcp.StoreOAuthTokens(f.server.ID, database.JSONB{
+		"type": "oauth", "client_id": "cid-old", "client_secret": "old-secret", "client_registered": true,
+		"token_endpoint_auth_method": "client_secret_post",
+		"redirect_uri":               "https://akm.example.com/api/mcp-servers/oauth/callback",
+		"issuer":                     "https://old-as.example.com", "token_endpoint": "https://old-as.example.com/token",
+		"refresh_token": "old-rt", "expires_at": "2026-11-01T13:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// An abandoned sign-in, then a retry.
+	f.start(t)
+	f.signIn(t)
+	a, _ := f.mcp.GetMCPServer(f.server.ID)
+	for _, k := range []string{"client_secret", "token_endpoint_auth_method", "refresh_token"} {
+		if v, ok := a.AuthConfig[k]; ok {
+			t.Errorf("%s = %v survived the new sign-in", k, v)
+		}
+	}
+	if a.AuthConfig["client_id"] != "cid-123" || a.AuthConfig["access_token"] != "at-1" {
+		t.Fatalf("auth = %v", a.AuthConfig)
+	}
+	for _, form := range f.auth.tokenForms {
+		if form.Get("client_secret") != "" {
+			t.Fatalf("a client secret went to the new token endpoint: %v", form)
+		}
+	}
+}
+
+// A new client ID or secret drops the stored grant and its server binding:
+// the refresher never sends a new secret to the old token endpoint.
+func TestMCPOAuth_NewClientDropsGrant(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.signIn(t)
+	_, err := f.mcp.UpdateMCPServer(f.server.ID, MCPServerPatch{Auth: &MCPAuthPatch{Value: database.JSONB{
+		"type": "oauth", "client_id": "manual", "client_secret": "manual-secret",
+		"access_token": MCPMaskedSecret, "refresh_token": MCPMaskedSecret,
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := f.mcp.GetMCPServer(f.server.ID)
+	for _, k := range []string{"access_token", "refresh_token", "expires_at", "issuer", "token_endpoint"} {
+		if v, ok := a.AuthConfig[k]; ok {
+			t.Errorf("%s = %v kept after a client change", k, v)
+		}
+	}
+	if a.AuthConfig["client_id"] != "manual" || a.AuthConfig["client_secret"] != "manual-secret" || a.AuthConfig["client_registered"] != false {
+		t.Fatalf("auth = %v", a.AuthConfig)
+	}
+}
+
+// The same client ID with masked secrets keeps the client and the grant.
+func TestMCPOAuth_UnchangedClientKeepsGrant(t *testing.T) {
+	f2 := newOAuthFixture(t)
+	f2.signIn(t)
+	before, _ := f2.mcp.GetMCPServer(f2.server.ID)
+	if _, err := f2.mcp.UpdateMCPServer(f2.server.ID, MCPServerPatch{Auth: &MCPAuthPatch{Value: database.JSONB{
+		"type": "oauth", "client_id": "cid-123", "access_token": MCPMaskedSecret, "refresh_token": MCPMaskedSecret, "scope": "read",
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := f2.mcp.GetMCPServer(f2.server.ID)
+	if after.AuthConfig["refresh_token"] != before.AuthConfig["refresh_token"] || after.AuthConfig["token_endpoint"] != before.AuthConfig["token_endpoint"] {
+		t.Fatalf("grant lost on an unchanged client: %v", after.AuthConfig)
+	}
+}
+
+// A stored token endpoint counts on its own: a row with no issuer still
+// keeps a hand-entered secret away from another token endpoint.
+func TestMCPOAuth_StoredTokenEndpointWithoutIssuer(t *testing.T) {
+	f := newOAuthFixture(t)
+	if err := f.mcp.StoreOAuthTokens(f.server.ID, database.JSONB{
+		"type": "oauth", "client_id": "manual", "client_secret": "s",
+		"token_endpoint": "https://old-as.example.com/token", "refresh_token": "old-rt",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Start(context.Background(), f.server.ID, ""); err == nil || !strings.Contains(err.Error(), "authorization server changed") {
+		t.Fatalf("Start err = %v", err)
+	}
+}
+
+// Create and URL changes never keep OAuth flow fields from the operator,
+// and another path on the same host drops the grant.
+func TestMCPServer_OAuthFlowFieldsOnCreateAndURLChange(t *testing.T) {
+	f := newOAuthFixture(t)
+	created, err := f.mcp.CreateMCPServer(&database.MCPServerConfig{Name: "Copied", URL: "https://copy.example.com/mcp", AuthConfig: database.JSONB{
+		"type": "oauth", "client_id": "c", "refresh_token": "rt", "token_endpoint": "https://other.example.net/token",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := created.AuthConfig["refresh_token"]; ok || created.AuthConfig["token_endpoint"] != nil || created.AuthConfig["client_id"] != "c" {
+		t.Fatalf("created auth = %v", created.AuthConfig)
+	}
+
+	f.signIn(t)
+	moved := f.auth.srv.URL + "/tenant-b/mcp"
+	if _, err := f.mcp.UpdateMCPServer(f.server.ID, MCPServerPatch{URL: &moved}); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := f.mcp.GetMCPServer(f.server.ID)
+	if _, ok := a.AuthConfig["access_token"]; ok {
+		t.Fatalf("OAuth token kept for another path: %v", a.AuthConfig)
+	}
+	if a.AuthConfig["client_id"] != "cid-123" {
+		t.Fatalf("client lost on a same-host move: %v", a.AuthConfig)
+	}
+
+	// A connection test of another path runs without the OAuth token.
+	stored := database.JSONB{"type": "oauth", "access_token": "at"}
+	if got := MergeMCPAuthForTest(stored, database.JSONB{"type": "oauth", "access_token": MCPMaskedSecret}, "https://h.example.com/a", "https://h.example.com/b"); got != nil {
+		t.Fatalf("test auth for another path = %v", got)
+	}
+	if got := MergeMCPAuthForTest(stored, database.JSONB{"type": "oauth", "access_token": MCPMaskedSecret}, "https://h.example.com/a", "https://h.example.com/a/"); got["access_token"] != "at" {
+		t.Fatalf("test auth for the same resource = %v", got)
+	}
+}
+
+// Protected resource metadata for another resource is refused, and a
+// discovery hint on another origin is not used.
+func TestMCPOAuth_ResourceMetadataMustCoverServer(t *testing.T) {
+	f := newOAuthFixture(t)
+	f.auth.prmResource = f.auth.srv.URL + "/other"
+	hint := `Bearer resource_metadata="` + f.auth.srv.URL + `/.well-known/oauth-protected-resource/mcp"`
+	if _, err := f.svc.Start(context.Background(), f.server.ID, hint); err == nil || !errors.Is(err, errResourceMismatch) {
+		t.Fatalf("Start err = %v", err)
+	}
+	f.auth.prmResource = f.auth.srv.URL
+	if _, err := f.svc.Start(context.Background(), f.server.ID, hint); err != nil {
+		t.Fatalf("parent resource refused: %v", err)
+	}
+	u, _ := url.Parse(f.auth.srv.URL + "/mcp")
+	if resourceCovers("https://evil.example.net/mcp", u) || resourceCovers(f.auth.srv.URL+"/mc", u) || !resourceCovers(f.auth.srv.URL+"/mcp/", u) {
+		t.Fatal("resourceCovers")
 	}
 }
