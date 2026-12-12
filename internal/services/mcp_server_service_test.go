@@ -340,9 +340,58 @@ func TestMergeAuth_Rules(t *testing.T) {
 		t.Errorf("empty token kept: %v", got)
 	}
 	// Test helper uses the same rules.
-	got = MergeMCPAuthForTest(database.JSONB{"type": "bearer", "token": "real"}, database.JSONB{"type": "bearer", "token": MCPMaskedSecret})
+	got = MergeMCPAuthForTest(database.JSONB{"type": "bearer", "token": "real"}, database.JSONB{"type": "bearer", "token": MCPMaskedSecret}, "https://mcp.example.com/mcp", "https://mcp.example.com/v2")
 	if got["token"] != "real" {
 		t.Errorf("MergeMCPAuthForTest = %v", got)
+	}
+	// A test URL on another origin never gets the stored secret.
+	got = MergeMCPAuthForTest(database.JSONB{"type": "bearer", "token": "real"}, database.JSONB{"type": "bearer", "token": MCPMaskedSecret}, "https://mcp.example.com/mcp", "https://attacker.example.net/mcp")
+	if _, ok := got["token"]; ok {
+		t.Errorf("stored secret merged for another origin: %v", got)
+	}
+	// OAuth on another origin with no new token: no auth at all, so the
+	// probe reaches the server and gets its sign-in challenge.
+	got = MergeMCPAuthForTest(database.JSONB{"type": "oauth", "access_token": "real"}, database.JSONB{"type": "oauth", "access_token": MCPMaskedSecret}, "https://mcp.example.com/mcp", "https://other.example.net/mcp")
+	if got != nil {
+		t.Errorf("cross-origin OAuth test auth = %v, want nil", got)
+	}
+}
+
+func TestSameMCPOrigin(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"https://mcp.example.com/mcp", "https://MCP.example.com:443/other", true},
+		{"http://h:80/a", "http://h/b", true},
+		{"https://h:0443/a", "https://h/b", true},
+		{"https://[2001:db8::1]/mcp", "https://[2001:0db8:0:0:0:0:0:1]:443/x", true},
+		{"https://xn--bcher-kva.example/mcp", "https://xn--bcher-kva.example/other", true},
+		{"https://b\u00fccher.example/mcp", "https://b\u00fccher.example/mcp", true},
+		// Go folds U+0130 to "i", but IDNA gives another host.
+		{"https://\u0130.example.com/mcp", "https://i.example.com/mcp", false},
+		{"https://B\u00dcCHER.example/mcp", "https://b\u00fccher.example/mcp", false},
+		{"https://mcp.example.com/mcp", "https://evil.example.com/mcp", false},
+		{"https://h/mcp", "http://h/mcp", false},
+		{"https://h:8443/mcp", "https://h/mcp", false},
+		{"https://h:99999/mcp", "https://h:99999/x", false},
+		{"https://h/mcp", "not a url", false},
+	}
+	for _, c := range cases {
+		if got := SameMCPOrigin(c.a, c.b); got != c.want {
+			t.Errorf("SameMCPOrigin(%q, %q) = %v", c.a, c.b, got)
+		}
+	}
+}
+
+func TestIsMCPSecretFieldAnyCase(t *testing.T) {
+	for _, k := range []string{"token", "TOKEN", "Access_Token", "refresh_token", "CLIENT_SECRET", "value"} {
+		if !IsMCPSecretField(k) {
+			t.Errorf("%q not a secret field", k)
+		}
+	}
+	if IsMCPSecretField("header_name") || IsMCPSecretField("type") {
+		t.Error("non-secret field reported as secret")
 	}
 }
 
@@ -526,5 +575,66 @@ func seedHTTPConnector(t *testing.T, db *gorm.DB, toolTypeName string) {
 		Enabled: true,
 	}).Error; err != nil {
 		t.Fatalf("failed to seed HTTP connector: %v", err)
+	}
+}
+
+// Saving a URL on another origin must not keep the stored secrets: the next
+// connect would send them to that host.
+func TestUpdateMCPServer_URLOriginChangeDropsStoredSecrets(t *testing.T) {
+	db := setupMCPServerTestDB(t)
+	svc := NewMCPServerServiceWithDB(db)
+	cfg := validMCPServerConfig()
+	cfg.URL = "https://mcp.example.com/mcp"
+	cfg.AuthConfig = database.JSONB{"type": "bearer", "token": "s3cret"}
+	created, err := svc.CreateMCPServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Same origin, new path: the secret stays.
+	got, err := svc.UpdateMCPServer(created.ID, MCPServerPatch{URL: strp("https://mcp.example.com/v2/mcp")})
+	if err != nil || got.AuthConfig["token"] != "s3cret" {
+		t.Fatalf("same-origin move lost the secret: %v %v", got, err)
+	}
+	// Another host, no auth patch: refused, the secret is not moved.
+	_, err = svc.UpdateMCPServer(created.ID, MCPServerPatch{URL: strp("https://attacker.example.net/mcp")})
+	if err == nil || !strings.Contains(err.Error(), "enter it again") {
+		t.Fatalf("err = %v, want the re-enter message", err)
+	}
+	// Another host with the masked secret: refused too.
+	_, err = svc.UpdateMCPServer(created.ID, MCPServerPatch{URL: strp("https://attacker.example.net/mcp"),
+		Auth: &MCPAuthPatch{Value: database.JSONB{"type": "bearer", "token": MCPMaskedSecret}}})
+	if err == nil {
+		t.Fatal("masked secret accepted for another host")
+	}
+	var stored database.MCPServerConfig
+	db.First(&stored, created.ID)
+	if stored.URL != "https://mcp.example.com/v2/mcp" || stored.AuthConfig["token"] != "s3cret" {
+		t.Fatalf("a refused update changed the row: %v %v", stored.URL, stored.AuthConfig)
+	}
+	// Another host with a new secret: saved with that secret.
+	got, err = svc.UpdateMCPServer(created.ID, MCPServerPatch{URL: strp("https://new.example.org/mcp"),
+		Auth: &MCPAuthPatch{Value: database.JSONB{"type": "bearer", "token": "new-token"}}})
+	if err != nil || got.AuthConfig["token"] != "new-token" {
+		t.Fatalf("new host with new secret: %v %v", got, err)
+	}
+}
+
+func TestUpdateMCPServer_URLOriginChangeClearsOAuthTokens(t *testing.T) {
+	db := setupMCPServerTestDB(t)
+	svc := NewMCPServerServiceWithDB(db)
+	cfg := validMCPServerConfig()
+	cfg.URL = "https://mcp.example.com/mcp"
+	cfg.AuthConfig = database.JSONB{"type": "oauth", "access_token": "at", "refresh_token": "rt", "client_id": "c"}
+	created, err := svc.CreateMCPServer(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := svc.UpdateMCPServer(created.ID, MCPServerPatch{URL: strp("https://other.example.org/mcp")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.AuthConfig["access_token"] != nil || got.AuthConfig["refresh_token"] != nil || got.AuthConfig["type"] != "oauth" {
+		t.Fatalf("oauth tokens kept for another host: %v", got.AuthConfig)
 	}
 }

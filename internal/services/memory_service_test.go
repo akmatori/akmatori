@@ -517,9 +517,9 @@ func TestMemoryService_CountByIncidentUUID(t *testing.T) {
 
 func TestTruncateMemoryBody(t *testing.T) {
 	cases := []struct {
-		name   string
-		in     string
-		check  func(t *testing.T, got string)
+		name  string
+		in    string
+		check func(t *testing.T, got string)
 	}{
 		{
 			name: "short ASCII unchanged",
@@ -602,4 +602,3 @@ func TestErrMemoryNotFoundIs(t *testing.T) {
 		t.Fatal("sentinel should match itself")
 	}
 }
-

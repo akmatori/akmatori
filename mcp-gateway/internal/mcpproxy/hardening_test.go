@@ -201,6 +201,9 @@ func TestParseAuthConfig(t *testing.T) {
 		`{"type":"header","header_name":"X-K","value":"a\r\nb"}`,
 		`{"type":"basic","token":"x"}`,
 		`[1,2]`,
+		// Keys match exactly, like the API's masking and validation.
+		`{"type":"oauth","ACCESS_TOKEN":"x"}`,
+		`{"type":"bearer","Token":"x"}`,
 	}
 	for _, raw := range bad {
 		_, err := parseAuthConfig(json.RawMessage(raw))
@@ -859,5 +862,59 @@ func TestStaleConnectAfterReloadIsDropped(t *testing.T) {
 	// Instances never expected (system servers) are not checked.
 	if _, err := p.GetOrConnect(context.Background(), 900001, oldCfg); err != nil {
 		t.Fatalf("unexpected error for unchecked instance: %v", err)
+	}
+}
+
+// A URL override on another origin must not carry the stored credentials:
+// they would go to a host they were not given for.
+func TestTestServer_StoredAuthStaysOnItsOrigin(t *testing.T) {
+	stored := &fakeMCP{tools: []mcp.Tool{{Name: "a"}}}
+	storedSrv := newFakeServer(t, stored)
+	other := &fakeMCP{tools: []mcp.Tool{{Name: "b"}}}
+	otherSrv := newFakeServer(t, other)
+	h := NewProxyHandler(realPool(t), nil)
+	defer h.Stop()
+	lookup := func(context.Context, uint) (MCPServerConfig, error) {
+		return MCPServerConfig{Transport: TransportHTTP, URL: storedSrv.URL, AuthConfig: json.RawMessage(`{"type":"bearer","token":"stored"}`)}, nil
+	}
+	id := uint(5)
+
+	h.TestServer(context.Background(), TestServerRequest{ID: &id, URL: otherSrv.URL}, lookup)
+	h.TestServer(context.Background(), TestServerRequest{ID: &id, URL: otherSrv.URL,
+		AuthConfig: json.RawMessage(`{"type":"bearer","token":"typed"}`)}, lookup)
+	other.mu.Lock()
+	var tokens []string
+	for _, r := range other.requests {
+		if r.method == "initialize" {
+			tokens = append(tokens, r.headers.Get("Authorization"))
+		}
+	}
+	other.mu.Unlock()
+	if strings.Join(tokens, ",") != ",Bearer typed" {
+		t.Fatalf("auth sent to the other origin = %q, want no stored token, then the typed one", tokens)
+	}
+}
+
+func TestSameOrigin(t *testing.T) {
+	cases := []struct {
+		a, b string
+		want bool
+	}{
+		{"https://mcp.example.com/mcp", "https://MCP.example.com:443/other", true},
+		{"http://h:80/a", "http://h/b", true},
+		{"https://mcp.example.com/mcp", "https://evil.example.com/mcp", false},
+		{"https://h/mcp", "http://h/mcp", false},
+		{"https://h:8443/mcp", "https://h/mcp", false},
+		{"https://h/mcp", "not a url", false},
+		{"https://h:0443/a", "https://h/b", true},
+		{"https://[2001:db8::1]/mcp", "https://[2001:0db8:0:0:0:0:0:1]:443/x", true},
+		{"https://\u0130.example.com/mcp", "https://i.example.com/mcp", false},
+		{"https://B\u00dcCHER.example/mcp", "https://b\u00fccher.example/mcp", false},
+		{"https://h:99999/mcp", "https://h:99999/x", false},
+	}
+	for _, c := range cases {
+		if got := sameOrigin(c.a, c.b); got != c.want {
+			t.Errorf("sameOrigin(%q, %q) = %v", c.a, c.b, got)
+		}
 	}
 }

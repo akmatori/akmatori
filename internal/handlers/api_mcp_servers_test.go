@@ -453,6 +453,11 @@ func TestHandleMCPServerTest_StoredMergesMaskedSecrets(t *testing.T) {
 	if gw.lastTest.AuthConfig["value"] != "s3cret" || gw.lastTest.AuthConfig["header_name"] != "X-Other" {
 		t.Fatalf("merged auth = %v", gw.lastTest.AuthConfig)
 	}
+	// The stored secret travels with the URL of the same read, so the
+	// gateway cannot pair it with a URL saved in between.
+	if gw.lastTest.URL != newTestMCPServerConfig().URL {
+		t.Fatalf("stored URL not sent with the merged secret: %q", gw.lastTest.URL)
+	}
 	// Unknown stored server.
 	if w := doMCP(t, h, http.MethodPost, "/api/mcp-servers/99/test", ""); w.Code != http.StatusNotFound {
 		t.Errorf("unknown id: %d", w.Code)

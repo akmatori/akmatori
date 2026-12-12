@@ -3,8 +3,12 @@ package services
 import (
 	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/akmatori/akmatori/internal/database"
 	"gorm.io/gorm"
@@ -48,8 +52,9 @@ var mcpSecretFields = []string{"token", "value", "access_token", "refresh_token"
 
 // IsMCPSecretField reports whether an auth_config key holds a secret.
 func IsMCPSecretField(key string) bool {
+	// Any letter case: the gateway's JSON decoder matches keys without case.
 	for _, f := range mcpSecretFields {
-		if f == key {
+		if strings.EqualFold(f, key) {
 			return true
 		}
 	}
@@ -202,10 +207,112 @@ func mergeAuth(stored database.JSONB, patch *MCPAuthPatch) database.JSONB {
 }
 
 // MergeMCPAuthForTest fills masked or omitted secrets of a test auth config
-// from the stored one (same rules as an update).
-func MergeMCPAuthForTest(stored, sent database.JSONB) database.JSONB {
+// from the stored one (same rules as an update). When the test URL is on
+// another origin than the stored URL, stored secrets are never used: they
+// would go to a host they were not given for.
+func MergeMCPAuthForTest(stored, sent database.JSONB, storedURL, testURL string) database.JSONB {
+	if testURL != "" && !SameMCPOrigin(storedURL, testURL) {
+		next := withoutUnsentSecrets(sent)
+		// OAuth with no new access token: test without auth, so the
+		// server can answer with its sign-in challenge.
+		if t, _ := next["type"].(string); t == "oauth" {
+			if tok, _ := next["access_token"].(string); tok == "" {
+				return nil
+			}
+		}
+		return next
+	}
 	return mergeAuth(stored, &MCPAuthPatch{Value: sent})
 }
+
+// SameMCPOrigin reports whether two MCP server URLs have the same scheme,
+// host and port (default ports filled in). Unparsable URLs never match.
+// The same rule is in the gateway (mcpproxy sameOrigin): keep them equal.
+func SameMCPOrigin(a, b string) bool {
+	if strings.TrimSpace(a) == strings.TrimSpace(b) && strings.TrimSpace(a) != "" {
+		return true
+	}
+	oa, okA := mcpOrigin(a)
+	ob, okB := mcpOrigin(b)
+	return okA && okB && oa == ob
+}
+
+// mcpOrigin gives scheme://host:port in one spelling. ASCII letters are
+// folded and IP addresses and ports are written in their canonical form. A
+// host with non-ASCII characters is not folded: Unicode case rules and the
+// IDNA lookup the HTTP client uses do not agree, so such hosts match only
+// when they are written the same way.
+func mcpOrigin(raw string) (string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "https":
+			port = "443"
+		case "http":
+			port = "80"
+		}
+	} else {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 0 || n > 65535 {
+			return "", false
+		}
+		port = strconv.Itoa(n)
+	}
+	host := u.Hostname()
+	if addr, err := netip.ParseAddr(host); err == nil {
+		host = addr.String()
+	} else {
+		ascii := true
+		for i := 0; i < len(host); i++ {
+			if host[i] >= utf8.RuneSelf {
+				ascii = false
+				break
+			}
+		}
+		if ascii {
+			host = strings.ToLower(host)
+		}
+	}
+	return scheme + "://" + host + ":" + port, true
+}
+
+// withoutUnsentSecrets drops secret fields that are empty or masked: there
+// is no stored value to fill them from.
+func withoutUnsentSecrets(cfg database.JSONB) database.JSONB {
+	if len(cfg) == 0 {
+		return nil
+	}
+	next := database.JSONB{}
+	for k, v := range cfg {
+		if IsMCPSecretField(k) && (v == nil || v == "" || v == MCPMaskedSecret) {
+			continue
+		}
+		next[k] = v
+	}
+	return next
+}
+
+// withoutSecrets drops every secret field (tokens, keys) and keeps the rest.
+func withoutSecrets(cfg database.JSONB) database.JSONB {
+	if len(cfg) == 0 {
+		return cfg
+	}
+	next := database.JSONB{}
+	for k, v := range cfg {
+		if !IsMCPSecretField(k) {
+			next[k] = v
+		}
+	}
+	return next
+}
+
+// errMCPSecretNotMoved explains a validation failure after a host change.
+const errMCPSecretNotMoved = "the URL moved to another host, so the stored secret was not kept: enter it again"
 
 // ValidateMCPAuth checks the shape of an auth_config.
 func ValidateMCPAuth(cfg database.JSONB) error {
@@ -265,8 +372,12 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 		if patch.Transport != nil {
 			config.Transport = database.MCPServerTransport(*patch.Transport)
 		}
+		// A URL on another origin must not inherit the stored secrets: the
+		// next connect would send them to that host.
+		originChanged := false
 		if patch.URL != nil {
 			if u := strings.TrimSpace(*patch.URL); u != config.URL {
+				originChanged = !SameMCPOrigin(config.URL, u)
 				config.URL = u
 				config.AuthVersion++
 			}
@@ -277,9 +388,19 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 			}
 			config.NamespacePrefix = *patch.NamespacePrefix
 		}
-		if patch.Auth != nil {
+		switch {
+		case patch.Auth != nil && originChanged:
+			if patch.Auth.Clear {
+				config.AuthConfig = nil
+			} else {
+				config.AuthConfig = withoutUnsentSecrets(patch.Auth.Value)
+			}
+			config.AuthVersion++
+		case patch.Auth != nil:
 			config.AuthConfig = mergeAuth(config.AuthConfig, patch.Auth)
 			config.AuthVersion++
+		case originChanged:
+			config.AuthConfig = withoutSecrets(config.AuthConfig)
 		}
 		if patch.DisabledTools != nil {
 			config.DisabledTools = database.StringList(dedupe(*patch.DisabledTools))
@@ -300,6 +421,9 @@ func (s *MCPServerService) UpdateMCPServer(id uint, patch MCPServerPatch) (*data
 			return fmt.Errorf("validation failed: %w", err)
 		}
 		if err := ValidateMCPAuth(config.AuthConfig); err != nil {
+			if originChanged {
+				return fmt.Errorf("validation failed: %s (%w)", errMCPSecretNotMoved, err)
+			}
 			return fmt.Errorf("validation failed: %w", err)
 		}
 		if err := tx.Save(&config).Error; err != nil {
