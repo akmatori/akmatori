@@ -44,7 +44,14 @@ func setupOneshotTest(t *testing.T) (*AgentWSHandler, *websocket.Conn, func()) {
 	database.DB = db
 
 	handler := NewAgentWSHandler()
-	server := httptest.NewServer(http.HandlerFunc(handler.HandleWebSocket))
+	// server.Close does not wait for a hijacked connection: wait for the
+	// handler itself before database.DB is restored.
+	var serving sync.WaitGroup
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serving.Add(1)
+		defer serving.Done()
+		handler.HandleWebSocket(w, r)
+	}))
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
 	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
@@ -70,6 +77,7 @@ func setupOneshotTest(t *testing.T) (*AgentWSHandler, *websocket.Conn, func()) {
 	cleanup := func() {
 		_ = conn.Close()
 		server.Close()
+		serving.Wait()
 		database.DB = prevDB
 	}
 	return handler, conn, cleanup

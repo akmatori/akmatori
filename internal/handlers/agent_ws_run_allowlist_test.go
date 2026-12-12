@@ -96,10 +96,10 @@ func TestStartIncident_StoresAllowlistBeforeTheFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	frame := make(chan struct{})
+	frame := make(chan error, 1)
 	go func() {
-		defer close(frame)
-		_, _, _ = conn.ReadMessage()
+		_, _, err := conn.ReadMessage()
+		frame <- err
 	}()
 	started := make(chan error, 1)
 	go func() {
@@ -107,7 +107,11 @@ func TestStartIncident_StoresAllowlistBeforeTheFrame(t *testing.T) {
 		started <- err
 	}()
 
-	<-writing
+	select {
+	case <-writing:
+	case <-time.After(2 * time.Second):
+		t.Fatal("dispatch did not store the allowlist")
+	}
 	select {
 	case <-frame:
 		t.Error("the worker got the frame before the allowlist was stored")
@@ -118,14 +122,17 @@ func TestStartIncident_StoresAllowlistBeforeTheFrame(t *testing.T) {
 		t.Fatalf("StartIncident: %v", err)
 	}
 	select {
-	case <-frame:
+	case err := <-frame:
+		if err != nil {
+			t.Fatalf("read worker frame: %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the worker got no frame")
 	}
 }
 
 func TestStartIncident_AllowlistWriteFailureStopsTheDispatch(t *testing.T) {
-	handler, _, cleanup := setupOneshotTest(t)
+	handler, conn, cleanup := setupOneshotTest(t)
 	defer cleanup()
 	seedDispatchRuns(t, "run-1")
 	stubFallback(handler, nil)
@@ -141,6 +148,18 @@ func TestStartIncident_AllowlistWriteFailureStopsTheDispatch(t *testing.T) {
 	}
 	if handler.ReleaseRun("incident-skill", "run-1") {
 		t.Error("a run that was not sent must not own the callback")
+	}
+	// The next frame the worker reads is the marker: the run was not sent.
+	handler.mu.Lock()
+	err := handler.workerConn.WriteJSON(map[string]string{"type": "marker"})
+	handler.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := conn.ReadJSON(&got); err != nil || got["type"] != "marker" {
+		t.Fatalf("first frame = %v (err %v), want the marker", got, err)
 	}
 }
 
