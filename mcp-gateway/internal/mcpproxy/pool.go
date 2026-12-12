@@ -415,17 +415,8 @@ func (p *MCPConnectionPool) newConnection(instanceID uint, config MCPServerConfi
 		logger:       p.logger.With("instance_id", instanceID, "transport", config.Transport),
 	}
 	conn.relistTools = func(ctx context.Context) error {
-		tools, err := p.fetchToolSchemas(ctx, conn)
-		if err != nil {
-			return err
-		}
-		conn.mu.Lock()
-		conn.tools = tools
-		conn.mu.Unlock()
-		if instanceID != 0 {
-			p.schemaCache.Set(fmt.Sprintf("tools:%d", instanceID), tools)
-		}
-		return nil
+		_, err := p.refreshConn(ctx, conn)
+		return err
 	}
 	return conn
 }
@@ -524,10 +515,14 @@ func (p *MCPConnectionPool) retryWithBackoff(ctx context.Context, instanceID uin
 		case <-time.After(backoff):
 		}
 
-		// Remove old connection and reconnect
+		// Remove old connection and reconnect. Remove the map entry only
+		// if it is still that connection: a concurrent retry may already
+		// have put a new one there, which must stay reachable for close.
 		if conn != nil {
 			p.mu.Lock()
-			delete(p.connections, instanceID)
+			if p.connections[instanceID] == conn {
+				delete(p.connections, instanceID)
+			}
 			p.mu.Unlock()
 			conn.close()
 		}
@@ -578,6 +573,12 @@ func isTransientError(err error) bool {
 	}
 	if errors.Is(err, errSessionExpired) {
 		return true
+	}
+	// A JSON-RPC error is the server's answer: resending could repeat a
+	// side effect, whatever words its message has.
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) {
+		return false
 	}
 	var statusErr *HTTPStatusError
 	if errors.As(err, &statusErr) {
@@ -668,21 +669,57 @@ func (p *MCPConnectionPool) refreshAllSchemas() {
 	}
 }
 
-// toolsChanged compares two tool lists by name.
+// toolsChanged compares two tool lists by name, description and input
+// schema (a server may change a tool's arguments and keep its name).
 func toolsChanged(old, new []mcp.Tool) bool {
 	if len(old) != len(new) {
 		return true
 	}
-	oldNames := make(map[string]bool, len(old))
+	fingerprint := func(t mcp.Tool) string {
+		schema, _ := json.Marshal(t.InputSchema)
+		return t.Description + "\x00" + canonicalJSON(schema)
+	}
+	oldTools := make(map[string]string, len(old))
 	for _, t := range old {
-		oldNames[t.Name] = true
+		oldTools[t.Name] = fingerprint(t)
 	}
 	for _, t := range new {
-		if !oldNames[t.Name] {
+		fp, ok := oldTools[t.Name]
+		if !ok || fp != fingerprint(t) {
 			return true
 		}
 	}
 	return false
+}
+
+// refreshConn re-lists one connection's tools. Only the pool's current
+// connection for its instance publishes them (cache and schema callback): a
+// retired connection, or a probe, must not overwrite a newer server's tools.
+func (p *MCPConnectionPool) refreshConn(ctx context.Context, conn *MCPConnection) ([]mcp.Tool, error) {
+	conn.mu.RLock()
+	oldTools := append([]mcp.Tool(nil), conn.tools...)
+	conn.mu.RUnlock()
+	tools, err := p.fetchToolSchemas(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	conn.mu.Lock()
+	conn.tools = tools
+	closed := conn.closed
+	conn.mu.Unlock()
+
+	p.mu.RLock()
+	current := !closed && conn.instanceID != 0 && p.connections[conn.instanceID] == conn
+	cb := p.onSchemaRefresh
+	p.mu.RUnlock()
+	if !current {
+		return tools, nil
+	}
+	p.schemaCache.Set(fmt.Sprintf("tools:%d", conn.instanceID), tools)
+	if cb != nil && toolsChanged(oldTools, tools) {
+		cb(conn.instanceID, tools)
+	}
+	return tools, nil
 }
 
 // HealthStatus returns the status of all managed connections.
@@ -937,9 +974,10 @@ func (p *MCPConnectionPool) cleanupIdle() {
 
 // fetchToolSchemas sends tools/list to the external MCP server.
 func (p *MCPConnectionPool) fetchToolSchemas(ctx context.Context, conn *MCPConnection) ([]mcp.Tool, error) {
-	var tools []mcp.Tool
+	tools := []mcp.Tool{} // an empty catalog is a result, not "no tools yet"
 	seen := map[string]bool{}
 	cursor := ""
+	totalBytes := 0
 	for page := 0; ; page++ {
 		if page >= maxListPages {
 			return nil, fmt.Errorf("tools/list exceeded %d pages", maxListPages)
@@ -959,6 +997,10 @@ func (p *MCPConnectionPool) fetchToolSchemas(ctx context.Context, conn *MCPConne
 		if err != nil {
 			return nil, fmt.Errorf("marshal tools/list result: %w", err)
 		}
+		totalBytes += len(resultBytes)
+		if totalBytes > maxToolListBytes {
+			return nil, fmt.Errorf("tools/list exceeded %d bytes over %d pages", maxToolListBytes, page+1)
+		}
 		var listResult struct {
 			mcp.ListToolsResult
 			NextCursor *string `json:"nextCursor"`
@@ -967,6 +1009,9 @@ func (p *MCPConnectionPool) fetchToolSchemas(ctx context.Context, conn *MCPConne
 			return nil, fmt.Errorf("unmarshal tools/list result: %w", err)
 		}
 		tools = append(tools, listResult.Tools...)
+		if len(tools) > maxListTools {
+			return nil, fmt.Errorf("tools/list returned more than %d tools", maxListTools)
+		}
 		if listResult.NextCursor == nil || *listResult.NextCursor == "" {
 			break
 		}
@@ -1005,8 +1050,13 @@ func (p *MCPConnectionPool) fetchToolSchemas(ctx context.Context, conn *MCPConne
 	return kept, nil
 }
 
-// maxListPages bounds a paginated tools/list.
-const maxListPages = 100
+// Bounds of a paginated tools/list: pages, total result bytes (two single
+// responses' worth), tools.
+const (
+	maxListPages     = 100
+	maxToolListBytes = 2 * MaxResponseBytes
+	maxListTools     = 10000
+)
 
 // --- MCPConnection methods ---
 
@@ -1323,7 +1373,7 @@ func (c *MCPConnection) callTool(ctx context.Context, toolName string, args map[
 	}
 
 	if resp.Error != nil {
-		return nil, fmt.Errorf("tool call error: %s (code %d)", resp.Error.Message, resp.Error.Code)
+		return nil, fmt.Errorf("tool call error: %w", &RPCError{Code: resp.Error.Code, Message: resp.Error.Message})
 	}
 
 	resultBytes, err := json.Marshal(resp.Result)
@@ -1331,12 +1381,21 @@ func (c *MCPConnection) callTool(ctx context.Context, toolName string, args map[
 		return nil, fmt.Errorf("marshal tool result: %w", err)
 	}
 
-	var callResult mcp.CallToolResult
+	var callResult struct {
+		mcp.CallToolResult
+		StructuredContent json.RawMessage `json:"structuredContent"`
+	}
 	if err := json.Unmarshal(resultBytes, &callResult); err != nil {
 		return nil, fmt.Errorf("unmarshal tool result: %w", err)
 	}
+	// A result may carry only structuredContent (2025-06-18 and later):
+	// keep it as text instead of returning an empty result.
+	structured := bytes.TrimSpace(callResult.StructuredContent)
+	if len(callResult.Content) == 0 && len(structured) > 0 && !bytes.Equal(structured, []byte("null")) {
+		callResult.Content = []mcp.Content{{Type: "text", Text: string(structured)}}
+	}
 
-	return &callResult, nil
+	return &callResult.CallToolResult, nil
 }
 
 func (c *MCPConnection) ping(ctx context.Context) error {

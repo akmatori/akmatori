@@ -20,8 +20,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -84,6 +86,12 @@ func connectMCP(ctx context.Context, conn *MCPConnection) error {
 		return nil
 	}
 	resetToLegacy(conn)
+	var httpErr *HTTPStatusError
+	if errors.As(discoverErr, &httpErr) && httpErr.StatusCode == http.StatusUnauthorized {
+		// The server answered initialize and wants a sign-in for discover:
+		// report the 401 (and its WWW-Authenticate) so the UI offers sign-in.
+		return fmt.Errorf("server/discover: %w", discoverErr)
+	}
 	var rpcErr *RPCError
 	if rejection == "stateless" && errors.As(discoverErr, &rpcErr) {
 		// A stateless server answered discover with an error (sign-in
@@ -184,7 +192,10 @@ func discover(ctx context.Context, conn *MCPConnection) error {
 func withStatelessMeta(params json.RawMessage) (json.RawMessage, error) {
 	obj := map[string]interface{}{}
 	if len(params) > 0 && string(params) != "null" {
-		if err := json.Unmarshal(params, &obj); err != nil {
+		// UseNumber keeps every number as written (no float64 rounding).
+		dec := json.NewDecoder(strings.NewReader(string(params)))
+		dec.UseNumber()
+		if err := dec.Decode(&obj); err != nil {
 			return nil, fmt.Errorf("stateless request params must be an object: %w", err)
 		}
 	}
@@ -255,23 +266,30 @@ func jsonRPCErrorIn(body string) *mcp.Error {
 	return &e
 }
 
-// checkStatelessResult refuses results that ask for more (input_required or
-// an extension result type): the gateway has no user to ask.
+// checkStatelessResult refuses a missing or non-object result, and results
+// that ask for more (input_required or an extension result type): the
+// gateway has no user to ask.
 func checkStatelessResult(method string, result interface{}) error {
-	raw, ok := result.(json.RawMessage)
-	if !ok {
+	raw, _ := result.(json.RawMessage)
+	var obj map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &obj) != nil || obj == nil {
+		return fmt.Errorf("invalid MCP %s result: not an object", method)
+	}
+	rt, has := obj["resultType"]
+	if !has {
 		return nil
 	}
-	var r struct {
-		ResultType *string `json:"resultType"`
+	var resultType string
+	if err := json.Unmarshal(rt, &resultType); err != nil {
+		return fmt.Errorf("unsupported MCP %s result type: %s", method, rt)
 	}
-	if json.Unmarshal(raw, &r) != nil || r.ResultType == nil || *r.ResultType == "complete" {
+	switch resultType {
+	case "complete":
 		return nil
-	}
-	if *r.ResultType == "input_required" {
+	case "input_required":
 		return fmt.Errorf("MCP %s result asks for input, which the gateway cannot provide", method)
 	}
-	return fmt.Errorf("unsupported MCP %s result type: %s", method, *r.ResultType)
+	return fmt.Errorf("unsupported MCP %s result type: %s", method, resultType)
 }
 
 // --- x-mcp-header: tool arguments mirrored into Mcp-Param-* headers ---
@@ -415,8 +433,10 @@ func toolParamHeaders(bindings []headerBinding, args map[string]interface{}) map
 		case bool:
 			headers["Mcp-Param-"+b.header] = fmt.Sprint(v)
 		case float64:
-			if v == float64(int64(v)) {
-				headers["Mcp-Param-"+b.header] = fmt.Sprint(int64(v))
+			// Integral values only, written without an exponent, also past
+			// the int64 range (the body carries the same number).
+			if v == math.Trunc(v) && !math.IsInf(v, 0) {
+				headers["Mcp-Param-"+b.header] = strconv.FormatFloat(v, 'f', -1, 64)
 			}
 		case int:
 			headers["Mcp-Param-"+b.header] = fmt.Sprint(v)
@@ -458,12 +478,11 @@ func (p *MCPConnectionPool) startListen(conn *MCPConnection) {
 		backoff := listenBaseBackoff
 		for {
 			opened := time.Now()
-			err := conn.listen(ctx, func() { p.refreshAndNotify(conn.instanceID) })
+			err := conn.listen(ctx, func() { p.refreshFromListen(ctx, conn) })
 			if ctx.Err() != nil {
 				return
 			}
-			var rpcErr *RPCError
-			if errors.As(err, &rpcErr) {
+			if listenRefusedForGood(err) {
 				// The server does not offer the method: periodic refresh only.
 				conn.log().Info("subscriptions/listen refused; tool list follows the periodic refresh", "error", err)
 				return
@@ -482,22 +501,30 @@ func (p *MCPConnectionPool) startListen(conn *MCPConnection) {
 	}()
 }
 
-// refreshAndNotify re-lists an instance's tools and runs the schema refresh
-// callback when they changed.
-func (p *MCPConnectionPool) refreshAndNotify(instanceID uint) {
-	ctx, cancel := context.WithTimeout(context.Background(), DefaultConnectTimeout)
-	defer cancel()
-	oldTools, _ := p.GetTools(instanceID)
-	newTools, err := p.RefreshTools(ctx, instanceID)
-	if err != nil {
-		p.logger.Warn("tool refresh after list_changed failed", "instance_id", instanceID, "error", err)
-		return
+// listenRefusedForGood: the server answered that it does not offer
+// subscriptions/listen (method not found, or the endpoint refuses the
+// method). Other errors (5xx, network, a temporary JSON-RPC error) retry.
+func listenRefusedForGood(err error) bool {
+	var rpcErr *RPCError
+	if errors.As(err, &rpcErr) {
+		return rpcErr.Code == mcp.MethodNotFound
 	}
-	p.mu.RLock()
-	cb := p.onSchemaRefresh
-	p.mu.RUnlock()
-	if cb != nil && toolsChanged(oldTools, newTools) {
-		cb(instanceID, newTools)
+	var httpErr *HTTPStatusError
+	if errors.As(err, &httpErr) {
+		return httpErr.StatusCode == http.StatusNotFound || httpErr.StatusCode == http.StatusMethodNotAllowed
+	}
+	return false
+}
+
+// refreshFromListen re-lists the connection's tools after
+// notifications/tools/list_changed. It runs under the listener's context, so
+// closing the connection stops it, and refreshConn publishes only while the
+// connection is still the instance's current one.
+func (p *MCPConnectionPool) refreshFromListen(ctx context.Context, conn *MCPConnection) {
+	ctx, cancel := context.WithTimeout(ctx, DefaultConnectTimeout)
+	defer cancel()
+	if _, err := p.refreshConn(ctx, conn); err != nil && ctx.Err() == nil {
+		p.logger.Warn("tool refresh after list_changed failed", "instance_id", conn.instanceID, "error", err)
 	}
 }
 
@@ -554,53 +581,68 @@ func (c *MCPConnection) listen(ctx context.Context, onToolsChanged func()) error
 		return fmt.Errorf("subscriptions/listen answered without a stream")
 	}
 
-	br := bufio.NewReader(resp.Body)
+	// A long-lived stream: bound each event, not the stream.
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64<<10), maxListenEventBytes)
 	var data []string
+	dataBytes := 0
 	dispatch := func() error {
 		if len(data) == 0 {
 			return nil
 		}
 		payload := strings.Join(data, "\n")
-		data = data[:0]
-		var msg rpcMessage
+		data, dataBytes = data[:0], 0
+		var msg struct {
+			rpcMessage
+			Params struct {
+				RequestID json.RawMessage `json:"requestId"`
+			} `json:"params"`
+		}
 		if json.Unmarshal([]byte(payload), &msg) != nil {
 			return nil
 		}
 		switch {
 		case msg.Method == "notifications/tools/list_changed":
 			onToolsChanged()
+		case msg.Method == "notifications/cancelled" && idMatches(msg.Params.RequestID, id):
+			return errSubscriptionEnded // the server ended the subscription
 		case msg.Method == "" && idMatches(msg.ID, id):
 			if msg.Error != nil {
 				return &RPCError{Code: msg.Error.Code, Message: msg.Error.Message}
 			}
-			return io.EOF // the server ended the subscription with a result
+			return errSubscriptionEnded // ended with a result
 		}
 		return nil
 	}
-	for {
-		line, err := br.ReadString('\n')
-		if len(line) > 0 || err == nil {
-			line = strings.TrimRight(line, "\r\n")
-			switch {
-			case line == "":
-				if derr := dispatch(); derr != nil {
-					if errors.Is(derr, io.EOF) {
-						return fmt.Errorf("subscription ended by the server")
-					}
-					return derr
-				}
-			case strings.HasPrefix(line, "data:"):
-				data = append(data, strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " "))
+	for sc.Scan() {
+		line := strings.TrimRight(sc.Text(), "\r")
+		switch {
+		case line == "":
+			if err := dispatch(); err != nil {
+				return err
 			}
-		}
-		if err != nil {
-			if derr := dispatch(); derr != nil && !errors.Is(derr, io.EOF) {
-				return derr
+		case strings.HasPrefix(line, "data:"):
+			chunk := strings.TrimPrefix(strings.TrimPrefix(line, "data:"), " ")
+			dataBytes += len(chunk) + 1
+			if dataBytes > maxListenEventBytes {
+				return fmt.Errorf("subscription event exceeds %d bytes", maxListenEventBytes)
 			}
-			return fmt.Errorf("subscription stream ended: %w", err)
+			data = append(data, chunk)
 		}
 	}
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("subscription stream: %w", err)
+	}
+	if err := dispatch(); err != nil {
+		return err
+	}
+	return fmt.Errorf("subscription stream ended")
 }
+
+// maxListenEventBytes bounds one event (and one line) of the listen stream.
+const maxListenEventBytes = 1 << 20
+
+var errSubscriptionEnded = errors.New("subscription ended by the server")
 
 func (c *MCPConnection) log() *slog.Logger {
 	if c.logger != nil {

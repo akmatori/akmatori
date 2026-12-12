@@ -3,6 +3,7 @@ package mcpproxy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -417,5 +418,267 @@ func TestToolParamHeadersAndEncoding(t *testing.T) {
 	}
 	if encodeHeaderValue("plain-value") != "plain-value" || !strings.HasPrefix(encodeHeaderValue("=?base64?x?="), "=?base64?") || encodeHeaderValue("=?base64?x?=") == "=?base64?x?=" {
 		t.Errorf("encodeHeaderValue")
+	}
+}
+
+// --- review fixes ---
+
+func TestStateless_DiscoverUnauthorizedIsReported(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     interface{} `json:"id"`
+			Method string      `json:"method"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		if req.Method == "initialize" {
+			rpcError(w, http.StatusBadRequest, req.ID, -32022, "use server/discover")
+			return
+		}
+		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="https://example/.well-known"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+	pool := NewPool(WithNetPolicy(testPolicy))
+	defer pool.CloseAll()
+
+	_, err := pool.Probe(context.Background(), MCPServerConfig{Transport: TransportHTTP, URL: srv.URL})
+	var httpErr *HTTPStatusError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusUnauthorized || httpErr.WWWAuthenticate == "" {
+		t.Fatalf("err = %v, want the discover 401 with WWW-Authenticate", err)
+	}
+}
+
+func TestStateless_PersistentMismatchIsNotReplayed(t *testing.T) {
+	var calls atomic.Int32
+	stub := newStatelessStub(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Mcp-Method") == "tools/call" {
+			calls.Add(1)
+			var req struct {
+				ID interface{} `json:"id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			// The message has words isTransientError matches as text.
+			rpcError(w, http.StatusBadRequest, req.ID, headerMismatchErrorCode, "header mismatch: timeout EOF")
+			return
+		}
+		stub.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	pool := NewPool(WithNetPolicy(testPolicy), WithBackoff(time.Millisecond, time.Millisecond))
+	defer pool.CloseAll()
+	if _, err := pool.GetOrConnect(context.Background(), 1, MCPServerConfig{Transport: TransportHTTP, URL: srv.URL}); err != nil {
+		t.Fatalf("GetOrConnect: %v", err)
+	}
+	_, err := pool.CallTool(context.Background(), 1, "lookup", map[string]interface{}{"region": "eu"})
+	var rpcErr *RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != headerMismatchErrorCode {
+		t.Fatalf("err = %v, want the -32020 answer", err)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("tools/call sent %d times, want 2 (one retry after re-listing)", n)
+	}
+}
+
+func TestStateless_ListenEventIsBounded(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		big := strings.Repeat("x", 64<<10)
+		for i := 0; i < 20; i++ { // 20 data lines of 64 KiB, no blank line
+			fmt.Fprintf(w, "data: %s\n", big)
+		}
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	pool := NewPool(WithNetPolicy(testPolicy))
+	defer pool.CloseAll()
+	conn := pool.newConnection(1, MCPServerConfig{Transport: TransportHTTP, URL: srv.URL}, nil)
+	defer conn.close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err := conn.listen(ctx, func() {})
+	if err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("err = %v, want the event size limit", err)
+	}
+}
+
+func TestStateless_ListenEndsOnCancelled(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID int `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":%d}}\n\n", req.ID)
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	pool := NewPool(WithNetPolicy(testPolicy))
+	defer pool.CloseAll()
+	conn := pool.newConnection(1, MCPServerConfig{Transport: TransportHTTP, URL: srv.URL}, nil)
+	defer conn.close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := conn.listen(ctx, func() {}); !errors.Is(err, errSubscriptionEnded) {
+		t.Fatalf("err = %v, want errSubscriptionEnded", err)
+	}
+	if listenRefusedForGood(errSubscriptionEnded) || listenRefusedForGood(&RPCError{Code: -32603}) || !listenRefusedForGood(&RPCError{Code: mcp.MethodNotFound}) {
+		t.Fatal("listenRefusedForGood: only method-not-found stops listening")
+	}
+}
+
+func TestRetryKeepsConnectionPutThereByAnotherRetry(t *testing.T) {
+	srv := mockSSEServer(t, func(req mcp.Request) mcp.Response {
+		if req.Method == "tools/list" {
+			return mcp.NewResponse(req.ID, mcp.ListToolsResult{Tools: []mcp.Tool{{Name: "t"}}})
+		}
+		return mcp.NewResponse(req.ID, map[string]interface{}{"content": []map[string]string{{"type": "text", "text": "ok"}}})
+	})
+	defer srv.Close()
+	var connects atomic.Int32
+	pool := NewPool(WithNetPolicy(testPolicy), WithBackoff(time.Millisecond, time.Millisecond), WithMaxReconnectAttempts(1),
+		WithConnectFunc(func(context.Context, *MCPConnection) error { connects.Add(1); return nil }))
+	defer pool.CloseAll()
+	config := MCPServerConfig{Transport: TransportHTTP, URL: srv.URL}
+	b, err := pool.GetOrConnect(context.Background(), 1, config) // B: put there by the first retry
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := pool.newConnection(1, config, nil) // A: the failed connection this retry retires
+	if _, err := pool.retryWithBackoff(context.Background(), 1, a, config, "t", nil, fmt.Errorf("EOF")); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	pool.mu.RLock()
+	current := pool.connections[1]
+	pool.mu.RUnlock()
+	if current != b || connects.Load() != 1 {
+		t.Fatalf("B was dropped from the pool (current %p, B %p, connects %d)", current, b, connects.Load())
+	}
+}
+
+func TestRefreshConnPublishesOnlyForTheCurrentConnection(t *testing.T) {
+	stub := newStatelessStub(t)
+	srv := httptest.NewServer(stub)
+	defer srv.Close()
+	var callbacks atomic.Int32
+	pool := NewPool(WithNetPolicy(testPolicy), WithSchemaRefreshCallback(func(uint, []mcp.Tool) { callbacks.Add(1) }))
+	defer pool.CloseAll()
+	config := MCPServerConfig{Transport: TransportHTTP, URL: srv.URL}
+	if _, err := pool.GetOrConnect(context.Background(), 1, config); err != nil {
+		t.Fatal(err)
+	}
+	old := pool.newConnection(1, config, nil) // a retired connection of the same instance
+	if err := connectMCP(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	stub.mu.Lock()
+	stub.extraTool = "only-on-old"
+	stub.mu.Unlock()
+	if _, err := pool.refreshConn(context.Background(), old); err != nil {
+		t.Fatal(err)
+	}
+	cached, _ := pool.GetCachedTools(1)
+	if callbacks.Load() != 0 || strings.Contains(toolNames(cached), "only-on-old") {
+		t.Fatalf("a retired connection published its tools (callbacks %d, cache %s)", callbacks.Load(), toolNames(cached))
+	}
+}
+
+func TestStatelessResultChecksAndStructuredContent(t *testing.T) {
+	for _, raw := range []string{`null`, `42`, `{"resultType":42}`, `{"resultType":"other"}`} {
+		if checkStatelessResult("tools/call", json.RawMessage(raw)) == nil {
+			t.Errorf("%s: accepted", raw)
+		}
+	}
+	if checkStatelessResult("tools/call", nil) == nil {
+		t.Error("a missing result was accepted")
+	}
+	if err := checkStatelessResult("tools/call", json.RawMessage(`{"resultType":"complete","content":[]}`)); err != nil {
+		t.Error(err)
+	}
+
+	srv := mockSSEServer(t, func(req mcp.Request) mcp.Response {
+		return mcp.NewResponse(req.ID, map[string]interface{}{"structuredContent": map[string]int{"count": 3}})
+	})
+	defer srv.Close()
+	pool := NewPool(WithNetPolicy(testPolicy))
+	defer pool.CloseAll()
+	conn := pool.newConnection(1, MCPServerConfig{Transport: TransportHTTP, URL: srv.URL}, nil)
+	res, err := conn.callTool(context.Background(), "t", nil)
+	if err != nil || len(res.Content) != 1 || res.Content[0].Text != `{"count":3}` {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+}
+
+func TestEmptyCatalogAndLegacyPagination(t *testing.T) {
+	var sessionOnPage2 atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			ID     interface{}     `json:"id"`
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		switch req.Method {
+		case "initialize":
+			w.Header().Set("Mcp-Session-Id", "s1")
+			rpcResult(w, req.ID, map[string]interface{}{"protocolVersion": "2025-03-26", "serverInfo": map[string]string{"name": "l", "version": "1"}})
+		case "tools/list":
+			if strings.Contains(string(req.Params), "p2") {
+				sessionOnPage2.Store(r.Header.Get("Mcp-Session-Id") == "s1" && r.Header.Get("Mcp-Protocol-Version") == "2025-03-26")
+				rpcResult(w, req.ID, map[string]interface{}{"tools": []interface{}{}})
+				return
+			}
+			rpcResult(w, req.ID, map[string]interface{}{"tools": []interface{}{}, "nextCursor": "p2"})
+		default:
+			w.WriteHeader(http.StatusAccepted)
+		}
+	}))
+	defer srv.Close()
+	pool := NewPool(WithNetPolicy(testPolicy))
+	defer pool.CloseAll()
+	if _, err := pool.GetOrConnect(context.Background(), 1, MCPServerConfig{Transport: TransportHTTP, URL: srv.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if tools, ok := pool.GetTools(1); !ok || len(tools) != 0 {
+		t.Fatalf("GetTools = %v, %v; want an empty catalog that is known", tools, ok)
+	}
+	if !sessionOnPage2.Load() {
+		t.Fatal("page 2 lost the legacy session id or protocol version")
+	}
+}
+
+func TestToolsChangedSeesSchemaChanges(t *testing.T) {
+	var a, b mcp.Tool
+	_ = json.Unmarshal([]byte(`{"name":"t","inputSchema":{"type":"object","properties":{"x":{"type":"string"}}}}`), &a)
+	_ = json.Unmarshal([]byte(`{"name":"t","inputSchema":{"type":"object","properties":{"x":{"type":"integer"}}}}`), &b)
+	if !toolsChanged([]mcp.Tool{a}, []mcp.Tool{b}) {
+		t.Fatal("a changed input schema was not seen")
+	}
+	if toolsChanged([]mcp.Tool{a}, []mcp.Tool{a}) {
+		t.Fatal("same tools reported as changed")
+	}
+}
+
+func TestAuthHeaderCannotTakeStatelessHeaders(t *testing.T) {
+	for _, name := range []string{"Mcp-Method", "mcp-name", "Mcp-Param-Region"} {
+		_, err := parseAuthConfig(json.RawMessage(`{"type":"header","header_name":"` + name + `","value":"v"}`))
+		if err == nil {
+			t.Errorf("%s accepted as an auth header", name)
+		}
+	}
+}
+
+func TestToolParamHeadersLargeIntegers(t *testing.T) {
+	h := toolParamHeaders([]headerBinding{{path: []string{"n"}, header: "N"}}, map[string]interface{}{"n": 1e19})
+	if h["Mcp-Param-N"] != "10000000000000000000" {
+		t.Fatalf("header = %q", h["Mcp-Param-N"])
+	}
+	out, err := withStatelessMeta(json.RawMessage(`{"n":9007199254740993}`))
+	if err != nil || !strings.Contains(string(out), `"n":9007199254740993`) {
+		t.Fatalf("withStatelessMeta rounded a number: %s, %v", out, err)
 	}
 }

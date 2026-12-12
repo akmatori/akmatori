@@ -36,8 +36,12 @@ gateway resolves routing, enforces allowlists, executes, returns output.
   `Mcp-Method`/`Mcp-Name` headers, `Mcp-Param-*` for `x-mcp-header` arguments (tools with an invalid
   annotation are left out; a `-32020` mismatch re-lists and sends once more), 4xx + JSON-RPC body is
   an answer, `input_required` results are refused. With `tools.listChanged` a `subscriptions/listen`
-  SSE stream (no client timeout) refreshes the tool list; the 5-min refresh still runs. `tools/list`
-  follows `nextCursor` (max 100 pages). Network errors, timeouts, 401 and 5xx never trigger discover
+  SSE stream (no client timeout, 1 MiB per event) refreshes the tool list; only the pool's current
+  connection publishes tools (`refreshConn`); the 5-min refresh still runs. `tools/list` follows
+  `nextCursor` (100 pages, 20 MiB, 10000 tools). Network errors, timeouts, 401 and 5xx never trigger
+  discover; a 401 from discover is reported as such (sign-in). A JSON-RPC error answer is `*RPCError`
+  and never transient (no resend of a tool call). Tool-list changes compare names, descriptions and
+  input schemas. Auth headers may not use `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`
 - reload closes and re-initializes only servers whose url/transport/auth/namespace/disabled_tools
   changed, and closes removed ones. Reload records the wanted config per server (`pool.Expect`);
   a connect that finishes with another config, or for a removed server, is dropped with
