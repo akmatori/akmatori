@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -952,17 +953,49 @@ func (h *AgentWSHandler) sendIncidentMessage(incidentID, runID string, callback 
 		runID = uuid.NewString()
 	}
 	msg.RunID = runID
+	// nil means "no tools", like an empty list. Normalize it before the frame
+	// is encoded, so the frame and the stored allowlist say the same.
+	if msg.ToolAllowlist == nil {
+		msg.ToolAllowlist = []services.ToolAllowlistEntry{}
+	}
 
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return "", err
+	}
+	allowlistJSON, err := json.Marshal(msg.ToolAllowlist)
+	if err != nil {
+		return "", err
+	}
+
+	// Without a worker there is nothing to authorize. The check under h.mu
+	// below still decides; this one avoids a run row for work that cannot start.
+	h.mu.RLock()
+	connected := h.workerConn != nil
+	h.mu.RUnlock()
+	if !connected {
+		return "", ErrWorkerNotConnected
+	}
+
+	// Store the run's tool allowlist before the worker can call a tool: the
+	// gateway authorizes every call by X-Run-ID against this row. Without it
+	// every tool call would be refused, so a failed write stops the dispatch.
+	if err := database.StampAgentRunAllowlist(runID, incidentID, string(allowlistJSON)); err != nil {
+		return "", fmt.Errorf("store run tool allowlist: %w", err)
+	}
+	// A run that was not sent must not keep its tools.
+	notSent := func(cause error) (string, error) {
+		if err := database.FailAgentRun(runID, cause.Error()); err != nil {
+			slog.Warn("failed to end agent run that was not sent", "incident_id", incidentID, "run_id", runID, "err", err)
+		}
+		return "", cause
 	}
 
 	h.mu.Lock()
 	conn := h.workerConn
 	if conn == nil {
 		h.mu.Unlock()
-		return "", ErrWorkerNotConnected
+		return notSent(ErrWorkerNotConnected)
 	}
 	// Hold callbackMu through the write so the swap and the write succeed or
 	// fail atomically with respect to other goroutines. Two races are closed
@@ -1002,7 +1035,7 @@ func (h *AgentWSHandler) sendIncidentMessage(incidentID, runID string, callback 
 		}
 		h.callbackMu.Unlock()
 		h.mu.Unlock()
-		return "", writeErr
+		return notSent(writeErr)
 	}
 	h.callbackMu.Unlock()
 	h.mu.Unlock()
