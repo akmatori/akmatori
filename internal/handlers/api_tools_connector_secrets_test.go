@@ -59,8 +59,26 @@ func TestToolResponses_MaskConnectorSchemaSecrets(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if got.Settings["auth_token"] != database.ToolSecretMask {
-		t.Errorf("auth_token = %v, want mask", got.Settings["auth_token"])
+	if got.Settings["auth_token"] != database.ToolSecretMask || got.Settings["base_url"] != "https://cve.example.com" {
+		t.Errorf("settings = %v, want masked token and the public base_url", got.Settings)
+	}
+
+	// Create: the response keeps its settings (masked), and a mask copied
+	// from a response is not stored as the credential.
+	body = do(http.MethodPost, "/api/tools", fmt.Sprintf(`{"tool_type_id":%d,"name":"CVE feed 2","settings":{"base_url":"https://b.example.com","auth_token":%q}}`, tt.ID, testConnectorToken), (*APIHandler).handleTools, http.StatusCreated)
+	var created database.ToolInstance
+	if err := json.Unmarshal([]byte(body), &created); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	if created.Settings["auth_token"] != database.ToolSecretMask || created.Settings["base_url"] != "https://b.example.com" {
+		t.Errorf("create response settings = %v", created.Settings)
+	}
+	body = do(http.MethodPost, "/api/tools", fmt.Sprintf(`{"tool_type_id":%d,"name":"CVE feed 3","settings":{"base_url":"https://c.example.com","auth_token":%q}}`, tt.ID, database.ToolSecretMask), (*APIHandler).handleTools, http.StatusCreated)
+	if err := json.Unmarshal([]byte(body), &created); err != nil {
+		t.Fatalf("decode create: %v", err)
+	}
+	if copied, err := services.NewToolService().GetToolInstance(created.ID); err != nil || copied.Settings["auth_token"] != nil {
+		t.Errorf("a copied mask was stored: %v (err %v)", copied, err)
 	}
 
 	// The UI sends back what it read: the mask must keep the stored token.

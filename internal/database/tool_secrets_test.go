@@ -172,7 +172,49 @@ func TestToolSecrets_SchemaMarkedFields(t *testing.T) {
 		t.Error("expected the built-in list alone not to know api_token")
 	}
 	// A malformed schema falls back to the built-in list.
-	if _, ok := ToolSecretKeys(JSONB{"properties": "x"})["zabbix_token"]; !ok {
-		t.Error("built-in keys missing for a malformed schema")
+	if !IsToolSecretSettingFor(JSONB{"properties": "x"}, "zabbix_token") || IsToolSecretSettingFor(JSONB{"properties": "x"}, "zabbix_url") {
+		t.Error("malformed schema must use the built-in list")
+	}
+}
+
+// After an auth change (token field renamed, basic → bearer) the old field
+// stays in the row but leaves the schema: it must stay masked and kept.
+func TestToolSecrets_UndeclaredKeysOfSchemaTypeAreSecret(t *testing.T) {
+	schema := JSONB{"properties": map[string]interface{}{
+		"base_url":  map[string]interface{}{"type": "string"},
+		"new_token": map[string]interface{}{"type": "string", "secret": true},
+	}}
+	stored := JSONB{"base_url": "https://api.example.com", "new_token": "tok-2", "old_token": "tok-1", "password": "pw"}
+
+	got := RedactToolSettings(stored, schema)
+	for _, k := range []string{"new_token", "old_token", "password"} {
+		if got[k] != ToolSecretMask {
+			t.Errorf("%s = %v, want mask", k, got[k])
+		}
+	}
+	if got["base_url"] != "https://api.example.com" {
+		t.Errorf("declared public field changed: %v", got["base_url"])
+	}
+
+	incoming := JSONB{"base_url": "https://api.example.com", "new_token": ToolSecretMask, "old_token": ToolSecretMask}
+	RestoreToolSecretSettings(incoming, stored, schema)
+	if incoming["new_token"] != "tok-2" || incoming["old_token"] != "tok-1" || incoming["password"] != "pw" {
+		t.Errorf("undeclared secrets not restored: %v", incoming)
+	}
+}
+
+func TestToolSecrets_LegacySSHPrivateKey(t *testing.T) {
+	got := RedactToolSettings(JSONB{"ssh_private_key": "PEM", "ssh_hosts": []interface{}{}}, nil)
+	if got["ssh_private_key"] != ToolSecretMask {
+		t.Errorf("legacy ssh_private_key = %v, want mask", got["ssh_private_key"])
+	}
+}
+
+// On create nothing is stored: a mask copied from a response is dropped.
+func TestRestoreToolSecretSettings_CreateDropsMask(t *testing.T) {
+	incoming := JSONB{"zabbix_url": "https://zbx", "zabbix_token": ToolSecretMask}
+	RestoreToolSecretSettings(incoming, nil, nil)
+	if _, ok := incoming["zabbix_token"]; ok || incoming["zabbix_url"] != "https://zbx" {
+		t.Errorf("got %v", incoming)
 	}
 }

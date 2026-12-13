@@ -61,6 +61,10 @@ func (s *ToolService) CreateToolInstance(toolTypeID uint, name string, logicalNa
 		return nil, fmt.Errorf("validation failed: logical name resolves to empty after sanitization")
 	}
 
+	// A settings object copied from an API response carries masks: with
+	// nothing stored they would become the credential itself.
+	database.RestoreToolSecretSettings(settings, nil, toolType.Schema)
+
 	instance := &database.ToolInstance{
 		ToolTypeID:  toolTypeID,
 		Name:        name,
@@ -73,6 +77,8 @@ func (s *ToolService) CreateToolInstance(toolTypeID uint, name string, logicalNa
 		return nil, fmt.Errorf("failed to create tool instance: %w", err)
 	}
 
+	// The caller redacts by the tool type: attach the one already loaded.
+	instance.ToolType = toolType
 	return instance, nil
 }
 

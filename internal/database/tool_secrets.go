@@ -39,46 +39,70 @@ func IsToolSecretSetting(key string) bool {
 	return ok
 }
 
-// ToolSecretKeys returns the top-level settings keys that hold credentials for
-// a tool type: the built-in keys plus every schema property marked
-// `"secret": true`. HTTP connector types name their own auth fields (a token
-// field, "password"), so the fixed list alone does not cover them.
-func ToolSecretKeys(schema JSONB) map[string]struct{} {
-	keys := make(map[string]struct{}, len(toolSecretSettingKeys))
-	for k := range toolSecretSettingKeys {
-		keys[k] = struct{}{}
-	}
+// legacyToolSecretSettingKeys are secret keys of retired built-in schemas
+// that old rows can still hold (the SSH tool kept one PEM in
+// ssh_private_key before ssh_keys). The gateway schemas no longer name them.
+var legacyToolSecretSettingKeys = map[string]struct{}{
+	"ssh_private_key": {},
+}
+
+// toolSecretPolicy decides which top-level settings keys of one tool type
+// hold credentials. Built-in types store no schema: the fixed key lists
+// apply. A type with a stored schema (HTTP connectors) declares its fields;
+// there every key the schema does not declare as a public field is secret,
+// so an auth field left behind by an earlier auth method or token field name
+// stays masked.
+type toolSecretPolicy struct {
+	declared map[string]bool // schema property -> its "secret" flag
+}
+
+func newToolSecretPolicy(schema JSONB) toolSecretPolicy {
+	p := toolSecretPolicy{declared: map[string]bool{}}
 	props, _ := schema["properties"].(map[string]interface{})
 	for name, raw := range props {
-		prop, ok := raw.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		if secret, _ := prop["secret"].(bool); secret {
-			keys[name] = struct{}{}
-		}
+		prop, _ := raw.(map[string]interface{})
+		secret, _ := prop["secret"].(bool)
+		p.declared[name] = secret
 	}
-	return keys
+	return p
+}
+
+func (p toolSecretPolicy) isSecret(key string) bool {
+	if _, ok := toolSecretSettingKeys[key]; ok {
+		return true
+	}
+	if _, ok := legacyToolSecretSettingKeys[key]; ok {
+		return true
+	}
+	if secret, ok := p.declared[key]; ok {
+		return secret
+	}
+	return len(p.declared) > 0
+}
+
+// IsToolSecretSettingFor reports whether key holds a credential for a tool
+// type with this settings schema (see toolSecretPolicy).
+func IsToolSecretSettingFor(schema JSONB, key string) bool {
+	return newToolSecretPolicy(schema).isSecret(key)
 }
 
 // RedactToolSettings returns a copy of settings that is safe to return over
 // the API: each ssh_keys entry loses its private_key, and every non-empty
 // secret setting is replaced with ToolSecretMask. Empty secrets stay empty so
 // the UI can still tell "not configured" apart from "configured". schema is
-// the tool type's settings schema (see ToolSecretKeys). The input is never
+// the tool type's settings schema (see toolSecretPolicy). The input is never
 // mutated (it may be shared with a cached or preloaded row).
 func RedactToolSettings(settings, schema JSONB) JSONB {
 	if settings == nil {
 		return nil
 	}
-	secrets := ToolSecretKeys(schema)
+	policy := newToolSecretPolicy(schema)
 	out := make(JSONB, len(settings))
 	for k, v := range settings {
-		_, secret := secrets[k]
 		switch {
 		case k == "ssh_keys":
 			out[k] = redactSSHKeys(v)
-		case secret:
+		case policy.isSecret(k):
 			if s, ok := v.(string); (ok && s == "") || v == nil {
 				out[k] = v
 			} else {
@@ -120,12 +144,25 @@ func redactSSHKeys(v interface{}) interface{} {
 // object before it replaces the stored one: a secret key that is omitted, or
 // whose value is ToolSecretMask, keeps its stored value. An explicit empty
 // string clears the secret. schema is the tool type's settings schema (see
-// ToolSecretKeys). incoming is modified in place.
+// toolSecretPolicy). stored may be nil (create): a mask is then dropped.
+// incoming is modified in place.
 func RestoreToolSecretSettings(incoming, stored, schema JSONB) {
 	if incoming == nil {
 		return
 	}
-	for key := range ToolSecretKeys(schema) {
+	policy := newToolSecretPolicy(schema)
+	keys := make(map[string]struct{}, len(incoming)+len(stored))
+	for k := range incoming {
+		keys[k] = struct{}{}
+	}
+	for k := range stored {
+		keys[k] = struct{}{}
+	}
+	for key := range keys {
+		// ssh_keys are kept by the SSH key endpoints, not here.
+		if key == "ssh_keys" || !policy.isSecret(key) {
+			continue
+		}
 		newVal, present := incoming[key]
 		storedVal, hasStored := stored[key]
 		if present {
