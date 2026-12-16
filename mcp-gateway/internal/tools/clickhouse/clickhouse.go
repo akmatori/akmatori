@@ -209,7 +209,7 @@ func parseSettings(settings map[string]interface{}) *CHConfig {
 	}
 	if v, ok := settings["ch_port"].(float64); ok {
 		p := int(v)
-		if p >= 1 && p <= 65535 {
+		if float64(p) == v && p >= 1 && p <= 65535 {
 			config.Port = p
 		}
 	}
