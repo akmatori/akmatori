@@ -75,10 +75,12 @@ func connectorToolTypeDescription(c *database.HTTPConnector) string {
 // connector. When previousName is set and differs (a rename), the old row is
 // renamed so existing tool instances follow the connector; if a row with the
 // new name already exists, the old row is dropped when no instance uses it.
+// A schema that would make a stored secret public is refused.
 func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousName string) error {
+	schema := connectorSettingsSchema(c)
 	fields := map[string]interface{}{
 		"description": connectorToolTypeDescription(c),
-		"schema":      connectorSettingsSchema(c),
+		"schema":      schema,
 	}
 
 	var current database.ToolType
@@ -96,6 +98,9 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 		}
 		if oldErr == nil {
 			if !currentExists {
+				if err := rejectSecretToPublic(tx, &old, schema); err != nil {
+					return err
+				}
 				fields["name"] = c.ToolTypeName
 				if err := tx.Model(&database.ToolType{}).Where("id = ?", old.ID).Updates(fields).Error; err != nil {
 					return fmt.Errorf("failed to rename tool type %q to %q: %w", previousName, c.ToolTypeName, err)
@@ -109,6 +114,9 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 	}
 
 	if currentExists {
+		if err := rejectSecretToPublic(tx, &current, schema); err != nil {
+			return err
+		}
 		if err := tx.Model(&database.ToolType{}).Where("id = ?", current.ID).Updates(fields).Error; err != nil {
 			return fmt.Errorf("failed to update tool type %q: %w", c.ToolTypeName, err)
 		}
@@ -118,10 +126,32 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 	tt := database.ToolType{
 		Name:        c.ToolTypeName,
 		Description: fields["description"].(string),
-		Schema:      fields["schema"].(database.JSONB),
+		Schema:      schema,
 	}
 	if err := tx.Create(&tt).Error; err != nil {
 		return fmt.Errorf("failed to create tool type %q: %w", c.ToolTypeName, err)
+	}
+	return nil
+}
+
+// rejectSecretToPublic refuses a new schema for tt when an instance still
+// holds a value in a field that is secret now and public in the new schema:
+// tool settings are masked by the schema, so the value would become readable.
+// The operator clears the field (set it to "") or picks another field name.
+func rejectSecretToPublic(tx *gorm.DB, tt *database.ToolType, schema database.JSONB) error {
+	var instances []database.ToolInstance
+	if err := tx.Where("tool_type_id = ?", tt.ID).Find(&instances).Error; err != nil {
+		return fmt.Errorf("failed to list instances of tool type %q: %w", tt.Name, err)
+	}
+	for _, inst := range instances {
+		for key, value := range inst.Settings {
+			if value == nil || value == "" {
+				continue
+			}
+			if database.IsToolSecretSettingFor(tt.Schema, key) && !database.IsToolSecretSettingFor(schema, key) {
+				return fmt.Errorf("public field %q conflicts with a masked value stored in tool instance %d: set it to an empty string there first or use another field name", key, inst.ID)
+			}
+		}
 	}
 	return nil
 }

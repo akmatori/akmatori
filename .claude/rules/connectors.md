@@ -59,7 +59,8 @@ point at it through a nullable `connector_id`: `tool_instances`, `alert_source_i
   `ssh_private_key`); a type with a stored schema (HTTP connectors) shows only the fields its
   schema declares public, so a field left behind by an auth change stays masked. Callers preload
   `ToolType`; without it `redactToolInstance` drops the settings. Create and update restore or
-  drop masked values with the same policy
+  drop masked values with the same policy. `ensureConnectorToolType` refuses (409) a schema that
+  makes a masked field public while an instance still holds a value in it
 
 # Remote MCP servers (custom connectors)
 

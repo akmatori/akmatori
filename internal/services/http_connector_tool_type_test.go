@@ -1,6 +1,7 @@
 package services
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/akmatori/akmatori/internal/database"
@@ -201,5 +202,124 @@ func TestConnectorSettingsSchema_AuthMethods(t *testing.T) {
 				t.Errorf("auth %v: missing property %q", tt.auth, k)
 			}
 		}
+	}
+}
+
+// Tool settings are masked by the tool type's schema, so a field that holds a
+// stored secret must not become public by a connector change.
+func TestHTTPConnector_RefusesSecretFieldTurnedPublic(t *testing.T) {
+	const secret = "stored-secret"
+	bearer := func(field string) database.JSONB {
+		return database.JSONB{"method": "bearer_token", "token_field": field}
+	}
+	tests := []struct {
+		name      string
+		tokenName string
+		// steps are applied in order; only the last one must be refused.
+		steps []map[string]interface{}
+	}{
+		{"token field becomes the basic auth username", "username", []map[string]interface{}{
+			{"auth_config": database.JSONB{"method": "basic_auth"}},
+		}},
+		{"token field becomes the base URL field", "old_token", []map[string]interface{}{
+			{"auth_config": bearer("new_token"), "base_url_field": "old_token"},
+		}},
+		{"field left behind by an earlier change", "old_token", []map[string]interface{}{
+			{"auth_config": bearer("new_token")},
+			{"base_url_field": "old_token"},
+		}},
+		{"together with a rename", "old_token", []map[string]interface{}{
+			{"tool_type_name": "billing-v2", "auth_config": bearer("new_token"), "base_url_field": "old_token"},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := setupHTTPConnectorTestDB(t)
+			svc := &HTTPConnectorService{db: db}
+			c := validHTTPConnector()
+			c.AuthConfig = bearer(tt.tokenName)
+			if _, err := svc.CreateHTTPConnector(c); err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			toolType := findToolType(t, db, c.ToolTypeName)
+			inst := database.ToolInstance{ToolTypeID: toolType.ID, Name: "Billing", LogicalName: "billing",
+				Settings: database.JSONB{"base_url": "https://billing", tt.tokenName: secret}}
+			if err := db.Create(&inst).Error; err != nil {
+				t.Fatalf("create instance: %v", err)
+			}
+
+			last := len(tt.steps) - 1
+			for _, step := range tt.steps[:last] {
+				if _, err := svc.UpdateHTTPConnector(c.ID, step); err != nil {
+					t.Fatalf("setup step: %v", err)
+				}
+			}
+			before, err := svc.GetHTTPConnector(c.ID)
+			if err != nil {
+				t.Fatalf("get connector: %v", err)
+			}
+
+			_, err = svc.UpdateHTTPConnector(c.ID, tt.steps[last])
+			if err == nil || !strings.Contains(err.Error(), "conflicts with") {
+				t.Fatalf("err = %v, want a conflict", err)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Errorf("error contains the stored value: %v", err)
+			}
+
+			// Nothing changed: connector rolled back, the field still masked.
+			after, err := svc.GetHTTPConnector(c.ID)
+			if err != nil {
+				t.Fatalf("get connector: %v", err)
+			}
+			if after.ToolTypeName != before.ToolTypeName || after.BaseURLField != before.BaseURLField || after.AuthConfig["method"] != before.AuthConfig["method"] {
+				t.Errorf("connector changed: %+v, want %+v", after, before)
+			}
+			var got database.ToolInstance
+			if err := db.Preload("ToolType").First(&got, inst.ID).Error; err != nil {
+				t.Fatalf("load instance: %v", err)
+			}
+			if got.Settings[tt.tokenName] != secret {
+				t.Errorf("stored value changed: %v", got.Settings)
+			}
+			if v := database.RedactToolSettings(got.Settings, got.ToolType.Schema)[tt.tokenName]; v != database.ToolSecretMask {
+				t.Errorf("field is not masked after the refused update")
+			}
+
+			// Once the operator clears the field, the change is accepted.
+			cleared := database.JSONB{"base_url": "https://billing", tt.tokenName: ""}
+			if err := (&ToolService{db: db}).UpdateToolInstance(inst.ID, ToolInstanceUpdate{Settings: &cleared}); err != nil {
+				t.Fatalf("clear field: %v", err)
+			}
+			if _, err := svc.UpdateHTTPConnector(c.ID, tt.steps[last]); err != nil {
+				t.Fatalf("update after clearing: %v", err)
+			}
+		})
+	}
+}
+
+// A tool type kept for its instances is adopted by a new connector with the
+// same name: the same refusal applies.
+func TestHTTPConnector_CreateRefusesSecretFieldTurnedPublic(t *testing.T) {
+	db := setupHTTPConnectorTestDB(t)
+	svc := &HTTPConnectorService{db: db}
+	c := validHTTPConnector()
+	c.AuthConfig = database.JSONB{"method": "bearer_token", "token_field": "username"}
+	if _, err := svc.CreateHTTPConnector(c); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	toolType := findToolType(t, db, c.ToolTypeName)
+	if err := db.Create(&database.ToolInstance{ToolTypeID: toolType.ID, Name: "Billing", LogicalName: "billing",
+		Settings: database.JSONB{"username": "stored-secret"}}).Error; err != nil {
+		t.Fatalf("create instance: %v", err)
+	}
+	if err := svc.DeleteHTTPConnector(c.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	next := validHTTPConnector()
+	next.AuthConfig = database.JSONB{"method": "basic_auth"}
+	if _, err := svc.CreateHTTPConnector(next); err == nil || !strings.Contains(err.Error(), "conflicts with") {
+		t.Fatalf("err = %v, want a conflict", err)
 	}
 }
