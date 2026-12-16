@@ -33,7 +33,8 @@ var toolSecretSettingKeys = map[string]struct{}{
 
 // IsToolSecretSetting reports whether a top-level tool settings key holds a
 // credential that must never be returned over the API in plaintext. It knows
-// only the built-in keys; use ToolSecretKeys when the tool type is known.
+// only the built-in keys; use IsToolSecretSettingFor when the tool type is
+// known.
 func IsToolSecretSetting(key string) bool {
 	_, ok := toolSecretSettingKeys[key]
 	return ok
