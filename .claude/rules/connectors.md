@@ -57,7 +57,9 @@ point at it through a nullable `connector_id`: `tool_instances`, `alert_source_i
 - tool settings in API responses are masked by the tool type (`toolSecretPolicy` in
   `tool_secrets.go`): built-in types store no schema and use the fixed key lists (+ legacy
   `ssh_private_key`); a type with a stored schema (HTTP connectors) shows only the fields its
-  schema declares public, so a field left behind by an auth change stays masked. Callers preload
+  schema declares public, so a field left behind by an auth change stays masked. `ssh_keys` is the
+  managed key list only for types without a schema (`ManagesSSHKeys`); for a connector it is an
+  ordinary field and `AddSSHKey` is refused. Callers preload
   `ToolType`; without it `redactToolInstance` drops the settings. Create and update restore or
   drop masked values with the same policy. `ensureConnectorToolType` refuses (409) a schema that
   makes a masked field public while an instance still holds a value in it

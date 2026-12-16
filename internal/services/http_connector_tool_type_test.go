@@ -323,3 +323,68 @@ func TestHTTPConnector_CreateRefusesSecretFieldTurnedPublic(t *testing.T) {
 		t.Fatalf("err = %v, want a conflict", err)
 	}
 }
+
+// A connector can name its token field ssh_keys. It is then a string secret
+// like any other, not the key list of the SSH tool.
+func TestHTTPConnector_SSHKeysAsTokenField(t *testing.T) {
+	db := setupHTTPConnectorTestDB(t)
+	svc := &HTTPConnectorService{db: db}
+	tools := &ToolService{db: db}
+	c := validHTTPConnector()
+	c.AuthConfig = database.JSONB{"method": "bearer_token", "token_field": "ssh_keys"}
+	if _, err := svc.CreateHTTPConnector(c); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	inst, err := tools.CreateToolInstance(findToolType(t, db, c.ToolTypeName).ID, "Billing", "", database.JSONB{"base_url": "https://billing", "ssh_keys": "tok-1"})
+	if err != nil {
+		t.Fatalf("create instance: %v", err)
+	}
+
+	// update sends value (nil = omit the field) and returns the stored row.
+	update := func(value interface{}) *database.ToolInstance {
+		t.Helper()
+		settings := database.JSONB{"base_url": "https://billing"}
+		if value != nil {
+			settings["ssh_keys"] = value
+		}
+		if err := tools.UpdateToolInstance(inst.ID, ToolInstanceUpdate{Settings: &settings}); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+		got, err := tools.GetToolInstance(inst.ID)
+		if err != nil {
+			t.Fatalf("get: %v", err)
+		}
+		return got
+	}
+
+	got := update(database.ToolSecretMask)
+	if got.Settings["ssh_keys"] != "tok-1" {
+		t.Errorf("masked round trip stored %v", got.Settings["ssh_keys"])
+	}
+	if v := database.RedactToolSettings(got.Settings, got.ToolType.Schema)["ssh_keys"]; v != database.ToolSecretMask {
+		t.Errorf("response value = %v, want the mask", v)
+	}
+	if got := update(nil); got.Settings["ssh_keys"] != "tok-1" {
+		t.Errorf("omitted field stored %v", got.Settings["ssh_keys"])
+	}
+	if got := update("tok-2"); got.Settings["ssh_keys"] != "tok-2" {
+		t.Errorf("rotation stored %v", got.Settings["ssh_keys"])
+	}
+
+	// The SSH key endpoint must not overwrite the token with a key list.
+	if _, err := tools.AddSSHKey(inst.ID, "key", "PEM", true); err == nil || !strings.Contains(err.Error(), "validation failed") {
+		t.Errorf("AddSSHKey err = %v, want a refusal", err)
+	}
+
+	// The field can be cleared, so a change that makes it public can pass.
+	public := map[string]interface{}{"base_url_field": "ssh_keys", "auth_config": database.JSONB{"method": "bearer_token", "token_field": "token"}}
+	if _, err := svc.UpdateHTTPConnector(c.ID, public); err == nil || !strings.Contains(err.Error(), "conflicts with") {
+		t.Fatalf("err = %v, want a conflict", err)
+	}
+	if got := update(""); got.Settings["ssh_keys"] != "" {
+		t.Errorf("clearing stored %v", got.Settings["ssh_keys"])
+	}
+	if _, err := svc.UpdateHTTPConnector(c.ID, public); err != nil {
+		t.Errorf("update after clearing: %v", err)
+	}
+}

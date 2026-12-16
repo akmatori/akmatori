@@ -1,11 +1,9 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { toolsApi, toolTypesApi } from '../api/client';
 import type { ToolInstance, ToolType } from '../types';
-import { EMPTY_TOOL_FORM, type ToolFormData, type ToolSchema } from '../components/tools/toolFormTypes';
+import { EMPTY_TOOL_FORM, settingsForUpdate, type ToolFormData, type ToolSchema } from '../components/tools/toolFormTypes';
 import { getErrorMessage } from '../utils/errors';
 import { creatableToolTypes, scopedTools, type PartScope } from '../components/connectors/partScope';
-
-const MANAGED_SETTINGS_FIELDS = ['ssh_keys'];
 
 export function useToolManagement(scope?: PartScope) {
   const [tools, setTools] = useState<ToolInstance[]>([]);
@@ -107,8 +105,7 @@ export function useToolManagement(scope?: PartScope) {
         }
         onCreated?.(created.id);
       } else if (editingTool) {
-        const cleanSettings = { ...formData.settings };
-        MANAGED_SETTINGS_FIELDS.forEach(field => delete cleanSettings[field]);
+        const cleanSettings = settingsForUpdate(editingTool.tool_type?.name, formData.settings);
 
         // If the user renamed the tool, send empty logical_name so the backend
         // re-derives it from the new name. Otherwise preserve the existing slug.

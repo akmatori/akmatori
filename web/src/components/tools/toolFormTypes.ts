@@ -55,6 +55,22 @@ export const EMPTY_TOOL_FORM: ToolFormData = {
   enabled: true,
 };
 
+// SSH settings with their own form sections. They are special only on the
+// built-in ssh type: a connector can use these names for its own fields.
+const SSH_SECTION_FIELDS = new Set(['ssh_hosts', 'ssh_keys', 'ssh_private_key']);
+
+export function hasOwnSSHSection(typeName: string | undefined, field: string): boolean {
+  return typeName === 'ssh' && SSH_SECTION_FIELDS.has(field);
+}
+
+// settingsForUpdate drops the SSH key list from an update: the SSH key
+// endpoints own it.
+export function settingsForUpdate(typeName: string | undefined, settings: ToolSettings): ToolSettings {
+  const clean = { ...settings };
+  if (typeName === 'ssh') delete clean.ssh_keys;
+  return clean;
+}
+
 // inputValue narrows an unknown setting to something an <input> can display.
 export function inputValue(v: unknown): string | number {
   return typeof v === 'string' || typeof v === 'number' ? v : '';

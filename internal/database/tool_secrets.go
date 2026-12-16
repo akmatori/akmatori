@@ -87,8 +87,21 @@ func IsToolSecretSettingFor(schema JSONB, key string) bool {
 	return newToolSecretPolicy(schema).isSecret(key)
 }
 
+// managesSSHKeys reports whether "ssh_keys" is the key list kept by the SSH
+// key endpoints. In a type with a stored schema it is a field like any other:
+// a connector can use the name for its own token.
+func (p toolSecretPolicy) managesSSHKeys() bool {
+	return len(p.declared) == 0
+}
+
+// ManagesSSHKeys reports whether the SSH key endpoints own the "ssh_keys"
+// setting of a tool type with this settings schema (see toolSecretPolicy).
+func ManagesSSHKeys(schema JSONB) bool {
+	return newToolSecretPolicy(schema).managesSSHKeys()
+}
+
 // RedactToolSettings returns a copy of settings that is safe to return over
-// the API: each ssh_keys entry loses its private_key, and every non-empty
+// the API: each managed ssh_keys entry loses its private_key, and every non-empty
 // secret setting is replaced with ToolSecretMask. Empty secrets stay empty so
 // the UI can still tell "not configured" apart from "configured". schema is
 // the tool type's settings schema (see toolSecretPolicy). The input is never
@@ -101,7 +114,7 @@ func RedactToolSettings(settings, schema JSONB) JSONB {
 	out := make(JSONB, len(settings))
 	for k, v := range settings {
 		switch {
-		case k == "ssh_keys":
+		case k == "ssh_keys" && policy.managesSSHKeys():
 			out[k] = redactSSHKeys(v)
 		case policy.isSecret(k):
 			if s, ok := v.(string); (ok && s == "") || v == nil {
@@ -160,8 +173,8 @@ func RestoreToolSecretSettings(incoming, stored, schema JSONB) {
 		keys[k] = struct{}{}
 	}
 	for key := range keys {
-		// ssh_keys are kept by the SSH key endpoints, not here.
-		if key == "ssh_keys" || !policy.isSecret(key) {
+		// Managed ssh_keys are not a policy secret: UpdateToolInstance keeps them.
+		if !policy.isSecret(key) {
 			continue
 		}
 		newVal, present := incoming[key]

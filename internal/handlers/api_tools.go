@@ -248,6 +248,8 @@ func (h *APIHandler) handleSSHKeys(w http.ResponseWriter, r *http.Request, toolI
 		if err != nil {
 			if containsString(err.Error(), "already exists") {
 				api.RespondError(w, http.StatusConflict, err.Error())
+			} else if containsString(err.Error(), "validation failed") {
+				api.RespondError(w, http.StatusBadRequest, err.Error())
 			} else {
 				api.RespondError(w, http.StatusInternalServerError, "Failed to add SSH key")
 			}

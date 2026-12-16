@@ -98,9 +98,9 @@ type ToolInstanceUpdate struct {
 	// LogicalName: nil = unchanged; "" = re-derive from the (new or stored)
 	// name; anything else is sanitized via SlugifyLogicalName.
 	LogicalName *string
-	// Settings replaces the stored settings object when non-nil. ssh_keys are
-	// always kept from the stored row (managed via the SSH key endpoints), and
-	// secret keys that are omitted or sent as database.ToolSecretMask keep
+	// Settings replaces the stored settings object when non-nil. The ssh_keys
+	// of a built-in type are always kept from the stored row (managed via the
+	// SSH key endpoints), and secret keys that are omitted or sent as database.ToolSecretMask keep
 	// their stored value.
 	Settings *database.JSONB
 	Enabled  *bool
@@ -142,11 +142,13 @@ func (s *ToolService) UpdateToolInstance(id uint, upd ToolInstanceUpdate) error 
 		for k, v := range *upd.Settings {
 			settings[k] = v
 		}
-		// Always preserve ssh_keys from existing settings - they are managed via dedicated SSH key endpoints
-		if existingKeys, ok := existing.Settings["ssh_keys"]; ok {
-			settings["ssh_keys"] = existingKeys
-		} else {
-			delete(settings, "ssh_keys")
+		// Always preserve managed ssh_keys from existing settings - they change only via the SSH key endpoints
+		if database.ManagesSSHKeys(existing.ToolType.Schema) {
+			if existingKeys, ok := existing.Settings["ssh_keys"]; ok {
+				settings["ssh_keys"] = existingKeys
+			} else {
+				delete(settings, "ssh_keys")
+			}
 		}
 		database.RestoreToolSecretSettings(settings, existing.Settings, existing.ToolType.Schema)
 		updates["settings"] = settings
@@ -316,6 +318,10 @@ func (s *ToolService) AddSSHKey(toolInstanceID uint, name string, privateKey str
 	instance, err := s.GetToolInstance(toolInstanceID)
 	if err != nil {
 		return nil, err
+	}
+
+	if !database.ManagesSSHKeys(instance.ToolType.Schema) {
+		return nil, fmt.Errorf("validation failed: tool type %q has no SSH keys", instance.ToolType.Name)
 	}
 
 	// Validate that name is unique
