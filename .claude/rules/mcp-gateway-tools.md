@@ -187,8 +187,9 @@ page size), at most 20 pages; no proxy and no env proxy; redirects are refused.
 
 - `list_pull_request_commits`: sha, author, committer, first message line; `committer_differs: true`
   when the accounts (else the emails, else the names) are not the same, a neutral hint (rebase,
-  cherry-pick, web merge). File names only with `include_files` (50 per commit, 1000 per call).
-  `get_pull_request` has `commits` only when the server returns a count above 0
+  cherry-pick, web merge). File names only with `include_files` (50 per commit, 1000 per call);
+  a commit has no `files` when the server sends no list (`[]` = an empty commit).
+  `get_pull_request` has `commits` only when the server returns the count (a returned 0 is kept)
 - `merge_pull_request` (`gitea/merge.go`) is off while `gitea_merge_targets` is empty; it re-reads the
   setting from the DB on every call. A target line is `owner/repo:branch [glob ...] [!glob ...]`
   (`**` crosses directories and matches newlines; globs are anchored at the repo root and read as

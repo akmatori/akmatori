@@ -565,7 +565,8 @@ func (t *GiteaTool) GetPullRequest(ctx context.Context, incidentID string, args 
 			out["deletions"] = *pr.Deletions
 		}
 	}
-	if pr.Commits != nil && *pr.Commits > 0 {
+	// A returned 0 is kept: the head can have no commits that the base lacks.
+	if pr.Commits != nil {
 		out["commits"] = *pr.Commits
 	}
 	return forge.Marshal(out)
@@ -681,7 +682,9 @@ func (t *GiteaTool) ListPullRequestCommits(ctx context.Context, incidentID strin
 		if committerDiffers(c) {
 			item["committer_differs"] = true
 		}
-		if includeFiles {
+		// No list from the server (absent or null) is not an empty commit, so
+		// files is left out then.
+		if includeFiles && c.Files != nil {
 			n := min(len(c.Files), maxCommitFiles, filesLeft)
 			filesLeft -= n
 			names := make([]string, 0, n)

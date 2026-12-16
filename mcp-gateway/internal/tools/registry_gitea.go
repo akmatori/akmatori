@@ -62,7 +62,7 @@ func (r *Registry) registerGiteaTools() {
 			Description: "List the commits a Gitea pull request brings: sha, author, committer and first message line. Use it to check that the pull request contains only the intended change. " +
 				"committer_differs marks a commit whose committer is not its author; a rebase, cherry-pick or web merge can cause this, so it is a hint and not an error.",
 			InputSchema: mcp.InputSchema{Type: "object", Properties: prProps(map[string]mcp.Property{
-				"include_files": {Type: "boolean", Description: "Also list the file names of each commit (default false; at most 50 per commit and 1000 in total)"},
+				"include_files": {Type: "boolean", Description: "Also list the file names of each commit (default false; at most 50 per commit and 1000 in total). A commit without files in the result means that the server sent no list, not that the commit is empty"},
 			})},
 		},
 		func(ctx context.Context, incidentID string, args map[string]interface{}) (interface{}, error) {

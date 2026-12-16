@@ -593,6 +593,34 @@ func TestListPullRequestCommits_Caps(t *testing.T) {
 	}
 }
 
+func TestListPullRequestCommits_FilesOnlyWhenReturned(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/repos/infra/puppet/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, []map[string]interface{}{
+			{"sha": "absent"},
+			{"sha": "null", "files": nil},
+			{"sha": "empty", "files": []map[string]string{}},
+		})
+	})
+	tool, _, _ := newTestTool(t, Config{}, mux)
+	out, err := tool.ListPullRequestCommits(context.Background(), testIncident, map[string]interface{}{"repo": "infra/puppet", "number": float64(42), "include_files": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := decode(t, out)["commits"].([]interface{})
+	if len(list) != 3 {
+		t.Fatalf("unexpected output: %s", out)
+	}
+	for _, v := range list[:2] {
+		if files, ok := v.(map[string]interface{})["files"]; ok {
+			t.Errorf("a missing file list must not be reported: %v", files)
+		}
+	}
+	if files, ok := list[2].(map[string]interface{})["files"].([]interface{}); !ok || len(files) != 0 {
+		t.Errorf("an empty file list must be kept: %v", list[2])
+	}
+}
+
 func TestCommitterDiffers(t *testing.T) {
 	for name, tc := range map[string]struct {
 		json string
@@ -622,8 +650,11 @@ func TestGetPullRequest_CommitsOnlyWhenReturned(t *testing.T) {
 	mux.HandleFunc("/api/v1/repos/infra/puppet/pulls/2", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, map[string]interface{}{"number": 2})
 	})
+	mux.HandleFunc("/api/v1/repos/infra/puppet/pulls/3", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]interface{}{"number": 3, "commits": 0})
+	})
 	tool, _, _ := newTestTool(t, Config{}, mux)
-	for number, want := range map[float64]interface{}{1: float64(5), 2: nil} {
+	for number, want := range map[float64]interface{}{1: float64(5), 2: nil, 3: float64(0)} {
 		out, err := tool.GetPullRequest(context.Background(), testIncident, map[string]interface{}{"repo": "infra/puppet", "number": number})
 		if err != nil {
 			t.Fatal(err)
