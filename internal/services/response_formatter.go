@@ -16,7 +16,14 @@ import (
 
 // responseFormatterTimeout is the upper bound for the entire Format() call,
 // including the optional retry, when the caller does not provide its own deadline.
-const responseFormatterTimeout = 30 * time.Second
+// A reasoning model often needs more than 30 s for a long report. 45 s matches
+// correlationTimeout and stays below the worker's 60 s limit.
+const responseFormatterTimeout = 45 * time.Second
+
+// FormatterFallbackMarker starts a response that a formatting rule matched but
+// the formatter could not rewrite, so the reader knows why it is unformatted.
+// It comes first because the channel size limits cut the end of a message.
+const FormatterFallbackMarker = "_Formatter failed, raw output:_\n\n"
 
 // responseFormatterMaxInputBytes caps the combined raw response + reasoning
 // trace fed to the LLM. The reasoning trace is truncated from the start so the
@@ -45,10 +52,11 @@ func parseAndValidateResponse(raw string, specs []fieldSpec) (map[string]any, []
 
 // ResponseFormatter rewrites the agent's final incident response according to
 // the first matching FormattingRule for the incident's flow. It runs an extra
-// one-shot LLM call with the raw response plus the full reasoning log and
-// returns the reformatted text. When no rule matches, the LLM is unavailable,
-// or the call errors, the raw response is returned unchanged so callers can
-// rely on FormatForFlow() never failing.
+// one-shot LLM call with the raw response plus the reasoning log (when the
+// caller supplies one) and returns the reformatted text. When no rule matches,
+// the raw response is returned unchanged; when a rule matches but formatting
+// fails, it is returned after FormatterFallbackMarker. Callers can rely on
+// FormatForFlow() never failing.
 type ResponseFormatter struct {
 	caller OneShotLLMCaller
 }
@@ -72,8 +80,9 @@ type formatConfig struct {
 // FormatForFlow applies the first enabled FormattingRule matching the flow.
 // When no rule matches, rawResponse is returned unchanged — rules are the
 // only formatting mechanism; there is no global fallback. FormatForFlow never
-// returns an error: every failure mode collapses to passthrough so incident
-// finalization is never blocked by formatter problems.
+// returns an error: when a matched rule cannot be applied, the result is
+// FormatterFallbackMarker plus rawResponse, so incident finalization is never
+// blocked by formatter problems.
 func (f *ResponseFormatter) FormatForFlow(ctx context.Context, rawResponse, fullLog string, flow FormatFlow) string {
 	if f == nil || f.caller == nil {
 		return rawResponse
@@ -89,18 +98,22 @@ func (f *ResponseFormatter) FormatForFlow(ctx context.Context, rawResponse, full
 		return rawResponse
 	}
 
-	return f.formatWithConfig(ctx, rawResponse, fullLog, formatConfig{
+	formatted, ok := f.formatWithConfig(ctx, rawResponse, fullLog, formatConfig{
 		systemPrompt:        rule.SystemPrompt,
 		outputSchemaExample: rule.OutputSchemaExample,
 		maxTokens:           rule.MaxTokens,
 		temperature:         rule.Temperature,
 	})
+	if !ok {
+		return FormatterFallbackMarker + rawResponse
+	}
+	return formatted
 }
 
 // formatWithConfig runs the formatting pipeline (schema inference, one-shot
 // LLM call, validation with one retry, Slack rendering) with the supplied
-// config. All failures return rawResponse unchanged.
-func (f *ResponseFormatter) formatWithConfig(ctx context.Context, rawResponse, fullLog string, cfg formatConfig) string {
+// config. ok is false on any failure; the caller then uses the raw response.
+func (f *ResponseFormatter) formatWithConfig(ctx context.Context, rawResponse, fullLog string, cfg formatConfig) (string, bool) {
 	example := strings.TrimSpace(cfg.outputSchemaExample)
 	usingDefaultSchema := example == ""
 	if example == "" {
@@ -114,14 +127,14 @@ func (f *ResponseFormatter) formatWithConfig(ctx context.Context, rawResponse, f
 	if systemPrompt == "" {
 		systemPrompt = strings.TrimSpace(database.DefaultFormattingPrompt)
 		if systemPrompt == "" {
-			return rawResponse
+			return "", false
 		}
 	}
 
 	specs, err := inferSchema(example)
 	if err != nil {
 		slog.Warn("response formatter: failed to infer output schema, using raw response", "err", err)
-		return rawResponse
+		return "", false
 	}
 
 	// Restore constraints for the built-in default schema to preserve the
@@ -146,15 +159,15 @@ func (f *ResponseFormatter) formatWithConfig(ctx context.Context, rawResponse, f
 	llmSettings, err := database.GetLLMSettings()
 	if err != nil {
 		slog.Warn("response formatter: failed to load llm settings, using raw response", "err", err)
-		return rawResponse
+		return "", false
 	}
 	if llmSettings == nil || !llmSettings.IsConfigured() {
-		return rawResponse
+		return "", false
 	}
 
 	worker := BuildLLMSettingsForWorker(llmSettings)
 	if worker == nil {
-		return rawResponse
+		return "", false
 	}
 
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
@@ -177,12 +190,12 @@ func (f *ResponseFormatter) formatWithConfig(ctx context.Context, rawResponse, f
 		} else {
 			slog.Warn("response formatter: oneshot LLM failed, using raw response", "err", err)
 		}
-		return rawResponse
+		return "", false
 	}
 
 	formatted := strings.TrimSpace(raw)
 	if formatted == "" {
-		return rawResponse
+		return "", false
 	}
 
 	parsed, validationErrs := parseAndValidateResponse(formatted, specs)
@@ -199,26 +212,26 @@ func (f *ResponseFormatter) formatWithConfig(ctx context.Context, rawResponse, f
 		raw2, err2 := f.caller.OneShotLLM(ctx, worker, systemPrompt, retryUser, maxTokens, cfg.temperature)
 		if err2 != nil {
 			slog.Warn("response formatter: retry call failed, using raw response", "err", err2)
-			return rawResponse
+			return "", false
 		}
 		formatted2 := strings.TrimSpace(raw2)
 		if formatted2 == "" {
 			slog.Warn("response formatter: retry returned empty response, using raw response")
-			return rawResponse
+			return "", false
 		}
 		var secondErrs []string
 		parsed, secondErrs = parseAndValidateResponse(formatted2, specs)
 		if len(secondErrs) > 0 {
 			slog.Warn("response formatter: retry response failed validation, using raw response", "errors", secondErrs)
-			return rawResponse
+			return "", false
 		}
 	}
 
 	rendered := output.RenderMarkdown(parsed, specs)
 	if rendered == "" {
-		return rawResponse
+		return "", false
 	}
-	return rendered
+	return rendered, true
 }
 
 // buildFormatterUserPrompt assembles the user message with clearly delimited

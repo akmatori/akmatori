@@ -605,6 +605,48 @@ func TestFinalizeSlackMessageBody_LongResponseTriggersSummarizer(t *testing.T) {
 	}
 }
 
+// TestFinalizeSlackMessageBody_KeepsFormatterFallbackMarker verifies that the
+// marker of a failed formatter run stays at the start of the Slack message on
+// every path, also when the summarizer or the byte cap rewrites the body.
+func TestFinalizeSlackMessageBody_KeepsFormatterFallbackMarker(t *testing.T) {
+	cleanup := setupFinalizeTestDB(t)
+	defer cleanup()
+	seedFinalizeLLMSettings(t)
+
+	const structured = "[FINAL_RESULT]\nstatus: resolved\nsummary: handled\n[/FINAL_RESULT]"
+	long := strings.Repeat("Detailed investigation log line.\n", 500) + structured
+	summarizer := func(summary string, err error) *services.SlackSummarizer {
+		return services.NewSlackSummarizer(&fakeFinalizeOneShotCaller{respond: func() (string, error) {
+			return summary, err
+		}})
+	}
+
+	tests := []struct {
+		name       string
+		summarizer *services.SlackSummarizer
+		response   string
+	}{
+		{"short", summarizer("unused", nil), structured},
+		{"LLM summary", summarizer("Cluster recovered.", nil), long},
+		{"summarizer offline", summarizer("", services.ErrWorkerNotConnected), long},
+		{"no summarizer", nil, long},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := finalizeSlackMessageBody(context.Background(), tt.summarizer, services.FormatterFallbackMarker+tt.response, "uuid-marker")
+			if !strings.HasPrefix(got, services.FormatterFallbackMarker) {
+				t.Errorf("message must start with the fallback marker, got %.120q", got)
+			}
+			if n := strings.Count(got, strings.TrimSpace(services.FormatterFallbackMarker)); n != 1 {
+				t.Errorf("expected the marker once, got %d", n)
+			}
+			if len(got) > slackMaxTextBytes {
+				t.Errorf("result %d bytes exceeds cap %d", len(got), slackMaxTextBytes)
+			}
+		})
+	}
+}
+
 // TestFinalizeSlackMessageBody_WorkerNotConnectedUsesFallback verifies that
 // when the worker is unavailable the deterministic byte-truncation fallback
 // is used and a single in-budget message is still produced.

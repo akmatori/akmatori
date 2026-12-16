@@ -139,7 +139,7 @@ func TestResponseFormatter_MissingLLMSettingsPassthrough(t *testing.T) {
 
 	f := NewResponseFormatter(caller)
 	got := formatCatchAll(f, context.Background(), "raw output", "full log")
-	if got != "raw output" {
+	if got != FormatterFallbackMarker+"raw output" {
 		t.Errorf("expected passthrough, got %q", got)
 	}
 }
@@ -161,7 +161,7 @@ func TestResponseFormatter_MissingAPIKeyPassthrough(t *testing.T) {
 
 	f := NewResponseFormatter(caller)
 	got := formatCatchAll(f, context.Background(), "raw output", "full log")
-	if got != "raw output" {
+	if got != FormatterFallbackMarker+"raw output" {
 		t.Errorf("expected passthrough, got %q", got)
 	}
 }
@@ -266,7 +266,7 @@ func TestResponseFormatter_WorkerNotConnectedPassthrough(t *testing.T) {
 
 	f := NewResponseFormatter(caller)
 	got := formatCatchAll(f, context.Background(), "raw output", "full log")
-	if got != "raw output" {
+	if got != FormatterFallbackMarker+"raw output" {
 		t.Errorf("expected passthrough on ErrWorkerNotConnected, got %q", got)
 	}
 	if caller.callCount() != 1 {
@@ -285,7 +285,7 @@ func TestResponseFormatter_GenericErrorPassthrough(t *testing.T) {
 
 	f := NewResponseFormatter(caller)
 	got := formatCatchAll(f, context.Background(), "raw output", "full log")
-	if got != "raw output" {
+	if got != FormatterFallbackMarker+"raw output" {
 		t.Errorf("expected passthrough on generic error, got %q", got)
 	}
 }
@@ -301,7 +301,7 @@ func TestResponseFormatter_EmptyResultPassthrough(t *testing.T) {
 
 	f := NewResponseFormatter(caller)
 	got := formatCatchAll(f, context.Background(), "raw output", "full log")
-	if got != "raw output" {
+	if got != FormatterFallbackMarker+"raw output" {
 		t.Errorf("expected passthrough on empty/whitespace result, got %q", got)
 	}
 }
@@ -359,8 +359,8 @@ func TestResponseFormatter_AppliesDefaultTimeout(t *testing.T) {
 		t.Fatal("expected forwarded context to have an installed deadline")
 	}
 	remaining := time.Until(deadline)
-	if remaining <= 0 || remaining > responseFormatterTimeout+time.Second {
-		t.Errorf("expected default timeout near %v, got remaining=%v", responseFormatterTimeout, remaining)
+	if remaining <= 40*time.Second || remaining > 45*time.Second {
+		t.Errorf("expected default timeout near 45s, got remaining=%v", remaining)
 	}
 }
 
@@ -568,7 +568,7 @@ func TestResponseFormatter_FallbackWhenRetryReturnsEmpty(t *testing.T) {
 	if caller.callCount() != 2 {
 		t.Fatalf("expected 2 LLM calls, got %d", caller.callCount())
 	}
-	if got != "raw output" {
+	if got != FormatterFallbackMarker+"raw output" {
 		t.Errorf("expected raw fallback when retry returns empty, got %q", got)
 	}
 }
@@ -594,7 +594,7 @@ func TestResponseFormatter_FallbackAfterTwoValidationFailures(t *testing.T) {
 	if caller.callCount() != 2 {
 		t.Fatalf("expected 2 LLM calls, got %d", caller.callCount())
 	}
-	if got != "raw output" {
+	if got != FormatterFallbackMarker+"raw output" {
 		t.Errorf("expected raw fallback after two validation failures, got %q", got)
 	}
 }
@@ -620,7 +620,7 @@ func TestResponseFormatter_FallbackOnRetryCallError(t *testing.T) {
 	if caller.callCount() != 2 {
 		t.Fatalf("expected 2 LLM calls, got %d", caller.callCount())
 	}
-	if got != "raw output" {
+	if got != FormatterFallbackMarker+"raw output" {
 		t.Errorf("expected raw fallback on retry error, got %q", got)
 	}
 }
@@ -815,7 +815,7 @@ func TestResponseFormatter_EmptyRenderFallback(t *testing.T) {
 
 	f := NewResponseFormatter(caller)
 	got := formatCatchAll(f, context.Background(), "raw output", "")
-	if got != "raw output" {
+	if got != FormatterFallbackMarker+"raw output" {
 		t.Errorf("expected rawResponse fallback when render is empty, got %q", got)
 	}
 }
