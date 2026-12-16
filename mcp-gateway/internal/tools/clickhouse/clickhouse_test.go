@@ -315,23 +315,23 @@ func TestBuildDSN(t *testing.T) {
 	}{
 		{
 			"basic DSN",
-			&CHConfig{Host: "localhost", Port: 8123, Database: "default", Username: "user", Password: "pass", Timeout: 30},
-			[]string{"clickhouse://user:pass@localhost:8123/default", "dial_timeout=30s", "read_timeout=30s"},
+			&CHConfig{Host: "localhost", Port: 9000, Database: "default", Username: "user", Password: "pass", Timeout: 30},
+			[]string{"clickhouse://user:pass@localhost:9000/default", "dial_timeout=30s", "read_timeout=30s"},
 		},
 		{
 			"with SSL",
-			&CHConfig{Host: "ch.example.com", Port: 8443, Database: "analytics", Username: "admin", Password: "secret", SSLEnabled: true, Timeout: 60},
-			[]string{"clickhouse://admin:secret@ch.example.com:8443/analytics", "secure=true", "dial_timeout=60s"},
+			&CHConfig{Host: "ch.example.com", Port: 9440, Database: "analytics", Username: "admin", Password: "secret", SSLEnabled: true, Timeout: 60},
+			[]string{"clickhouse://admin:secret@ch.example.com:9440/analytics", "secure=true", "dial_timeout=60s"},
 		},
 		{
 			"without SSL",
-			&CHConfig{Host: "localhost", Port: 8123, Database: "test", Username: "u", Password: "p", SSLEnabled: false, Timeout: 30},
-			[]string{"clickhouse://u:p@localhost:8123/test"},
+			&CHConfig{Host: "localhost", Port: 9000, Database: "test", Username: "u", Password: "p", SSLEnabled: false, Timeout: 30},
+			[]string{"clickhouse://u:p@localhost:9000/test"},
 		},
 		{
 			"special chars in credentials",
-			&CHConfig{Host: "localhost", Port: 8123, Database: "default", Username: "user@co", Password: "p@ss/w:d", Timeout: 30},
-			[]string{"clickhouse://", "@localhost:8123/default"},
+			&CHConfig{Host: "localhost", Port: 9000, Database: "default", Username: "user@co", Password: "p@ss/w:d", Timeout: 30},
+			[]string{"clickhouse://", "@localhost:9000/default"},
 		},
 	}
 
@@ -356,7 +356,7 @@ func TestGetConfig_CacheHit(t *testing.T) {
 
 	config := &CHConfig{
 		Host:     "localhost",
-		Port:     8123,
+		Port:     9000,
 		Database: "testdb",
 		Username: "user",
 		Password: "pass",
@@ -382,7 +382,7 @@ func TestGetConfig_LogicalNameCacheHit(t *testing.T) {
 
 	config := &CHConfig{
 		Host:     "prod-host",
-		Port:     8123,
+		Port:     9000,
 		Database: "proddb",
 		Username: "admin",
 		Password: "secret",
@@ -613,7 +613,7 @@ func newToolWithMock(mockExec queryExecFunc) *ClickHouseTool {
 	tool := NewClickHouseTool(testLogger(), nil)
 	tool.execQuery = mockExec
 	tool.resolveConfig = func(ctx context.Context, incidentID string, logicalName ...string) (*CHConfig, error) {
-		return &CHConfig{Host: "localhost", Port: 8123, Database: "default", Username: "user", Password: "pass", Timeout: 30}, nil
+		return &CHConfig{Host: "localhost", Port: 9000, Database: "default", Username: "user", Password: "pass", Timeout: 30}, nil
 	}
 	return tool
 }
@@ -732,7 +732,7 @@ func TestExecuteQuery_CacheHit(t *testing.T) {
 	tool := NewClickHouseTool(testLogger(), nil)
 	defer tool.Stop()
 
-	config := &CHConfig{Host: "localhost", Port: 8123, Database: "testdb", Username: "user", Password: "pass", Timeout: 30}
+	config := &CHConfig{Host: "localhost", Port: 9000, Database: "testdb", Username: "user", Password: "pass", Timeout: 30}
 	tool.configCache.Set(configCacheKey("test-incident"), config)
 
 	query := "SELECT * FROM users LIMIT 100"
@@ -1376,7 +1376,7 @@ func TestExecuteQuery_WithLogicalName(t *testing.T) {
 	tool := NewClickHouseTool(testLogger(), nil)
 	defer tool.Stop()
 
-	config := &CHConfig{Host: "prod-host", Port: 8123, Database: "proddb", Username: "admin", Password: "secret", Timeout: 30}
+	config := &CHConfig{Host: "prod-host", Port: 9000, Database: "proddb", Username: "admin", Password: "secret", Timeout: 30}
 	tool.configCache.Set("creds:logical:clickhouse:prod-ch", config)
 
 	query := "SELECT 1 LIMIT 100"
@@ -1587,7 +1587,7 @@ func TestGetClusterInfo_HasLimit(t *testing.T) {
 func TestBuildDSN_URLEncodesCredentials(t *testing.T) {
 	config := &CHConfig{
 		Host:     "localhost",
-		Port:     8123,
+		Port:     9000,
 		Database: "default",
 		Username: "user@domain",
 		Password: "p@ss:word/123",
@@ -1620,6 +1620,32 @@ func TestParseSettings_WrongTypes(t *testing.T) {
 	}
 	if config.Timeout != DefaultTimeout {
 		t.Errorf("expected default timeout for wrong type, got %d", config.Timeout)
+	}
+}
+
+func TestParseSettings_DefaultPort(t *testing.T) {
+	tests := []struct {
+		name     string
+		settings map[string]interface{}
+		want     int
+	}{
+		{"missing port", map[string]interface{}{}, 9000},
+		{"missing port, SSL off", map[string]interface{}{"ch_ssl_enabled": false}, 9000},
+		{"missing port, SSL on", map[string]interface{}{"ch_ssl_enabled": true}, 9440},
+		{"null port, SSL on", map[string]interface{}{"ch_port": nil, "ch_ssl_enabled": true}, 9440},
+		{"invalid port", map[string]interface{}{"ch_port": float64(0)}, 9000},
+		{"invalid port, SSL on", map[string]interface{}{"ch_port": float64(70000), "ch_ssl_enabled": true}, 9440},
+		{"wrong type, SSL on", map[string]interface{}{"ch_port": "9000", "ch_ssl_enabled": true}, 9440},
+		{"saved 9000 is kept with SSL", map[string]interface{}{"ch_port": float64(9000), "ch_ssl_enabled": true}, 9000},
+		{"saved 8123 is kept", map[string]interface{}{"ch_port": float64(8123)}, 8123},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := parseSettings(tt.settings).Port; got != tt.want {
+				t.Errorf("port = %d, want %d", got, tt.want)
+			}
+		})
 	}
 }
 
