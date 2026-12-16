@@ -24,9 +24,11 @@ formatting mechanism; no match → raw response. `/api/settings/formatting` is 4
   invalid stored expr → rule skipped; Go parser + TS mirror `matchExpression.ts` must stay in sync)
 - `FormatForFlow(ctx, raw, fullLog, FormatFlow)` never errors: no match → raw unchanged; a matched rule
   that fails → `FormatterFallbackMarker` + raw (stored and posted). The marker stays first because size
-  caps cut the end; `finalizeSlackMessageBody` keeps it out of the summarizer
+  caps cut the end; `finalizeSlackMessageBody` keeps it out of the summarizer. Its text must not say
+  "raw": a summary can follow it
 - skips error responses; cron formats only on match (`full_log` keeps raw) and passes no reasoning log
-  (mostly tool output); proposal chat never formats
+  (mostly tool output), so the default prompt and the user-prompt header must treat the trace as
+  optional; proposal chat never formats
 - time limit 45 s for the call and its retry together, all flows (see the `oneshot-llm` rule)
 - flow identity via `BuildFormatFlow(runID, channelUUID)` (reads the `agent_runs` row); Slack chat
   channel via `FindByExternalID`

@@ -1879,8 +1879,11 @@ func TestCronRunner_AgentTick_FormatsOnMatchingRule(t *testing.T) {
 	if !contains(caller.lastUser, "Final cron summary") {
 		t.Errorf("formatter prompt missing the raw response: %q", caller.lastUser)
 	}
-	if contains(caller.lastUser, "streaming output") || contains(caller.lastUser, "Full reasoning") {
-		t.Errorf("formatter prompt of a cron run must not carry the reasoning log: %q", caller.lastUser)
+	if contains(caller.lastUser, "streaming output") || contains(caller.lastUser, "reasoning") {
+		t.Errorf("formatter prompt of a cron run must not carry or mention the reasoning log: %q", caller.lastUser)
+	}
+	if !contains(caller.lastSystem, "If a reasoning trace is provided") {
+		t.Errorf("default system prompt must describe the reasoning trace as optional: %q", caller.lastSystem)
 	}
 
 	skills := runner.skills.(*fakeSkillIncidentManager)

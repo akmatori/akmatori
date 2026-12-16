@@ -440,6 +440,34 @@ func TestResponseFormatter_TruncatesLargeRawResponse(t *testing.T) {
 	}
 }
 
+// TestBuildFormatterUserPrompt_HeaderMatchesReasoning verifies that the header
+// announces the reasoning trace only when the prompt has a reasoning section.
+func TestBuildFormatterUserPrompt_HeaderMatchesReasoning(t *testing.T) {
+	tests := []struct {
+		name     string
+		fullLog  string
+		maxBytes int
+		want     bool
+	}{
+		{"with log", "step 1", 1000, true},
+		{"truncated log", strings.Repeat("step ", 1000), 1000, true},
+		{"empty log", "", 1000, false},
+		{"blank log", " \n", 1000, false},
+		{"no byte limit drops the log", "step 1", 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prompt := buildFormatterUserPrompt("raw", tt.fullLog, tt.maxBytes)
+			if got := strings.Contains(prompt, "--- Full reasoning ---"); got != tt.want {
+				t.Errorf("reasoning section present = %v, want %v: %q", got, tt.want, prompt)
+			}
+			if got := strings.Contains(prompt, "reasoning trace is provided"); got != tt.want {
+				t.Errorf("header announces reasoning = %v, want %v: %q", got, tt.want, prompt)
+			}
+		})
+	}
+}
+
 // TestResponseFormatter_DropsReasoningWhenBudgetSmallerThanTruncationNote
 // pins the codex finding: when rawResponse leaves a positive but sub-note-sized
 // remainder for reasoning, the assembled prompt must still respect maxBytes.
@@ -470,6 +498,9 @@ func TestResponseFormatter_DropsReasoningWhenBudgetSmallerThanTruncationNote(t *
 	}
 	if strings.Contains(prompt, truncationNote) {
 		t.Error("expected truncation note to be omitted when reasoning section is dropped")
+	}
+	if strings.Contains(prompt, "reasoning trace") {
+		t.Error("header must not announce a reasoning trace when the section is dropped")
 	}
 }
 

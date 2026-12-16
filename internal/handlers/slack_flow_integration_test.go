@@ -607,11 +607,16 @@ func TestFinalizeSlackMessageBody_LongResponseTriggersSummarizer(t *testing.T) {
 
 // TestFinalizeSlackMessageBody_KeepsFormatterFallbackMarker verifies that the
 // marker of a failed formatter run stays at the start of the Slack message on
-// every path, also when the summarizer or the byte cap rewrites the body.
+// every path, also when the summarizer or the byte cap rewrites the body. The
+// marker must not call the text raw, because a summary can follow it.
 func TestFinalizeSlackMessageBody_KeepsFormatterFallbackMarker(t *testing.T) {
 	cleanup := setupFinalizeTestDB(t)
 	defer cleanup()
 	seedFinalizeLLMSettings(t)
+
+	if strings.Contains(strings.ToLower(services.FormatterFallbackMarker), "raw") {
+		t.Errorf("marker must stay accurate before a summary, got %q", services.FormatterFallbackMarker)
+	}
 
 	const structured = "[FINAL_RESULT]\nstatus: resolved\nsummary: handled\n[/FINAL_RESULT]"
 	long := strings.Repeat("Detailed investigation log line.\n", 500) + structured
@@ -625,11 +630,12 @@ func TestFinalizeSlackMessageBody_KeepsFormatterFallbackMarker(t *testing.T) {
 		name       string
 		summarizer *services.SlackSummarizer
 		response   string
+		wantBody   string
 	}{
-		{"short", summarizer("unused", nil), structured},
-		{"LLM summary", summarizer("Cluster recovered.", nil), long},
-		{"summarizer offline", summarizer("", services.ErrWorkerNotConnected), long},
-		{"no summarizer", nil, long},
+		{"short", summarizer("unused", nil), structured, "handled"},
+		{"LLM summary", summarizer("Cluster recovered.", nil), long, "Cluster recovered."},
+		{"summarizer offline", summarizer("", services.ErrWorkerNotConnected), long, ""},
+		{"no summarizer", nil, long, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -639,6 +645,9 @@ func TestFinalizeSlackMessageBody_KeepsFormatterFallbackMarker(t *testing.T) {
 			}
 			if n := strings.Count(got, strings.TrimSpace(services.FormatterFallbackMarker)); n != 1 {
 				t.Errorf("expected the marker once, got %d", n)
+			}
+			if !strings.Contains(got, tt.wantBody) {
+				t.Errorf("message must contain %q, got %.200q", tt.wantBody, got)
 			}
 			if len(got) > slackMaxTextBytes {
 				t.Errorf("result %d bytes exceeds cap %d", len(got), slackMaxTextBytes)

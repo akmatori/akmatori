@@ -22,8 +22,9 @@ const responseFormatterTimeout = 45 * time.Second
 
 // FormatterFallbackMarker starts a response that a formatting rule matched but
 // the formatter could not rewrite, so the reader knows why it is unformatted.
-// It comes first because the channel size limits cut the end of a message.
-const FormatterFallbackMarker = "_Formatter failed, raw output:_\n\n"
+// It comes first because the channel size limits cut the end of a message. It
+// does not call the text raw: the Slack path can still summarize a long one.
+const FormatterFallbackMarker = "_Response formatting failed._\n\n"
 
 // responseFormatterMaxInputBytes caps the combined raw response + reasoning
 // trace fed to the LLM. The reasoning trace is truncated from the start so the
@@ -239,10 +240,12 @@ func (f *ResponseFormatter) formatWithConfig(ctx context.Context, rawResponse, f
 // maxBytes, the reasoning trace is truncated from the start (oldest content
 // dropped first) so the portion adjacent to the final response is preserved.
 // If the raw response alone exceeds the budget, it is truncated from the
-// start as well so the assembled prompt stays within maxBytes.
+// start as well so the assembled prompt stays within maxBytes. The header
+// mentions the reasoning trace only when the prompt has a reasoning section.
 func buildFormatterUserPrompt(rawResponse, fullLog string, maxBytes int) string {
 	const (
-		header                 = "Reformat the agent's incident report using the configured output structure. The reasoning trace is provided as supporting context only — do not include it verbatim in the output.\n\n"
+		header                 = "Reformat the agent's incident report using the configured output structure.\n\n"
+		headerWithReasoning    = "Reformat the agent's incident report using the configured output structure. The reasoning trace is provided as supporting context only — do not include it verbatim in the output.\n\n"
 		responseLabel          = "--- Raw response ---\n"
 		reasoningLabel         = "\n\n--- Full reasoning ---\n"
 		truncationNote         = "[... earlier reasoning truncated ...]\n"
@@ -253,7 +256,7 @@ func buildFormatterUserPrompt(rawResponse, fullLog string, maxBytes int) string 
 		return header + responseLabel + rawResponse
 	}
 
-	overhead := len(header) + len(responseLabel) + len(reasoningLabel)
+	overhead := len(headerWithReasoning) + len(responseLabel) + len(reasoningLabel)
 	hasReasoning := strings.TrimSpace(fullLog) != ""
 	if !hasReasoning {
 		overhead = len(header) + len(responseLabel)
@@ -281,7 +284,7 @@ func buildFormatterUserPrompt(rawResponse, fullLog string, maxBytes int) string 
 	}
 
 	if len(fullLog) <= budgetForLog {
-		return header + responseLabel + rawResponse + reasoningLabel + fullLog
+		return headerWithReasoning + responseLabel + rawResponse + reasoningLabel + fullLog
 	}
 
 	// If the remaining budget cannot even fit the truncation note alone,
@@ -295,7 +298,7 @@ func buildFormatterUserPrompt(rawResponse, fullLog string, maxBytes int) string 
 
 	cutoff := len(fullLog) - budgetForLog + len(truncationNote)
 	if cutoff < 0 || cutoff >= len(fullLog) {
-		return header + responseLabel + rawResponse + reasoningLabel + truncationNote
+		return headerWithReasoning + responseLabel + rawResponse + reasoningLabel + truncationNote
 	}
 	// Advance to the next UTF-8 rune boundary so we never slice mid-rune
 	// and feed invalid UTF-8 to the LLM.
@@ -303,10 +306,10 @@ func buildFormatterUserPrompt(rawResponse, fullLog string, maxBytes int) string 
 		cutoff++
 	}
 	if cutoff >= len(fullLog) {
-		return header + responseLabel + rawResponse + reasoningLabel + truncationNote
+		return headerWithReasoning + responseLabel + rawResponse + reasoningLabel + truncationNote
 	}
 	tail := fullLog[cutoff:]
-	return fmt.Sprintf("%s%s%s%s%s%s", header, responseLabel, rawResponse, reasoningLabel, truncationNote, tail)
+	return fmt.Sprintf("%s%s%s%s%s%s", headerWithReasoning, responseLabel, rawResponse, reasoningLabel, truncationNote, tail)
 }
 
 // truncateFromStart returns s unchanged when len(s) <= budget; otherwise it
