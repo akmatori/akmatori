@@ -860,7 +860,7 @@ func TestGenerateToolUsageExample_Gitea(t *testing.T) {
 		ToolType:    database.ToolType{ID: 9, Name: "gitea"},
 	}
 	example := generateToolUsageExample(tool)
-	for _, fn := range []string{"gitea.get_pull_request\"", "gitea.list_pull_request_files", "gitea.get_pull_request_diff", "gitea.get_file", "gitea.list_pull_request_comments", "gitea.search_pull_requests", "create_pull_request_comment", "gitea.merge_pull_request"} {
+	for _, fn := range []string{"gitea.get_pull_request\"", "gitea.list_pull_request_files", "gitea.list_pull_request_commits", "gitea.get_pull_request_diff", "gitea.get_file", "gitea.list_pull_request_comments", "gitea.search_pull_requests", "create_pull_request_comment", "gitea.merge_pull_request"} {
 		if !strings.Contains(example, fn) {
 			t.Errorf("expected %s in the example, got: %s", fn, example)
 		}

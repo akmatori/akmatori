@@ -26,7 +26,7 @@ func prProps(extra map[string]mcp.Property) map[string]mcp.Property {
 	return props
 }
 
-// registerGiteaTools registers gitea.* (6 read tools, 1 comment tool that
+// registerGiteaTools registers gitea.* (7 read tools, 1 comment tool that
 // is refused unless the instance has gitea_allow_comments on, and 1 merge
 // tool that is refused unless gitea_merge_targets lists the target).
 func (r *Registry) registerGiteaTools() {
@@ -37,7 +37,7 @@ func (r *Registry) registerGiteaTools() {
 	r.server.RegisterTool(
 		mcp.Tool{
 			Name:        "gitea.get_pull_request",
-			Description: "Get a Gitea pull request: title, body, author, base/head branch and sha, state, mergeable, labels, reviewers, line counts.",
+			Description: "Get a Gitea pull request: title, body, author, base/head branch and sha, state, mergeable, labels, reviewers, line counts (and the commit count when the server reports it).",
 			InputSchema: mcp.InputSchema{Type: "object", Properties: prProps(nil)},
 		},
 		func(ctx context.Context, incidentID string, args map[string]interface{}) (interface{}, error) {
@@ -53,6 +53,20 @@ func (r *Registry) registerGiteaTools() {
 		},
 		func(ctx context.Context, incidentID string, args map[string]interface{}) (interface{}, error) {
 			return gt.ListPullRequestFiles(ctx, incidentID, args)
+		},
+	)
+
+	r.server.RegisterTool(
+		mcp.Tool{
+			Name: "gitea.list_pull_request_commits",
+			Description: "List the commits a Gitea pull request brings: sha, author, committer and first message line. Use it to check that the pull request contains only the intended change. " +
+				"committer_differs marks a commit whose committer is not its author; a rebase, cherry-pick or web merge can cause this, so it is a hint and not an error.",
+			InputSchema: mcp.InputSchema{Type: "object", Properties: prProps(map[string]mcp.Property{
+				"include_files": {Type: "boolean", Description: "Also list the file names of each commit (default false; at most 50 per commit and 1000 in total)"},
+			})},
+		},
+		func(ctx context.Context, incidentID string, args map[string]interface{}) (interface{}, error) {
+			return gt.ListPullRequestCommits(ctx, incidentID, args)
 		},
 	)
 
@@ -154,5 +168,5 @@ func (r *Registry) registerGiteaTools() {
 		},
 	)
 
-	r.logger.Println("Gitea tools registered (8 methods)")
+	r.logger.Println("Gitea tools registered (9 methods)")
 }
