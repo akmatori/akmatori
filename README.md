@@ -195,7 +195,7 @@ Akmatori uses a secure multi-container architecture:
 ```
 ┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
 │  Alert Sources  │────▶│    API Server   │◀───▶│   PostgreSQL    │
-│  (Prometheus,   │     │  (Go backend)   │     │   (encrypted    │
+│  (Prometheus,   │     │  (Go backend)   │     │   (incidents,   │
 │   PagerDuty,    │     │                 │     │   credentials)  │
 │   Datadog...)   │     └────────┬────────┘     └─────────────────┘
 └─────────────────┘              │

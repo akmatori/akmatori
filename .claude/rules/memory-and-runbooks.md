@@ -73,6 +73,8 @@ mirror is removed.
   (`GET /api/memories/{id}` → `references`) and `memory.get` returns them for the agent (memories
   by scope + name + id, files by path); anything that is not a
   slug, `scope/slug` or a valid context filename is `invalid` and never becomes a path
+- `POST /api/memories` stores an empty `created_by` as `operator` (handler only, an explicit
+  `agent` stays); `PUT` with an empty `created_by` leaves the author unchanged
 - memory API for the UI: `PUT /api/memories/{id}` clears the body (or `evidence_note`) only when
   the request has that key (`UpdateMemory(id, m, MemoryUpdateSet{Body, EvidenceNote})`; other empty
   fields mean "unchanged"); `GET /api/memories?evidence=` filters by grade;
