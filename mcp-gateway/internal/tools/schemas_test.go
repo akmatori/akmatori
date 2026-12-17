@@ -558,8 +558,12 @@ func TestClickHouseSchema_Defaults(t *testing.T) {
 	schema, _ := GetToolSchema("clickhouse")
 	props := schema.SettingsSchema.Properties
 
-	if props["ch_port"].Default != 8123 {
-		t.Errorf("expected ch_port default 8123, got %v", props["ch_port"].Default)
+	if props["ch_port"].Default != 9000 {
+		t.Errorf("expected ch_port default 9000, got %v", props["ch_port"].Default)
+	}
+	// The form shows this text: it must name the default used with SSL.
+	if !strings.Contains(props["ch_port"].Description, "9440") {
+		t.Errorf("expected ch_port description to name the SSL default 9440, got %q", props["ch_port"].Description)
 	}
 
 	if props["ch_ssl_enabled"].Default != false {

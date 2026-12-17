@@ -714,8 +714,8 @@ func getClickHouseSchema() ToolTypeSchema {
 				},
 				"ch_port": {
 					Type:        "integer",
-					Description: "ClickHouse HTTP protocol port",
-					Default:     8123,
+					Description: "ClickHouse native protocol port (not the HTTP port). Leave empty to use 9000, or 9440 when SSL is enabled",
+					Default:     9000,
 					Minimum:     intPtr(1),
 					Maximum:     intPtr(65535),
 				},
