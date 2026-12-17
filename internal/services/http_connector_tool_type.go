@@ -76,7 +76,8 @@ func connectorToolTypeDescription(c *database.HTTPConnector) string {
 // connector. When previousName is set and differs (a rename), the old row is
 // renamed so existing tool instances follow the connector; if a row with the
 // new name already exists, the old row is dropped when no instance uses it.
-// Fields recorded as secret stay secret in the new schema (keepSecretFields).
+// Fields recorded as secret stay secret in the new schema (keepSecretFields);
+// on a rename onto an existing row the secret fields of both rows are kept.
 func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousName string) error {
 	schema := connectorSettingsSchema(c)
 	fields := map[string]interface{}{
@@ -98,10 +99,12 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 			return fmt.Errorf("failed to look up tool type %q: %w", previousName, oldErr)
 		}
 		if oldErr == nil {
+			// The connector's secret history follows it, also onto a
+			// tool type that already has the new name.
+			if err := keepSecretFields(tx, &old, schema); err != nil {
+				return err
+			}
 			if !currentExists {
-				if err := keepSecretFields(tx, &old, schema); err != nil {
-					return err
-				}
 				fields["name"] = c.ToolTypeName
 				if err := tx.Model(&database.ToolType{}).Where("id = ?", old.ID).Updates(fields).Error; err != nil {
 					return fmt.Errorf("failed to rename tool type %q to %q: %w", previousName, c.ToolTypeName, err)
@@ -141,9 +144,13 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 // field an instance holds a value in that is secret under the current schema
 // (such as an auth field left behind by an earlier change). Names are never
 // removed; a field listed there stays masked even if the new schema declares
-// it public.
+// it public. Names already in the new schema's list are kept as well, so
+// calls for several tool types merge their lists.
 func keepSecretFields(tx *gorm.DB, tt *database.ToolType, schema database.JSONB) error {
 	keep := map[string]struct{}{}
+	for _, name := range database.ToolSchemaSecretFields(schema) {
+		keep[name] = struct{}{}
+	}
 	for _, name := range database.ToolSchemaSecretFields(tt.Schema) {
 		keep[name] = struct{}{}
 	}

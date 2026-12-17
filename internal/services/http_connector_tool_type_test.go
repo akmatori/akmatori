@@ -318,6 +318,58 @@ func TestHTTPConnector_CreateKeepsSecretFields(t *testing.T) {
 	}
 }
 
+// A connector renamed onto a tool type kept for its instances (its connector
+// was deleted) keeps the secret fields of both tool types, also when the
+// source type has no instance and is dropped.
+func TestHTTPConnector_RenameOntoKeptToolTypeKeepsSecretFields(t *testing.T) {
+	db := setupHTTPConnectorTestDB(t)
+	svc := &HTTPConnectorService{db: db}
+
+	kept := validHTTPConnector()
+	kept.ToolTypeName = "billing-v2"
+	kept.AuthConfig = bearerAuth("kept_token")
+	if _, err := svc.CreateHTTPConnector(kept); err != nil {
+		t.Fatalf("create kept: %v", err)
+	}
+	inst := database.ToolInstance{ToolTypeID: findToolType(t, db, "billing-v2").ID, Name: "Billing", LogicalName: "billing",
+		Settings: database.JSONB{"base_url": "https://billing", "kept_token": "tok-kept"}}
+	if err := db.Create(&inst).Error; err != nil {
+		t.Fatalf("create instance: %v", err)
+	}
+	if err := svc.DeleteHTTPConnector(kept.ID); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+
+	c := validHTTPConnector()
+	c.AuthConfig = bearerAuth("old_token")
+	if _, err := svc.CreateHTTPConnector(c); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := svc.UpdateHTTPConnector(c.ID, map[string]interface{}{
+		"tool_type_name": "billing-v2", "auth_config": bearerAuth("new_token"), "base_url_field": "old_token",
+	}); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+
+	if findToolType(t, db, "internal-billing") != nil {
+		t.Error("unused source tool type should be dropped")
+	}
+	got := database.ToolSchemaSecretFields(findToolType(t, db, "billing-v2").Schema)
+	if strings.Join(got, ",") != "kept_token,old_token" {
+		t.Errorf("secret_fields = %v, want both histories", got)
+	}
+	// A value written later into the field the source declared secret.
+	if err := db.Model(&database.ToolInstance{}).Where("id = ?", inst.ID).
+		Update("settings", database.JSONB{"old_token": "tok-old", "kept_token": "tok-kept"}).Error; err != nil {
+		t.Fatalf("update instance: %v", err)
+	}
+	for _, key := range []string{"kept_token", "old_token"} {
+		if v := redactedSetting(t, db, inst.ID, key); v != database.ToolSecretMask {
+			t.Errorf("%s = %v, want the mask", key, v)
+		}
+	}
+}
+
 // A field the schema declares secret stays secret even if no instance holds
 // a value in it at the time of the edit.
 func TestHTTPConnector_SecretFieldStaysMaskedWithoutInstance(t *testing.T) {
