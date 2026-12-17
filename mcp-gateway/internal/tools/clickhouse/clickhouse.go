@@ -34,7 +34,8 @@ const (
 	DefaultTimeout   = 30
 	MinTimeout       = 5
 	MaxTimeout       = 300
-	DefaultPort      = 8123 // ClickHouse HTTP protocol port
+	DefaultPort      = 9000 // ClickHouse native protocol port
+	DefaultSSLPort   = 9440 // ClickHouse native protocol port with SSL/TLS
 )
 
 // dangerousStmtPattern matches SQL statements that modify data or schema in ClickHouse.
@@ -200,9 +201,15 @@ func parseSettings(settings map[string]interface{}) *CHConfig {
 	if v, ok := settings["ch_host"].(string); ok {
 		config.Host = v
 	}
+	if v, ok := settings["ch_ssl_enabled"].(bool); ok {
+		config.SSLEnabled = v
+	}
+	if config.SSLEnabled {
+		config.Port = DefaultSSLPort
+	}
 	if v, ok := settings["ch_port"].(float64); ok {
 		p := int(v)
-		if p >= 1 && p <= 65535 {
+		if float64(p) == v && p >= 1 && p <= 65535 {
 			config.Port = p
 		}
 	}
@@ -214,9 +221,6 @@ func parseSettings(settings map[string]interface{}) *CHConfig {
 	}
 	if v, ok := settings["ch_password"].(string); ok {
 		config.Password = v
-	}
-	if v, ok := settings["ch_ssl_enabled"].(bool); ok {
-		config.SSLEnabled = v
 	}
 	if v, ok := settings["ch_timeout"].(float64); ok {
 		config.Timeout = int(v)
@@ -247,7 +251,7 @@ func buildDSN(config *CHConfig) string {
 	)
 }
 
-// openConn opens a database/sql connection to ClickHouse using the HTTP protocol.
+// openConn opens a database/sql connection to ClickHouse using the native protocol.
 func openConn(config *CHConfig) (*sql.DB, error) {
 	dsn := buildDSN(config)
 
