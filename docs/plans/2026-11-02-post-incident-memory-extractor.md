@@ -11,7 +11,7 @@ GitHub issue #65, implemented 2026-11-03 on branch `feat/memory-usage-tracking` 
 ranks by the later of `last_used_at` and `updated_at`, not by `last_used_at` alone, so a new memory is
 visible at once; retirement stays Dreaming's job). The "Not in scope" follow-ups are #67, of which the
 remember command, the spill-file reads, the backfill endpoint and the retention of closed incidents
-shipped on 2026-11-03; corroboration is a UI hint only ("used 5× in 3 incidents", it never changes a
+shipped on 2026-11-03; corroboration is a UI hint only ("used in 3 incidents", it never changes a
 grade); automatic `verified` stays open. Revision 3 (2026-11-03) adds secret redaction, retry/lease
 job mechanics and the PR 4 design, marked **(rev 3)**. Prepared 2026-11-02 against branch `feat/gateway-knowledge-tools` at bf60ffc
 (B1 of the 2026-11-01 plan: gateway knowledge tools, no subagents). B2 of that plan (remove the disk
