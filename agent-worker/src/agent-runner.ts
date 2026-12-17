@@ -22,12 +22,13 @@ import {
   type AgentSessionEvent,
 } from "@earendil-works/pi-coding-agent";
 import { getBuiltinModel, getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
-import type { Model, ThinkingLevel as PiThinkingLevel } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Model, ThinkingLevel as PiThinkingLevel } from "@earendil-works/pi-ai";
 import type { LLMSettings, ExecuteResult, ProxyConfig, ThinkingLevel, ToolAllowlistEntry } from "./types.js";
 import { applyProxyConfig } from "./proxy.js";
 import { CODEX_PROVIDER, createCodexRuntime, isCodexAuthError, resolveCodexAccessToken } from "./codex-auth.js";
 import { createSamplingPayloadHook, pickSamplingParams } from "./sampling.js";
 import {
+  emptyStopFailure,
   isFallbackEligibleError,
   llmKey,
   noReplayNotice,
@@ -72,6 +73,7 @@ import {
 import { GatewayClient } from "./gateway-client.js";
 import { createToolOutputLimitExtension } from "./tool-output-limit.js";
 import { createGatewayCallTool, createGatewayFetchTool, createListToolsForToolTypeTool, createGetToolDetailTool, createListToolTypesTool, createExecuteScriptTool } from "./gateway-tools.js";
+import { RETIRED_CATALOG_MODELS } from "./retired-models.js";
 
 // ---------------------------------------------------------------------------
 // Tool calling guidelines attached to the bash tool definition via typed
@@ -400,25 +402,6 @@ const API_SDK_DEFAULT_PROVIDER: Record<string, string> = {
 };
 
 /**
- * Models that pi 1.5–1.7 removed from its catalog, but that saved Akmatori
- * configurations can still use. A plain synthesized spec turns reasoning on
- * and uses a 16k output limit, which changes their requests (o4-mini gets
- * effort levels it rejects, Ling 2.6 gets a `thinking` field, Nemotron 70B
- * gets twice its output limit). These are pi-ai 1.4.0's catalog values.
- */
-const RETIRED_CATALOG_MODELS: Record<string, Partial<Model<any>>> = {
-  "openai/o4-mini": {
-    reasoning: true,
-    contextWindow: 200_000,
-    maxTokens: 100_000,
-    thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
-  },
-  "nvidia/nvidia/llama-3.1-nemotron-70b-instruct": { reasoning: false, contextWindow: 128_000, maxTokens: 8192 },
-  "ant-ling/Ling-2.6-1T": { reasoning: false, contextWindow: 262_144, maxTokens: 65_536 },
-  "ant-ling/Ling-2.6-flash": { reasoning: false, contextWindow: 262_144, maxTokens: 65_536 },
-};
-
-/**
  * Base URL for a synthesized spec (a model id that is not in pi's catalog)
  * when the operator set none. Any other provider must not get an empty URL:
  * the OpenAI client turns "" into https://api.openai.com/v1 (and the
@@ -547,12 +530,13 @@ function resolveModelSpec(
     contextWindow: 128_000,
     maxTokens: 16_384,
     ...(compat ? { compat } : {}),
-    ...RETIRED_CATALOG_MODELS[`${provider}/${modelId}`],
     // Declare Anthropic's 5-minute cache tier for an unlisted Claude id. pi's
     // own warming decision skips it (a synthesized spec costs 0), but without
     // a cache lifetime pi never asks an operator extension's
     // `cache_warming_decision` handler either.
     ...(apiType === "anthropic-messages" ? { promptCache: { short: 300 } } : {}),
+    // Last: a retired catalog model keeps its own cache tiers and prices.
+    ...RETIRED_CATALOG_MODELS[`${provider}/${modelId}`],
   } as Model<any>;
 }
 // ---------------------------------------------------------------------------
@@ -1238,7 +1222,13 @@ export class AgentRunner {
       if (event.type === "message_end" || event.type === "turn_end") {
         const msg = event.message;
         if (msg && "role" in msg && msg.role === "assistant") {
-          if (msg.stopReason === "error" && msg.errorMessage) {
+          // An upstream failure that OpenRouter reports as an empty `stop`
+          // ends the run quietly in pi 1.9; report it as an error so the run
+          // is not a silent success and the fallback can take over.
+          const emptyStop = emptyStopFailure(msg as AssistantMessage);
+          if (emptyStop) {
+            lastErrorMessage = emptyStop;
+          } else if (msg.stopReason === "error" && msg.errorMessage) {
             lastErrorMessage = msg.errorMessage;
           } else if (msg.stopReason !== "error") {
             // Clear any previously latched error — a successful retry or
@@ -1472,6 +1462,21 @@ export class AgentRunner {
         // Extract token usage from the assistant message
         if (event.message && "usage" in event.message && event.message.usage) {
           onUsage(event.message.usage as RunUsage);
+        }
+        break;
+      }
+
+      case "entry_appended": {
+        // Model calls that no assistant message carries, recorded by pi as
+        // `usage` session entries: cache-warm requests (kind "cache_warm",
+        // during long tool calls under cacheWarming "streaming") and usage an
+        // extension adds with `pi.appendUsage()`. pi counts them in its own
+        // session stats; count each once here so `agent_runs` cost is
+        // complete. Counted from the live event, not from the entries list,
+        // for the same reason as compaction below.
+        const entry = event.entry as { type?: string; usage?: RunUsage };
+        if (entry?.type === "usage" && entry.usage) {
+          onUsage(entry.usage);
         }
         break;
       }

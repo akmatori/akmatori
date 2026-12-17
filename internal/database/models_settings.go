@@ -217,18 +217,13 @@ func ValidateSamplingParams(temperature, topP *float64, topK, maxTokens *int) st
 // CodexDefaultModel is the model a new Codex config gets when none is sent.
 const CodexDefaultModel = "gpt-6.1-sol"
 
-// codexModels are the Codex subscription models the worker can resolve: the
-// pi-ai `getBuiltinModels("openai-codex")` catalog, as offered in
-// web/src/components/settings/llmModelSuggestions.ts. Keep all three in sync.
-var codexModels = []string{
-	"gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna",
-	"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
-}
-
-// IsValidCodexModel reports whether the worker can run this Codex model.
+// IsValidCodexModel reports whether the worker can run this Codex model: it
+// is in pi's `openai-codex` catalog (model_catalog.json). A Codex model needs
+// the catalog spec; there is no synthesized fallback for it.
 func IsValidCodexModel(model string) bool {
-	for _, m := range codexModels {
-		if m == model {
+	loadCatalog()
+	for _, m := range catalog.Providers[string(LLMProviderOpenAICodex)] {
+		if m.ID == model {
 			return true
 		}
 	}
@@ -236,7 +231,7 @@ func IsValidCodexModel(model string) bool {
 }
 
 // CodexModels returns the supported Codex subscription model ids.
-func CodexModels() []string { return append([]string(nil), codexModels...) }
+func CodexModels() []string { return catalogModelIDs(LLMProviderOpenAICodex) }
 
 // codexConnected caches whether the agent worker holds a ChatGPT sign-in.
 // The credentials live only on the worker; the API learns the state from
