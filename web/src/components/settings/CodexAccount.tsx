@@ -48,7 +48,12 @@ export default function CodexAccount({ onConnectionChange }: { onConnectionChang
       <div>
         <h3 className="text-sm font-semibold text-fg">Codex subscription</h3>
         <p className="mt-1 text-xs text-fg-subtle">
-          All Codex configurations use the same ChatGPT account.
+          All Codex configurations use the same ChatGPT account. Only the ChatGPT subscription is supported.
+          Its quota is separate from OpenAI API credits.
+        </p>
+        <p className="mt-1 text-xs text-fg-subtle">
+          If the sign-in expires, runs use your fallback configuration, if one is set. This can be a paid API key.
+          Without a connected account, an active Codex configuration does not run and does not use the fallback.
         </p>
       </div>
       {message && <ErrorMessage message={message} />}
