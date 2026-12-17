@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -169,6 +170,113 @@ func TestMemoryIncidentCount(t *testing.T) {
 				t.Errorf("list %+v: %s incident count %d, want %d", f, m.Name, m.IncidentCount, want[m.Name])
 			}
 		}
+	}
+}
+
+// incidentCounts returns the memory's incident count from the detail and the
+// list read.
+func incidentCounts(t *testing.T, mem *MemoryService, id uint) [2]int {
+	t.Helper()
+	got, err := mem.GetMemory(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := mem.ListMemories(MemoryFilter{})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list: %d %v", len(list), err)
+	}
+	return [2]int{got.IncidentCount, list[0].IncidentCount}
+}
+
+// TestMemoryIncidentCount_MergeChain: A merged into B, B merged into C later:
+// one incident, before and after retention deletes the merged rows, in
+// whatever order they expire.
+func TestMemoryIncidentCount_MergeChain(t *testing.T) {
+	for name, order := range map[string][]string{
+		"child first":  {"inc-a", "inc-b"},
+		"middle first": {"inc-b", "inc-a"},
+		"one pass":     {"inc-b,inc-a"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db, mem := usageTestDB(t)
+			if err := db.AutoMigrate(&database.AgentRun{}, &database.Alert{}, &database.Event{}, &database.RetentionSettings{}); err != nil {
+				t.Fatal(err)
+			}
+			db.Create(&database.RetentionSettings{Enabled: true, RetentionDays: 30, CleanupIntervalHours: 6})
+			m := database.Memory{Scope: "global", Name: "gap", Type: "fact", Description: "d", Body: "b"}
+			db.Create(&m)
+			recent, old := time.Now(), time.Now().AddDate(0, 0, -60)
+			for _, inc := range []database.Incident{
+				{UUID: "inc-c", Status: database.IncidentStatusClosed, ResolvedAt: &recent},
+				{UUID: "inc-b", Status: database.IncidentStatusMerged, MergedIntoUUID: "inc-c", ResolvedAt: &recent},
+				{UUID: "inc-a", Status: database.IncidentStatusMerged, MergedIntoUUID: "inc-b", ResolvedAt: &recent},
+			} {
+				if err := db.Create(&inc).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := RecordMemoryUses(db, []uint{m.ID}, "run-"+inc.UUID, inc.UUID, database.MemoryUseGet, recent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := incidentCounts(t, mem, m.ID); got != [2]int{1, 1} {
+				t.Fatalf("merge chain: get, list count %v, want 1, 1", got)
+			}
+			for _, step := range order {
+				expired := strings.Split(step, ",")
+				db.Model(&database.Incident{}).Where("uuid IN ?", expired).UpdateColumn("resolved_at", old)
+				res, err := NewRetentionService(t.TempDir(), db).RunCleanup()
+				if err != nil || len(res.Errors) > 0 || res.ExpiredIncidentsDeleted != len(expired) {
+					t.Fatalf("cleanup %s: %+v %v", step, res, err)
+				}
+				if got := incidentCounts(t, mem, m.ID); got != [2]int{1, 1} {
+					t.Errorf("after deleting %s: get, list count %v, want 1, 1", step, got)
+				}
+			}
+		})
+	}
+}
+
+// TestMemoryIncidentCount_OneSnapshot: a use recorded right after the
+// memories are read does not show in one counter only.
+func TestMemoryIncidentCount_OneSnapshot(t *testing.T) {
+	reads := map[string]func(*MemoryService, uint) (*database.Memory, error){
+		"get": func(s *MemoryService, id uint) (*database.Memory, error) { return s.GetMemory(id) },
+		"list": func(s *MemoryService, _ uint) (*database.Memory, error) {
+			list, err := s.ListMemories(MemoryFilter{})
+			if err != nil || len(list) != 1 {
+				return nil, fmt.Errorf("list: %d memories, err %v", len(list), err)
+			}
+			return &list[0], nil
+		},
+	}
+	for name, read := range reads {
+		t.Run(name, func(t *testing.T) {
+			db, mem := usageTestDB(t)
+			m := database.Memory{Scope: "global", Name: "gap", Type: "fact", Description: "d", Body: "b"}
+			db.Create(&m)
+			if err := RecordMemoryUses(db, []uint{m.ID}, "run-1", "inc-1", database.MemoryUseGet, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			recorded := false
+			if err := db.Callback().Query().After("gorm:after_query").Register("test:concurrent_use", func(*gorm.DB) {
+				if recorded {
+					return
+				}
+				recorded = true
+				if err := RecordMemoryUses(db, []uint{m.ID}, "run-2", "inc-2", database.MemoryUseGet, time.Now()); err != nil {
+					t.Error(err)
+				}
+			}); err != nil {
+				t.Fatal(err)
+			}
+			got, err := read(mem, m.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !recorded || got.UseCount != 1 || got.IncidentCount != 1 {
+				t.Errorf("recorded %v: used %d times in %d incidents, want 1 in 1", recorded, got.UseCount, got.IncidentCount)
+			}
+		})
 	}
 }
 

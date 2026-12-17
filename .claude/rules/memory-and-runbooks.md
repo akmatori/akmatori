@@ -165,9 +165,11 @@ mirror is removed.
   the 150 cap). `memory.list` / `memory.search` return `use_count` and `last_used_at`; `memory.list`
   takes `unused_since` (`last_used_at IS NULL OR < t`). REST `GET /api/memories?used_in_incident=`
   lists the memories an incident's runs used, newest use first. Corroboration is only a hint:
-  `incident_count` (`attachIncidentCounts`, computed on `GetMemory` / `ListMemories`, not stored) =
-  distinct incidents with a `get` or `cited` use, a merged incident counted as its survivor; it
-  never changes `evidence` and is not shown to the agent. Retirement is Dreaming's job
+  `incident_count` (`findWithIncidentCounts`, computed on `GetMemory` / `ListMemories` in the same
+  statement as the row, not stored) = distinct incidents with a `get` or `cited` use, a merged
+  incident counted as its final survivor (the whole `merged_into_uuid` chain; retention moves the
+  uses and redirects of a deleted merged incident to its survivor, `handOverToSurvivor`); it never
+  changes `evidence` and is not shown to the agent. Retirement is Dreaming's job
   (the prompt: unverified agent memories unused for 90 days, not created in the last 90 days,
   never confirmed/operator); no code deletes for lack of use. UI: `usageLabel` on the list and
   detail, "memories the runs used" on the incident Memory section
