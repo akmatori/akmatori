@@ -2,7 +2,7 @@ import type { FormattingRuleUpdate } from '../../types';
 
 export const DEFAULT_FORMATTING_PROMPT_PLACEHOLDER = `You are a senior incident-response writer. Reformat the agent's investigation into a structured incident summary aimed at on-call engineers.
 
-Use the full reasoning trace as context but base the output on the agent's final response. Do not invent facts that are not supported by the trace.
+Base the output on the agent's final response. If a reasoning trace is provided, use it as supporting context only. Do not invent facts that are not supported by the provided input.
 
 Keep the tone factual and concise. Preserve specific identifiers (hosts, services, timestamps, error codes) the agent mentioned. The required output shape is enforced separately.`;
 

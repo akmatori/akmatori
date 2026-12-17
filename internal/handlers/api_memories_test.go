@@ -385,6 +385,35 @@ func TestHandleMemories_Create_Valid(t *testing.T) {
 	}
 }
 
+// A POST without created_by is an operator memory, so agents cannot change it.
+// An explicit agent value is kept.
+func TestHandleMemories_Create_CreatedByDefault(t *testing.T) {
+	tests := []struct {
+		name      string
+		createdBy string // "" is left out of the JSON (omitempty)
+		want      string
+	}{
+		{"omitted", "", services.MemoryCreatedByOperator},
+		{"explicit agent", services.MemoryCreatedByAgent, services.MemoryCreatedByAgent},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock := newMockMemoryService()
+			h := newMemoryAPIHandler(mock)
+			req := validMemoryRequest("authored")
+			req.CreatedBy = tt.createdBy
+
+			w := doJSON(t, h, http.MethodPost, "/api/memories", req)
+			if w.Code != http.StatusCreated {
+				t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+			}
+			if mock.lastCreated == nil || mock.lastCreated.CreatedBy != tt.want {
+				t.Fatalf("created = %+v, want created_by %q", mock.lastCreated, tt.want)
+			}
+		})
+	}
+}
+
 func TestHandleMemories_Create_PropagatesValidationError(t *testing.T) {
 	mock := newMockMemoryService()
 	mock.createErr = errors.New("invalid memory type \"bogus\"")

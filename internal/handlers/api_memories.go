@@ -106,6 +106,11 @@ func (h *APIHandler) handleMemories(w http.ResponseWriter, r *http.Request) {
 			api.RespondError(w, http.StatusBadRequest, msg)
 			return
 		}
+		// The REST API is an operator surface: without an explicit author the
+		// memory is the operator's, so agents cannot change or delete it.
+		if req.CreatedBy == "" {
+			req.CreatedBy = services.MemoryCreatedByOperator
+		}
 		m := &database.Memory{
 			Scope:        req.Scope,
 			Type:         req.Type,

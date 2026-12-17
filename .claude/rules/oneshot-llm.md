@@ -29,9 +29,10 @@ inside the extraction call).
 - synthesized `custom` specs set `compat.supportsDeveloperRole: false`: pi-ai sends the system prompt as role `developer` for a reasoning model on an
   unknown URL, and gateways can drop that role silently — gcore's DeepSeek endpoint did, so every
   one-shot call ran with no instructions (prose instead of JSON, 30-40 s per call)
-- time limits: Go callers own the deadline (correlation and merge 45 s: a reasoning model needs
-  13-20 s for a 25-candidate prompt); the worker HTTP limit (60 s) stays above all of them. A
-  generated title on several lines or over 120 runes is rejected for the fallback
+- time limits: Go callers own the deadline (correlation, merge, extraction and response
+  formatting 45 s: a reasoning model needs 13-20 s for a 25-candidate prompt); the worker HTTP limit
+  (60 s) stays above all of them. A generated title on several lines or over 120 runes is rejected
+  for the fallback
 - fallback LLM (#105): the transport (`agent_ws.go` `fallbackWire`) adds `fallback_llm` to every
   `oneshot_llm_request` when an `llm_settings` row has `fallback=true`; its sampling is the call
   site's values with the FALLBACK's overrides on top. `runOneshotWithFallback` retries on it after a
