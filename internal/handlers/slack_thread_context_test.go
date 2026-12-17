@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/akmatori/akmatori/internal/alerts/extraction"
+	"github.com/akmatori/akmatori/internal/database"
+	"github.com/akmatori/akmatori/internal/services"
 	"github.com/slack-go/slack"
 )
 
@@ -406,5 +409,66 @@ func TestSlackTSAtOrAfter(t *testing.T) {
 		if got := slackTSAtOrAfter(c.a, c.b); got != c.want {
 			t.Errorf("slackTSAtOrAfter(%q,%q)=%v, want %v", c.a, c.b, got, c.want)
 		}
+	}
+}
+
+// promptRecordingCaller answers every one-shot call with respond and keeps
+// the user prompts.
+type promptRecordingCaller struct {
+	respond string
+	prompts []string
+}
+
+func (c *promptRecordingCaller) OneShotLLM(_ context.Context, _ *services.LLMSettingsForWorker, _, user string, _ int, _ float64) (string, error) {
+	c.prompts = append(c.prompts, user)
+	return c.respond, nil
+}
+
+// A first mention under a long parent that is classified as an alert: the
+// classifier gets the bounded input, but the reported alert keeps the whole
+// thread request as its original message and description, so a link at the
+// end of the parent is not lost.
+func TestClassifyNewMention_AlertKeepsFullOriginalMessage(t *testing.T) {
+	db := setupEventsHandlerDB(t)
+	caller := &promptRecordingCaller{respond: `{"alert_name":"api errors","event_kind":"alert","event_confidence":0.95,"event_reasoning":"outage report"}`}
+	svc := &eventsSkillService{corrGateSkillService: &corrGateSkillService{spawnUUID: "inc-new"}}
+	alertHandler, fake := newSlackAlertHandler(t, svc)
+	h := &SlackHandler{
+		alertHandler:   alertHandler,
+		alertExtractor: extraction.NewAlertExtractor(caller),
+		eventService:   services.NewEventService(db, caller),
+	}
+
+	const link = "https://grafana.example/d/api-errors"
+	parent := strings.Repeat("error rate line ", 220) + link
+	task := formatThreadRequest(parent, nil, "is this an outage?")
+	classifyText := formatThreadClassifierText(parent, nil, "is this an outage?")
+	if len(task) <= extraction.MaxMessageLen || len(classifyText) > extraction.MaxMessageLen {
+		t.Fatalf("setup: task %d bytes, classifier input %d bytes", len(task), len(classifyText))
+	}
+
+	evUUID, handled := h.classifyNewMention("C1", "1700.1", "1700.2", task, classifyText, "U1")
+	if !handled || evUUID == "" {
+		t.Fatalf("handled=%v event=%q, want the alert handled with an event", handled, evUUID)
+	}
+	if len(caller.prompts) != 1 || strings.Contains(caller.prompts[0], link) ||
+		!strings.Contains(caller.prompts[0], "User request: is this an outage?") {
+		t.Fatalf("classifier prompts = %d, want one bounded prompt with the request and without the cut link", len(caller.prompts))
+	}
+	// The investigation runs in the background; with no worker it ends with
+	// a reaction on the thread.
+	waitFor(t, func() bool { return len(fake.reactionsOn("C1")) > 0 })
+	svc.mu.Lock()
+	defer svc.mu.Unlock()
+	if len(svc.spawnContexts) != 1 {
+		t.Fatalf("spawned %d incidents, want 1", len(svc.spawnContexts))
+	}
+	ctx := svc.spawnContexts[0].Context
+	raw, _ := ctx["raw_payload"].(database.JSONB)
+	if got, _ := raw["original_message"].(string); got != task {
+		t.Fatalf("original_message is %d bytes, want the full %d-byte task with the link", len(got), len(task))
+	}
+	if got, _ := ctx["description"].(string); got != task {
+		t.Fatalf("description is %d bytes, want the full %d-byte task", len(got), len(task))
 	}
 }
