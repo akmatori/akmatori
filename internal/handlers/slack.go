@@ -331,12 +331,12 @@ func (h *SlackHandler) handleAppMention(event *slackevents.AppMentionEvent) {
 
 	// If this is a thread reply, fetch the parent message for context
 	// so the AI knows what "this alert" or "this message" refers to.
+	classifyText := text
 	if event.ThreadTimeStamp != "" {
-		parentText, newer := h.fetchThreadContext(event.Channel, event.ThreadTimeStamp, event.TimeStamp)
-		text = formatThreadRequest(parentText, newer, text)
+		text, classifyText = h.threadRequest(event.Channel, event.ThreadTimeStamp, event.TimeStamp, text)
 	}
 
-	h.processMessage(event.Channel, event.ThreadTimeStamp, event.TimeStamp, text, event.User)
+	h.processMessage(event.Channel, event.ThreadTimeStamp, event.TimeStamp, text, classifyText, event.User)
 }
 
 // routeBotMentionThreadReply is the classify-first entry point for an @mention
@@ -393,10 +393,9 @@ func (h *SlackHandler) handleBotMentionInThread(channel, threadTS, messageTS, ra
 
 	// Fetch the parent message (the alert) and the messages since the bot's
 	// last reply for context.
-	parentText, newer := h.fetchThreadContext(channel, threadTS, messageTS)
-	text = formatThreadRequest(parentText, newer, text)
+	task, classifyText := h.threadRequest(channel, threadTS, messageTS, text)
 
-	h.processMessage(channel, threadTS, messageTS, text, user)
+	h.processMessage(channel, threadTS, messageTS, task, classifyText, user)
 }
 
 // handleMessage processes message events (DMs and alert channels)
@@ -486,7 +485,7 @@ func (h *SlackHandler) handleMessage(event *slackevents.MessageEvent) {
 
 				text := strings.Replace(event.Text, fmt.Sprintf("<@%s>", h.botUserID), "", 1)
 				text = strings.TrimSpace(text)
-				h.processMessage(event.Channel, "", event.TimeStamp, text, event.User)
+				h.processMessage(event.Channel, "", event.TimeStamp, text, text, event.User)
 			}
 			return
 		}
@@ -529,12 +528,12 @@ func (h *SlackHandler) handleMessage(event *slackevents.MessageEvent) {
 		text = strings.TrimSpace(text)
 
 		// If this is a thread reply, fetch parent for context
+		classifyText := text
 		if event.ThreadTimeStamp != "" {
-			parentText, newer := h.fetchThreadContext(event.Channel, event.ThreadTimeStamp, event.TimeStamp)
-			text = formatThreadRequest(parentText, newer, text)
+			text, classifyText = h.threadRequest(event.Channel, event.ThreadTimeStamp, event.TimeStamp, text)
 		}
 
-		h.processMessage(event.Channel, event.ThreadTimeStamp, event.TimeStamp, text, event.User)
+		h.processMessage(event.Channel, event.ThreadTimeStamp, event.TimeStamp, text, classifyText, event.User)
 		return
 	}
 
@@ -543,7 +542,7 @@ func (h *SlackHandler) handleMessage(event *slackevents.MessageEvent) {
 		return
 	}
 
-	h.processMessage(event.Channel, event.ThreadTimeStamp, event.TimeStamp, event.Text, event.User)
+	h.processMessage(event.Channel, event.ThreadTimeStamp, event.TimeStamp, event.Text, event.Text, event.User)
 }
 
 // truncateForLog truncates a string to maxLen runes for log output.

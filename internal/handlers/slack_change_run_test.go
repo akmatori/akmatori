@@ -255,7 +255,7 @@ func TestClassifyNewMention_ChangeOnRunChannelStartsReview(t *testing.T) {
 	h, svc, fake := newMentionChangeHandler(t, channel)
 
 	text := "please review <https://github.com/acme/api/pull/12|PR 12> (bot too please)"
-	evUUID, handled := h.classifyNewMention("CCHG", "1700.5", "1700.5", text, "U1")
+	evUUID, handled := h.classifyNewMention("CCHG", "1700.5", "1700.5", text, text, "U1")
 	if !handled || evUUID == "" {
 		t.Fatalf("handled=%v event=%q, want the mention handled with an event", handled, evUUID)
 	}
@@ -291,7 +291,7 @@ func TestClassifyNewMention_ChangeStoredWithoutRunConfig(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			h, svc, fake := newMentionChangeHandler(t, tt.channel)
-			_, handled := h.classifyNewMention("CCHG", "1700.6", "1700.6", "please review <https://github.com/acme/api/pull/12|PR 12>", "U1")
+			_, handled := h.classifyNewMention("CCHG", "1700.6", "1700.6", "please review <https://github.com/acme/api/pull/12|PR 12>", "please review <https://github.com/acme/api/pull/12|PR 12>", "U1")
 			if !handled {
 				t.Fatal("handled = false, want the change stored")
 			}

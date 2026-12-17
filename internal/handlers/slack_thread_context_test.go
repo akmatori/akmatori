@@ -103,11 +103,11 @@ func TestSelectThreadMessages_CountCap(t *testing.T) {
 
 // The mention classifier cuts its input after extraction.MaxMessageLen bytes,
 // so the newer messages must never push the user request past that limit.
-func TestFormatThreadRequest_FitsClassifierLimit(t *testing.T) {
+func TestFormatThreadClassifierText_FitsClassifierLimit(t *testing.T) {
 	const request = "please review"
 	big := strings.Repeat("x", 1500)
 	newer := []string{"<@U2>: " + big + "OLDMSG", "<@U2>: " + big + "NEWMSG"}
-	got := formatThreadRequest("alert", newer, request)
+	got := formatThreadClassifierText("alert", newer, request)
 	if len(got) > extraction.MaxMessageLen {
 		t.Fatalf("prompt is %d bytes, limit %d", len(got), extraction.MaxMessageLen)
 	}
@@ -121,7 +121,7 @@ func TestFormatThreadRequest_FitsClassifierLimit(t *testing.T) {
 	// A single message that is too long is cut at a word boundary to the
 	// room that is left, and the cut is marked.
 	huge := "<@U2>: pulls/7886 " + strings.Repeat("y", extraction.MaxMessageLen)
-	got = formatThreadRequest("alert", []string{huge}, request)
+	got = formatThreadClassifierText("alert", []string{huge}, request)
 	if len(got) > extraction.MaxMessageLen {
 		t.Fatalf("cut prompt is %d bytes, limit %d", len(got), extraction.MaxMessageLen)
 	}
@@ -132,13 +132,13 @@ func TestFormatThreadRequest_FitsClassifierLimit(t *testing.T) {
 
 // A long parent (a monitoring alert) must not push the request or the newer
 // messages past the classifier limit: the parent is cut instead.
-func TestFormatThreadRequest_LongParent(t *testing.T) {
+func TestFormatThreadClassifierText_LongParent(t *testing.T) {
 	const request = "please review"
 	parent := strings.Repeat("alert line ", extraction.MaxMessageLen/10)
 	prefix := "Context — original message in this thread:\n---\nalert line "
 
 	t.Run("with newer messages", func(t *testing.T) {
-		got := formatThreadRequest(parent, []string{"<@U2>: please check pulls/7886"}, request)
+		got := formatThreadClassifierText(parent, []string{"<@U2>: please check pulls/7886"}, request)
 		if len(got) > extraction.MaxMessageLen {
 			t.Fatalf("prompt is %d bytes, limit %d", len(got), extraction.MaxMessageLen)
 		}
@@ -150,7 +150,7 @@ func TestFormatThreadRequest_LongParent(t *testing.T) {
 		}
 	})
 	t.Run("first mention", func(t *testing.T) {
-		got := formatThreadRequest(parent, nil, request)
+		got := formatThreadClassifierText(parent, nil, request)
 		if len(got) > extraction.MaxMessageLen {
 			t.Fatalf("prompt is %d bytes, limit %d", len(got), extraction.MaxMessageLen)
 		}
@@ -163,7 +163,7 @@ func TestFormatThreadRequest_LongParent(t *testing.T) {
 		for i := 0; i < 10; i++ {
 			newer = append(newer, fmt.Sprintf("<@U2>: m%d %s", i, strings.Repeat("z ", 100)))
 		}
-		got := formatThreadRequest(parent, newer, request)
+		got := formatThreadClassifierText(parent, newer, request)
 		if len(got) > extraction.MaxMessageLen || !strings.HasSuffix(got, "User request: "+request) {
 			t.Fatalf("prompt is %d bytes or misses the request", len(got))
 		}
@@ -175,16 +175,56 @@ func TestFormatThreadRequest_LongParent(t *testing.T) {
 	})
 }
 
+// A request that leaves no room for the context headers is classified alone:
+// with the parent in front, the classifier cut would drop the request.
+func TestFormatThreadClassifierText_LongRequest(t *testing.T) {
+	request := strings.Repeat("r", 2950)
+	for _, parent := range []string{"alert", strings.Repeat("alert line ", 400)} {
+		for _, newer := range [][]string{nil, {"<@U2>: pulls/7886"}} {
+			if got := formatThreadClassifierText(parent, newer, request); got != request {
+				t.Fatalf("parent %d bytes, newer %q: got %d bytes, want the request alone", len(parent), newer, len(got))
+			}
+		}
+	}
+}
+
+// The agent task is not bound by the classifier limit: it keeps the whole
+// parent (the historic format when there are no newer messages) and caps
+// only the newer messages.
+func TestFormatThreadRequest_KeepsWholeParent(t *testing.T) {
+	const request = "please review"
+	parent := strings.Repeat("alert line ", 320) + "https://github.com/o/r/pull/7886"
+	want := "Context — original message in this thread:\n---\n" + parent + "\n---\n\nUser request: " + request
+	if got := formatThreadRequest(parent, nil, request); got != want {
+		t.Fatalf("historic format with the whole parent expected, got %d bytes:\n%s", len(got), got)
+	}
+
+	var newer []string
+	for i := 0; i < 10; i++ {
+		newer = append(newer, fmt.Sprintf("<@U2>: m%d %s", i, strings.Repeat("z ", 500)))
+	}
+	got := formatThreadRequest(parent, newer, request)
+	if !strings.Contains(got, parent) || !strings.HasSuffix(got, "User request: "+request) {
+		t.Fatalf("the whole parent and the request must be kept")
+	}
+	if !strings.Contains(got, "<@U2>: m9 ") || strings.Contains(got, "<@U2>: m0 ") {
+		t.Fatalf("the newest messages must be kept, the oldest dropped")
+	}
+	if n := newerBlockLen(fitNewer(newer, threadContextTaskNewerBytes)); n > threadContextTaskNewerBytes {
+		t.Fatalf("newer block is %d bytes, cap %d", n, threadContextTaskNewerBytes)
+	}
+}
+
 // A cut that lands inside a PR number must not leave a shorter, different PR
 // number in the prompt.
-func TestFormatThreadRequest_CutInsidePRNumber(t *testing.T) {
+func TestFormatThreadClassifierText_CutInsidePRNumber(t *testing.T) {
 	const request = "please review"
 	const link = "https://github.com/o/r/pull/7886"
 	room := extraction.MaxMessageLen - len(buildThreadRequest("alert", []string{""}, request))
 	// Place the link so that the room ends after "/pull/788".
 	pad := room - len(threadContextCutMarker) - len("<@U2>: ") - len(link) + 1
 	msgText := "<@U2>: " + strings.Repeat("a", pad-1) + " " + link + " " + strings.Repeat("b", 100)
-	got := formatThreadRequest("alert", []string{msgText}, request)
+	got := formatThreadClassifierText("alert", []string{msgText}, request)
 	if len(got) > extraction.MaxMessageLen {
 		t.Fatalf("prompt is %d bytes, limit %d", len(got), extraction.MaxMessageLen)
 	}
@@ -280,6 +320,28 @@ func TestFetchThreadContext_Pages(t *testing.T) {
 	_, newer = h.fetchThreadContext("C1", "1794985158.149059", "1794996435.924419")
 	if len(newer) != 1 || newer[0] != "<@UAUTHOR>: please check pulls/7886 (master)" || f.calls != 2 {
 		t.Fatalf("cursor without has_more: newer = %q, calls = %d", newer, f.calls)
+	}
+}
+
+// A follow-up in a known thread (the bot already replied, nothing newer) is
+// not classified: the agent gets the historic format with the whole long
+// parent, so a link at its end is kept. Only the classifier input is bounded.
+func TestThreadRequest_KnownThreadLongParent(t *testing.T) {
+	const link = "https://github.com/o/r/pull/7886"
+	parent := strings.Repeat("alert line ", 320) + link
+	f := &fakeThreadReplies{pages: [][]slack.Message{{
+		msg("1.000000", "UAUTHOR", parent),
+		msg("1.000001", "BOT", "review done"),
+		msg("1.000002", "UHUMAN", "<@BOT> please review again"),
+	}}}
+	h := newThreadContextHandler(t, f)
+	task, classifyText := h.threadRequest("C1", "1.000000", "1.000002", "please review again")
+	want := "Context — original message in this thread:\n---\n" + parent + "\n---\n\nUser request: please review again"
+	if task != want {
+		t.Fatalf("task must be the historic format with the whole parent, got %d bytes", len(task))
+	}
+	if len(classifyText) > extraction.MaxMessageLen || !strings.HasSuffix(classifyText, "User request: please review again") {
+		t.Fatalf("classifier input is %d bytes or misses the request", len(classifyText))
 	}
 }
 

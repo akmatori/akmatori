@@ -9,15 +9,18 @@ import (
 	"github.com/slack-go/slack"
 )
 
-// Limits for the thread messages that go into a follow-up prompt. The whole
-// prompt text is also kept within extraction.MaxMessageLen (see
-// formatThreadRequest).
+// Limits for the thread messages that go into a follow-up prompt. The
+// classifier input is also kept within extraction.MaxMessageLen (see
+// formatThreadClassifierText).
 const (
 	threadContextMaxMessages = 10
 	threadContextMaxPages    = 5
 	threadContextPageSize    = 200
-	// threadContextNewerBytes is the room the newer messages keep when the
-	// parent is long; they take more when the parent leaves it free.
+	// threadContextTaskNewerBytes caps the newer messages in the agent task.
+	threadContextTaskNewerBytes = 4000
+	// threadContextNewerBytes is the room the newer messages keep in the
+	// classifier input when the parent is long; they take more when the
+	// parent leaves it free.
 	threadContextNewerBytes = 1500
 	// threadContextCutMarker ends a message that was shortened to fit.
 	threadContextCutMarker = " [message cut]"
@@ -119,43 +122,65 @@ func selectThreadMessagesSinceBotReply(msgs []slack.Message, botUserID, currentT
 	return out
 }
 
-// formatThreadRequest builds the agent task text for an @mention in a thread.
-// When it fits, a thread with no newer messages keeps the historic format
-// exactly.
-//
-// The text is also the input of the mention classifier, which cuts it after
-// extraction.MaxMessageLen bytes, and the user request comes last. So the
-// request is always kept whole and the context is fitted in front of it: the
-// newer messages get at least threadContextNewerBytes (the oldest are dropped
-// first, a single remaining message is cut), and the parent gets the rest and
-// is cut when it is longer.
+// threadRequest reads the thread context for a mention in a thread and
+// returns the agent task (formatThreadRequest) and the classifier input
+// (formatThreadClassifierText) for the request.
+func (h *SlackHandler) threadRequest(channelID, threadTS, messageTS, request string) (task, classifyText string) {
+	parent, newer := h.fetchThreadContext(channelID, threadTS, messageTS)
+	return formatThreadRequest(parent, newer, request), formatThreadClassifierText(parent, newer, request)
+}
+
+// formatThreadRequest builds the agent task text for an @mention in a thread:
+// the whole parent, the newer messages (the newest that fit
+// threadContextTaskNewerBytes) and the request. A thread with no newer
+// messages keeps the historic format exactly.
 func formatThreadRequest(parent string, newer []string, request string) string {
+	return buildThreadRequest(parent, fitNewer(newer, threadContextTaskNewerBytes), request)
+}
+
+// formatThreadClassifierText builds the mention classifier input for the
+// same thread request. The classifier cuts its input after
+// extraction.MaxMessageLen bytes and the user request comes last, so the
+// request is kept whole and the context is fitted in front of it: the newer
+// messages get at least threadContextNewerBytes (the oldest are dropped
+// first, a single remaining message is cut), and the parent gets the rest and
+// is cut when it is longer. A request that leaves no room for the context is
+// returned alone.
+func formatThreadClassifierText(parent string, newer []string, request string) string {
 	limit := extraction.MaxMessageLen
 	if text := buildThreadRequest(parent, newer, request); len(text) <= limit {
 		return text
 	}
-	// Room for the parent text plus the newer block. A request that leaves
-	// no room is cut by the classifier anyway; keep the historic format.
+	// Room for the parent text plus the newer block.
 	room := limit - len(buildThreadRequest("x", nil, request)) + 1
 	if room <= 0 {
-		return buildThreadRequest(parent, nil, request)
+		return request
 	}
-	newerCost := func(n []string) int {
-		return len(buildThreadRequest("x", n, request)) - len(buildThreadRequest("x", nil, request))
-	}
-	newerRoom := min(room, max(threadContextNewerBytes, room-len(parent)))
-	for len(newer) > 1 && newerCost(newer) > newerRoom {
+	newer = fitNewer(newer, min(room, max(threadContextNewerBytes, room-len(parent))))
+	return buildThreadRequest(cutAtSpace(parent, room-newerBlockLen(newer)), newer, request)
+}
+
+// fitNewer keeps the newest messages whose block (see newerBlockLen) fits in
+// room bytes; a single message that is still too long is cut.
+func fitNewer(newer []string, room int) []string {
+	for len(newer) > 1 && newerBlockLen(newer) > room {
 		newer = newer[1:]
 	}
 	if len(newer) == 1 {
-		if over := newerCost(newer) - newerRoom; over > 0 {
-			newer = []string{cutAtSpace(newer[0], len(newer[0])-over)}
-			if newer[0] == "" {
-				newer = nil
+		if over := newerBlockLen(newer) - room; over > 0 {
+			cut := cutAtSpace(newer[0], len(newer[0])-over)
+			if cut == "" {
+				return nil
 			}
+			return []string{cut}
 		}
 	}
-	return buildThreadRequest(cutAtSpace(parent, room-newerCost(newer)), newer, request)
+	return newer
+}
+
+// newerBlockLen is the number of bytes the newer block adds to the text.
+func newerBlockLen(newer []string) int {
+	return len(buildThreadRequest("x", newer, "")) - len(buildThreadRequest("x", nil, ""))
 }
 
 // cutAtSpace shortens s to at most n bytes. It cuts at whitespace so that no
