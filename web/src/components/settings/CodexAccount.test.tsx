@@ -27,7 +27,7 @@ describe('CodexAccount', () => {
 
     expect(screen.getByText(/Only the ChatGPT subscription is supported/)).toBeTruthy();
     expect(screen.getByText(/quota is separate from OpenAI API credits/)).toBeTruthy();
-    expect(screen.getByText(/If the sign-in expires, runs use your fallback configuration.*paid API key/)).toBeTruthy();
-    expect(screen.getByText(/Without a connected account.*does not use the fallback/)).toBeTruthy();
+    expect(screen.getByText(/sign-in is missing or cannot be refreshed when a run starts.*fallback configuration.*paid API key/)).toBeTruthy();
+    expect(screen.getByText(/While the account is shown as disconnected.*do not use the fallback/)).toBeTruthy();
   });
 });

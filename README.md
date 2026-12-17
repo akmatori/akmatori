@@ -116,7 +116,7 @@ Each Akmatori installation shares one ChatGPT account across its Codex configura
 
 ChatGPT is the only subscription that Akmatori supports; the other hosted providers need an API key. Codex configurations use the quota of your ChatGPT plan, which is separate from OpenAI API credits.
 
-If you marked another configuration as the fallback, Akmatori uses it when the saved sign-in has expired and cannot be refreshed, and logs the switch. The fallback can be a paid API key, so these runs can cost money. After **Disconnect**, or when the worker has no saved sign-in, an active Codex configuration does not switch to the fallback: agent runs fail until you connect ChatGPT again or activate another configuration.
+If you marked another configuration as the fallback, Akmatori uses it when a run starts and the worker finds that the saved sign-in is missing or cannot be refreshed, and logs the switch. The fallback can be a paid API key, so these runs can cost money. Once Akmatori knows that the account is disconnected, for example after **Disconnect**, new runs on an active Codex configuration fail without using the fallback until you connect ChatGPT again or activate another configuration.
 
 Docker Compose preserves the worker's credential file in the `agent_sessions` volume. The default Helm chart uses an ephemeral worker volume, so a replacement pod requires signing in again. The worker stores this file with owner-only permissions. Processes running as the worker user, including its shell tools, share that filesystem access.
 

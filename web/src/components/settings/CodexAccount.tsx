@@ -52,8 +52,9 @@ export default function CodexAccount({ onConnectionChange }: { onConnectionChang
           Its quota is separate from OpenAI API credits.
         </p>
         <p className="mt-1 text-xs text-fg-subtle">
-          If the sign-in expires, runs use your fallback configuration, if one is set. This can be a paid API key.
-          Without a connected account, an active Codex configuration does not run and does not use the fallback.
+          If the sign-in is missing or cannot be refreshed when a run starts, the run uses your fallback configuration,
+          if one is set. This can be a paid API key. While the account is shown as disconnected, new runs on an active
+          Codex configuration fail and do not use the fallback.
         </p>
       </div>
       {message && <ErrorMessage message={message} />}
