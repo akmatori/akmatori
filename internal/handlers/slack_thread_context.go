@@ -5,13 +5,15 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/akmatori/akmatori/internal/alerts/extraction"
 	"github.com/slack-go/slack"
 )
 
-// Limits for the thread messages that go into a follow-up prompt.
+// Limits for the thread messages that go into a follow-up prompt. The whole
+// prompt text is also kept within extraction.MaxMessageLen (see
+// formatThreadRequest).
 const (
 	threadContextMaxMessages = 10
-	threadContextMaxChars    = 4000
 	threadContextMaxPages    = 5
 	threadContextPageSize    = 200
 )
@@ -21,9 +23,14 @@ const (
 // the current message (currentTS). Without these newer messages a follow-up
 // @mention only sees the parent, so a request like "please review" in a
 // thread where someone later posted a new link runs against the old target.
+//
+// When paging stops early (an API error or the page limit) the newest
+// messages are missing, so only the parent is returned: an old message
+// shown as "newer" would point the request at the wrong target.
 func (h *SlackHandler) fetchThreadContext(channelID, threadTS, currentTS string) (string, []string) {
 	var msgs []slack.Message
 	cursor := ""
+	complete := false
 	for page := 0; page < threadContextMaxPages; page++ {
 		batch, hasMore, next, err := h.client.GetConversationReplies(&slack.GetConversationRepliesParameters{
 			ChannelID: channelID,
@@ -38,6 +45,7 @@ func (h *SlackHandler) fetchThreadContext(channelID, threadTS, currentTS string)
 		}
 		msgs = append(msgs, batch...)
 		if !hasMore || next == "" {
+			complete = true
 			break
 		}
 		cursor = next
@@ -46,13 +54,17 @@ func (h *SlackHandler) fetchThreadContext(channelID, threadTS, currentTS string)
 		return "", nil
 	}
 	parent := extractSlackMessageText(msgs[0])
+	if !complete {
+		slog.Warn("thread read incomplete, using only the parent message", "channel", channelID, "thread_ts", threadTS, "messages", len(msgs))
+		return parent, nil
+	}
 	return parent, selectThreadMessagesSinceBotReply(msgs, h.botUserID, currentTS)
 }
 
 // selectThreadMessagesSinceBotReply returns the text of the replies after the
-// bot's last reply and before currentTS, oldest first, capped to
-// threadContextMaxMessages and threadContextMaxChars (the newest messages are
-// kept). msgs[0] is the thread parent and is never returned.
+// bot's last reply and before currentTS, oldest first, capped to the newest
+// threadContextMaxMessages. msgs[0] is the thread parent and is never
+// returned.
 func selectThreadMessagesSinceBotReply(msgs []slack.Message, botUserID, currentTS string) []string {
 	if len(msgs) < 2 {
 		return nil
@@ -82,7 +94,6 @@ func selectThreadMessagesSinceBotReply(msgs []slack.Message, botUserID, currentT
 	replies = replies[start:]
 
 	var out []string
-	total := 0
 	for i := len(replies) - 1; i >= 0 && len(out) < threadContextMaxMessages; i-- {
 		text := strings.TrimSpace(extractSlackMessageText(replies[i]))
 		if text == "" {
@@ -92,13 +103,6 @@ func selectThreadMessagesSinceBotReply(msgs []slack.Message, botUserID, currentT
 		if replies[i].User != "" {
 			line = fmt.Sprintf("<@%s>: %s", replies[i].User, text)
 		}
-		if total+len(line) > threadContextMaxChars {
-			if len(out) == 0 {
-				out = append(out, strings.ToValidUTF8(line[:threadContextMaxChars], ""))
-			}
-			break
-		}
-		total += len(line)
 		out = append(out, line)
 	}
 	// Reverse to oldest first.
@@ -110,7 +114,32 @@ func selectThreadMessagesSinceBotReply(msgs []slack.Message, botUserID, currentT
 
 // formatThreadRequest builds the agent task text for an @mention in a thread.
 // With no newer messages it keeps the historic format exactly.
+//
+// The text is also the input of the mention classifier, which cuts it after
+// extraction.MaxMessageLen bytes, and the user request comes last. So the
+// newer messages only take the room that is left: the oldest are dropped
+// first, and a single remaining message is cut. When nothing fits, the
+// historic format is used.
 func formatThreadRequest(parent string, newer []string, request string) string {
+	for len(newer) > 0 {
+		text := buildThreadRequest(parent, newer, request)
+		if len(text) <= extraction.MaxMessageLen {
+			return text
+		}
+		if len(newer) > 1 {
+			newer = newer[1:]
+			continue
+		}
+		room := extraction.MaxMessageLen - len(buildThreadRequest(parent, []string{""}, request))
+		if room <= 0 {
+			break
+		}
+		return buildThreadRequest(parent, []string{strings.ToValidUTF8(newer[0][:room], "")}, request)
+	}
+	return buildThreadRequest(parent, nil, request)
+}
+
+func buildThreadRequest(parent string, newer []string, request string) string {
 	if parent == "" && len(newer) == 0 {
 		return request
 	}

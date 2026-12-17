@@ -22,6 +22,12 @@ import (
 // 45 s matches correlationTimeout and stays below the worker's 60 s limit.
 const extractionTimeout = 45 * time.Second
 
+// MaxMessageLen is the longest message text (in bytes) the extraction and
+// classification prompt takes; longer text is cut at the end. Callers that
+// put the important part last (a Slack thread mention puts the user request
+// after the thread context) keep their text within this limit.
+const MaxMessageLen = 3000
+
 // LLMSettingsGetter abstracts LLM settings retrieval for testing
 type LLMSettingsGetter func() (*database.LLMSettings, error)
 
@@ -168,7 +174,7 @@ func (e *AlertExtractor) extract(ctx context.Context, messageText, customPrompt 
 		prompt = defaultExtractionPrompt
 	}
 
-	userPrompt := fmt.Sprintf(prompt, truncateMessage(messageText, 3000))
+	userPrompt := fmt.Sprintf(prompt, truncateMessage(messageText, MaxMessageLen))
 	maxTokens := 500
 	if classify {
 		userPrompt += services.EventClassificationExtractionAddendum(rules, allowed)

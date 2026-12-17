@@ -1,10 +1,15 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/akmatori/akmatori/internal/alerts/extraction"
 	"github.com/slack-go/slack"
 )
 
@@ -84,8 +89,8 @@ func TestSelectThreadMessages_IgnoresMessagesAfterCurrent(t *testing.T) {
 	}
 }
 
-// Caps keep the newest messages.
-func TestSelectThreadMessages_Caps(t *testing.T) {
+// The count cap keeps the newest messages.
+func TestSelectThreadMessages_CountCap(t *testing.T) {
 	msgs := []slack.Message{msg("1.000000", "U1", "parent")}
 	for i := 1; i <= 15; i++ {
 		msgs = append(msgs, msg(fmt.Sprintf("1.%06d", i), "U2", fmt.Sprintf("m%d", i)))
@@ -94,20 +99,139 @@ func TestSelectThreadMessages_Caps(t *testing.T) {
 	if len(got) != threadContextMaxMessages || got[0] != "<@U2>: m6" || got[len(got)-1] != "<@U2>: m15" {
 		t.Fatalf("count cap: got %q", got)
 	}
+}
 
-	big := strings.Repeat("x", 3000)
-	msgs = []slack.Message{msg("1.000000", "U1", "parent"), msg("1.000001", "U2", big+"old"), msg("1.000002", "U2", big+"new")}
-	got = selectThreadMessagesSinceBotReply(msgs, "BOT", "")
-	if len(got) != 1 || !strings.HasSuffix(got[0], "new") {
-		t.Fatalf("char cap must keep the newest message, got %d msgs", len(got))
+// The mention classifier cuts its input after extraction.MaxMessageLen bytes,
+// so the newer messages must never push the user request past that limit.
+func TestFormatThreadRequest_FitsClassifierLimit(t *testing.T) {
+	const request = "please review"
+	big := strings.Repeat("x", 1500)
+	newer := []string{"<@U2>: " + big + "OLDMSG", "<@U2>: " + big + "NEWMSG"}
+	got := formatThreadRequest("alert", newer, request)
+	if len(got) > extraction.MaxMessageLen {
+		t.Fatalf("prompt is %d bytes, limit %d", len(got), extraction.MaxMessageLen)
+	}
+	if !strings.HasSuffix(got, "User request: "+request) {
+		t.Fatalf("prompt must end with the request:\n%s", got)
+	}
+	if strings.Contains(got, "OLDMSG") || !strings.Contains(got, "NEWMSG") {
+		t.Fatalf("the newest message must be kept, the oldest dropped:\n%s", got)
 	}
 
-	huge := strings.Repeat("y", threadContextMaxChars+500)
-	msgs = []slack.Message{msg("1.000000", "U1", "parent"), msg("1.000001", "U2", huge)}
-	got = selectThreadMessagesSinceBotReply(msgs, "BOT", "")
-	if len(got) != 1 || len(got[0]) != threadContextMaxChars {
-		t.Fatalf("single oversized message must be truncated to the cap, got len %d", len(got[0]))
+	// A single message that is too long is cut to the room that is left.
+	huge := "<@U2>: pulls/7886 " + strings.Repeat("y", extraction.MaxMessageLen)
+	got = formatThreadRequest("alert", []string{huge}, request)
+	if len(got) != extraction.MaxMessageLen {
+		t.Fatalf("cut prompt is %d bytes, want %d", len(got), extraction.MaxMessageLen)
 	}
+	if !strings.Contains(got, "pulls/7886") || !strings.HasSuffix(got, "User request: "+request) {
+		t.Fatalf("cut prompt must keep the message start and the request:\n%s", got)
+	}
+
+	// No room left after the parent and the request: historic format.
+	parent := strings.Repeat("p", extraction.MaxMessageLen)
+	want := formatThreadRequest(parent, nil, request)
+	if got := formatThreadRequest(parent, []string{"<@U2>: pulls/7886"}, request); got != want {
+		t.Fatalf("no room: got %d bytes, want the historic format", len(got))
+	}
+}
+
+// fakeThreadReplies serves conversations.replies from pages; failPage
+// (1-based, 0 = never) answers with a Slack error.
+type fakeThreadReplies struct {
+	pages    [][]slack.Message
+	failPage int
+	calls    int
+}
+
+func (f *fakeThreadReplies) handler(w http.ResponseWriter, r *http.Request) {
+	_ = r.ParseForm()
+	w.Header().Set("Content-Type", "application/json")
+	if !strings.HasSuffix(r.URL.Path, "/conversations.replies") {
+		_, _ = w.Write([]byte(`{"ok":true}`))
+		return
+	}
+	f.calls++
+	page := 0
+	if c := r.Form.Get("cursor"); c != "" {
+		page, _ = strconv.Atoi(strings.TrimPrefix(c, "page"))
+	}
+	if page+1 == f.failPage {
+		_, _ = w.Write([]byte(`{"ok":false,"error":"internal_error"}`))
+		return
+	}
+	resp := map[string]any{"ok": true, "messages": f.pages[page]}
+	if page+1 < len(f.pages) {
+		resp["has_more"] = true
+		resp["response_metadata"] = map[string]string{"next_cursor": fmt.Sprintf("page%d", page+1)}
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func newThreadContextHandler(t *testing.T, f *fakeThreadReplies) *SlackHandler {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(f.handler))
+	t.Cleanup(srv.Close)
+	return &SlackHandler{client: slack.New("xoxb-test", slack.OptionAPIURL(srv.URL+"/")), botUserID: "BOT"}
+}
+
+// fetchThreadContext pages through conversations.replies and returns the
+// messages after the bot's last reply, which may sit on a later page.
+func TestFetchThreadContext_Pages(t *testing.T) {
+	f := &fakeThreadReplies{pages: [][]slack.Message{
+		{msg("1794985158.149059", "UAUTHOR", "please check pulls/7878 (canary)"), msg("1794985456.406249", "BOT", "review of 7878: APPROVED")},
+		{msg("1794996112.337899", "UAUTHOR", "please check pulls/7886 (master)"), msg("1794996435.924419", "UHUMAN", "<@BOT> please review")},
+	}}
+	h := newThreadContextHandler(t, f)
+	parent, newer := h.fetchThreadContext("C1", "1794985158.149059", "1794996435.924419")
+	if parent != "please check pulls/7878 (canary)" {
+		t.Fatalf("parent = %q", parent)
+	}
+	if len(newer) != 1 || newer[0] != "<@UAUTHOR>: please check pulls/7886 (master)" {
+		t.Fatalf("newer = %q", newer)
+	}
+	if f.calls != 2 {
+		t.Fatalf("calls = %d, want 2", f.calls)
+	}
+}
+
+// When paging stops early the newest messages are missing, so the newer
+// block is left out and only the parent is used.
+func TestFetchThreadContext_IncompleteReadKeepsOnlyParent(t *testing.T) {
+	page := func(n int) []slack.Message {
+		return []slack.Message{msg(fmt.Sprintf("1.%06d", n), "U2", fmt.Sprintf("m%d", n))}
+	}
+	t.Run("error on a later page", func(t *testing.T) {
+		f := &fakeThreadReplies{pages: [][]slack.Message{{msg("1.000000", "U1", "parent"), msg("1.000001", "U2", "old link")}, page(2)}, failPage: 2}
+		h := newThreadContextHandler(t, f)
+		parent, newer := h.fetchThreadContext("C1", "1.000000", "1.000099")
+		if parent != "parent" || newer != nil {
+			t.Fatalf("got parent %q, newer %q; want parent only", parent, newer)
+		}
+	})
+	t.Run("page limit", func(t *testing.T) {
+		pages := [][]slack.Message{{msg("1.000000", "U1", "parent")}}
+		for i := 1; i <= threadContextMaxPages; i++ {
+			pages = append(pages, page(i))
+		}
+		f := &fakeThreadReplies{pages: pages}
+		h := newThreadContextHandler(t, f)
+		parent, newer := h.fetchThreadContext("C1", "1.000000", "1.000099")
+		if parent != "parent" || newer != nil {
+			t.Fatalf("got parent %q, newer %q; want parent only", parent, newer)
+		}
+		if f.calls != threadContextMaxPages {
+			t.Fatalf("calls = %d, want %d", f.calls, threadContextMaxPages)
+		}
+	})
+	t.Run("error on the first page", func(t *testing.T) {
+		f := &fakeThreadReplies{pages: [][]slack.Message{{msg("1.000000", "U1", "parent")}}, failPage: 1}
+		h := newThreadContextHandler(t, f)
+		parent, newer := h.fetchThreadContext("C1", "1.000000", "1.000099")
+		if parent != "" || newer != nil {
+			t.Fatalf("got parent %q, newer %q; want nothing", parent, newer)
+		}
+	})
 }
 
 func TestSlackTSAtOrAfter(t *testing.T) {
