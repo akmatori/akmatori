@@ -1,5 +1,5 @@
 // Package gitea implements the gitea.* gateway tools: read pull requests,
-// their files, diffs, comments and repository files from a Gitea (or
+// their files, commits, diffs, comments and repository files from a Gitea (or
 // Forgejo) instance, for pre-merge review of infrastructure changes.
 //
 // Results are compact JSON shaped for an agent, not the raw API objects, and
@@ -48,6 +48,12 @@ const (
 	maxReviews          = forge.MaxReviews
 	maxComments         = forge.MaxComments
 	maxCommentLength    = forge.MaxCommentLength
+
+	// Caps for list_pull_request_commits: the first message line, and the
+	// file names per commit and per call.
+	maxCommitMessageBytes = 500
+	maxCommitFiles        = 50
+	maxCommitFilesTotal   = 1000
 )
 
 // Config holds one Gitea instance's settings.
@@ -383,6 +389,7 @@ type apiPR struct {
 	Additions      *int       `json:"additions"`
 	Deletions      *int       `json:"deletions"`
 	ChangedFiles   *int       `json:"changed_files"`
+	Commits        *int       `json:"commits"`
 	CreatedAt      string     `json:"created_at"`
 	UpdatedAt      string     `json:"updated_at"`
 	MergedAt       *string    `json:"merged_at"`
@@ -396,6 +403,28 @@ type apiChangedFile struct {
 	Additions        int    `json:"additions"`
 	Deletions        int    `json:"deletions"`
 	Changes          int    `json:"changes"`
+}
+
+// apiCommit is one commit. Author and Committer are the Gitea accounts that
+// match the emails in the git commit (null when there is none).
+type apiCommit struct {
+	Sha    string `json:"sha"`
+	Commit *struct {
+		Author    *apiCommitUser `json:"author"`
+		Committer *apiCommitUser `json:"committer"`
+		Message   string         `json:"message"`
+	} `json:"commit"`
+	Author    *apiUser `json:"author"`
+	Committer *apiUser `json:"committer"`
+	Files     []struct {
+		Filename string `json:"filename"`
+	} `json:"files"`
+}
+
+type apiCommitUser struct {
+	Name  string `json:"name"`
+	Email string `json:"email"`
+	Date  string `json:"date"`
 }
 
 type apiComment struct {
@@ -536,6 +565,10 @@ func (t *GiteaTool) GetPullRequest(ctx context.Context, incidentID string, args 
 			out["deletions"] = *pr.Deletions
 		}
 	}
+	// A returned 0 is kept: the head can have no commits that the base lacks.
+	if pr.Commits != nil {
+		out["commits"] = *pr.Commits
+	}
 	return forge.Marshal(out)
 }
 
@@ -579,6 +612,100 @@ func (t *GiteaTool) ListPullRequestFiles(ctx context.Context, incidentID string,
 	}
 	if capped {
 		out["truncated"] = fmt.Sprintf("stopped after %d pages; the pull request has more files", maxPages)
+	}
+	return forge.Marshal(out)
+}
+
+// commitPerson renders the author or committer of a commit.
+func commitPerson(u *apiCommitUser, account *apiUser) map[string]string {
+	out := map[string]string{}
+	if u != nil {
+		out["name"] = u.Name
+		out["date"] = u.Date
+	}
+	if l := login(account); l != "" {
+		out["login"] = l
+	}
+	return out
+}
+
+// committerDiffers reports that the committer is another person than the
+// author. It compares the Gitea accounts, else the emails, else the names;
+// missing data is not a difference.
+func committerDiffers(c apiCommit) bool {
+	if a, b := login(c.Author), login(c.Committer); a != "" && b != "" {
+		return !strings.EqualFold(a, b)
+	}
+	if c.Commit == nil || c.Commit.Author == nil || c.Commit.Committer == nil {
+		return false
+	}
+	a, b := c.Commit.Author, c.Commit.Committer
+	if a.Email != "" && b.Email != "" {
+		return !strings.EqualFold(a.Email, b.Email)
+	}
+	return a.Name != "" && b.Name != "" && a.Name != b.Name
+}
+
+// ListPullRequestCommits returns the commits a pull request brings, with
+// author and committer, and with file names when include_files is set.
+func (t *GiteaTool) ListPullRequestCommits(ctx context.Context, incidentID string, args map[string]interface{}) (string, error) {
+	cfg, err := t.getConfig(ctx, incidentID, extractLogicalName(args))
+	if err != nil {
+		return "", err
+	}
+	p, err := resolver(cfg).PR(args)
+	if err != nil {
+		return "", err
+	}
+	includeFiles, _ := args["include_files"].(bool)
+	// Both default to true on the server and cost time per commit. A server
+	// that does not know them ignores them.
+	q := url.Values{"verification": {"false"}, "files": {strconv.FormatBool(includeFiles)}}
+	commits, capped, err := getPaged[apiCommit](ctx, t, cfg, fmt.Sprintf("%s/pulls/%d/commits", repoPath(p.Owner, p.Name), p.Number), q)
+	if err != nil {
+		return "", err
+	}
+	filesLeft := maxCommitFilesTotal
+	list := make([]map[string]interface{}, 0, len(commits))
+	for _, c := range commits {
+		item := map[string]interface{}{"sha": c.Sha}
+		if c.Commit != nil {
+			line, _, _ := strings.Cut(strings.TrimSpace(c.Commit.Message), "\n")
+			msg, short := forge.Cut(strings.TrimSpace(line), maxCommitMessageBytes)
+			item["message"] = msg
+			if short {
+				item["message_truncated"] = true
+			}
+			item["author"] = commitPerson(c.Commit.Author, c.Author)
+			item["committer"] = commitPerson(c.Commit.Committer, c.Committer)
+		}
+		if committerDiffers(c) {
+			item["committer_differs"] = true
+		}
+		// No list from the server (absent or null) is not an empty commit, so
+		// files is left out then.
+		if includeFiles && c.Files != nil {
+			n := min(len(c.Files), maxCommitFiles, filesLeft)
+			filesLeft -= n
+			names := make([]string, 0, n)
+			for _, f := range c.Files[:n] {
+				names = append(names, f.Filename)
+			}
+			item["files"] = names
+			if n < len(c.Files) {
+				item["files_truncated"] = fmt.Sprintf("showing %d of %d files", n, len(c.Files))
+			}
+		}
+		list = append(list, item)
+	}
+	out := map[string]interface{}{
+		"repo":    p.Repo(),
+		"number":  p.Number,
+		"count":   len(list),
+		"commits": list,
+	}
+	if capped {
+		out["truncated"] = fmt.Sprintf("the list is not complete (at most %d pages are read); the pull request has more commits", maxPages)
 	}
 	return forge.Marshal(out)
 }

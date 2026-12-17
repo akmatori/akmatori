@@ -1513,7 +1513,7 @@ func getJiraSchema() ToolTypeSchema {
 func getGiteaSchema() ToolTypeSchema {
 	return ToolTypeSchema{
 		Name:        "gitea",
-		Description: "Gitea (and Forgejo) pull requests for pre-merge review: read a pull request, its changed files, diffs (per file, with a byte budget), comments and reviews, and repository files at any ref. Commenting is off unless gitea_allow_comments=true; merging is off unless gitea_merge_targets lists the repository and base branch.",
+		Description: "Gitea (and Forgejo) pull requests for pre-merge review: read a pull request, its changed files, commits, diffs (per file, with a byte budget), comments and reviews, and repository files at any ref. Commenting is off unless gitea_allow_comments=true; merging is off unless gitea_merge_targets lists the repository and base branch.",
 		Version:     "1.0.0",
 		SettingsSchema: SettingsSchema{
 			Type:     "object",
@@ -1583,6 +1583,7 @@ func getGiteaSchema() ToolTypeSchema {
 		Functions: []ToolFunction{
 			{Name: "get_pull_request", Description: "Pull request metadata", Parameters: "repo + number, or pr_url", Returns: "JSON: title, body, author, base/head, state, mergeable, labels"},
 			{Name: "list_pull_request_files", Description: "Changed files with status and line counts", Parameters: "repo + number, or pr_url", Returns: "JSON: files array"},
+			{Name: "list_pull_request_commits", Description: "Commits with author, committer and first message line; committer_differs marks a committer who is not the author", Parameters: "repo + number, or pr_url; include_files (file names per commit, capped)", Returns: "JSON: commits array"},
 			{Name: "get_pull_request_diff", Description: "Unified diff of one file or all files, cut at max_bytes", Parameters: "repo + number, or pr_url; file, max_bytes", Returns: "diff text with a [TRUNCATED] marker when cut"},
 			{Name: "get_file", Description: "A file at a branch, tag or commit", Parameters: "repo (required), path (required), ref, max_bytes", Returns: "file text"},
 			{Name: "list_pull_request_comments", Description: "Conversation comments and reviews with inline comments", Parameters: "repo + number, or pr_url", Returns: "JSON: comments, reviews"},
