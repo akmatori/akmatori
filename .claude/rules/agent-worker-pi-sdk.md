@@ -45,11 +45,12 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   Go (`models_settings.go`, `api_settings_llm.go`), web (types, `LLMSettingsSection.tsx`)
 - pi 1.3.0+ pins its internal `@earendil-works/*` deps exactly: bump all three pi packages in one
   commit. pi needs Node ≥ 22.19 (Dockerfile pins `node:22.23-bookworm`)
-- `undici`: our direct dependency is pinned to EXACTLY pi-coding-agent's own pin (8.12.4 on pi 1.7.0–1.9.1),
-  so the tree has one copy (`npm ls undici`). No `overrides` block: with `"undici": "$undici"`, npm
-  could not install a new pi (`Unable to resolve reference $undici`). On a pi bump, match the pin
-  and run `npm audit --omit=dev`. Two copies would still share Node's global dispatcher (same
-  `globalThis` symbol), so the proxy works either way; one copy is for audit
+- `undici`: our direct dependency is pinned to an exact version, `8.14.1`. pi-coding-agent 1.9.1 pins
+  `8.12.4`, so the tree has two copies (`npm ls undici`). Both share Node's global dispatcher (same
+  `globalThis` symbol), so the proxy works for both; check the symbol in `undici/lib/global.js` on a
+  bump. `npm audit --omit=dev` must cover both copies. On a pi bump, match pi's pin if it is not older
+  than ours, to get back to one copy. No `overrides` block: with `"undici": "$undici"`, npm could not
+  install a new pi (`Unable to resolve reference $undici`)
 - Codemode runs at most 2 QuickJS workers per process across all sessions; on 1.4.0–1.9.1 a third script waits
   up to 60 s, then fails. `PI_CODEMODE_MAX_WORKERS` raises the cap — size it before codemode leaves spike
 - Never pin pi `0.85.0`: it accidentally shipped internal experimental code; `0.85.1` fixed the SDK imports
