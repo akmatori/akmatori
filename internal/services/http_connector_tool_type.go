@@ -76,7 +76,12 @@ func connectorToolTypeDescription(c *database.HTTPConnector) string {
 // and the conditional write of syncConnectorToolType.
 var errToolTypeChanged = errors.New("tool type changed concurrently")
 
-// toolTypeSyncAttempts bounds the retries after errToolTypeChanged.
+// errConnectorChanged reports that an HTTP connector row changed after it
+// was read, so a schema built from that read may be stale.
+var errConnectorChanged = errors.New("HTTP connector changed concurrently")
+
+// toolTypeSyncAttempts bounds the retries after errToolTypeChanged and
+// errConnectorChanged.
 const toolTypeSyncAttempts = 5
 
 // ensureConnectorToolType creates or refreshes the tool_types row for a
@@ -93,7 +98,7 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 	schema := connectorSettingsSchema(c)
 	var err error
 	for attempt := 0; attempt < toolTypeSyncAttempts; attempt++ {
-		if err = syncConnectorToolType(tx, c, previousName, schema); !errors.Is(err, errToolTypeChanged) {
+		if err = syncConnectorToolType(tx, c, previousName, schema, nil); !errors.Is(err, errToolTypeChanged) {
 			return err
 		}
 	}
@@ -103,8 +108,11 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 // syncConnectorToolType is one attempt of ensureConnectorToolType. A row is
 // written only if it is still the version that was read (updated_at), so a
 // stale schema never replaces a newer secret declaration; otherwise it
-// returns errToolTypeChanged.
-func syncConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousName string, schema database.JSONB) error {
+// returns errToolTypeChanged. connectorCurrent, if set, runs after the tool
+// type is read and before anything is written; it reports whether c is still
+// the stored connector (errConnectorChanged if not), so a schema built from an
+// older connector is never written over a tool type of a newer one.
+func syncConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousName string, schema database.JSONB, connectorCurrent func() error) error {
 	fields := map[string]interface{}{
 		"description": connectorToolTypeDescription(c),
 		"schema":      schema,
@@ -116,6 +124,11 @@ func syncConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousName 
 		return fmt.Errorf("failed to look up tool type %q: %w", c.ToolTypeName, err)
 	}
 	currentExists := err == nil
+	if connectorCurrent != nil {
+		if err := connectorCurrent(); err != nil {
+			return err
+		}
+	}
 
 	if previousName != "" && previousName != c.ToolTypeName {
 		var old database.ToolType
@@ -273,15 +286,30 @@ func (s *HTTPConnectorService) EnsureConnectorToolTypes() error {
 }
 
 // backfillConnectorToolType syncs one connector's tool type for the startup
-// backfill. The connector was read before the tool type; a conflicting write
-// may come from a newer edit of it, so it is read again on conflict.
+// backfill. The connector was read before the tool type: after reading the
+// tool type it checks that the connector is unchanged, and the tool type is
+// written only if it is unchanged too. On either conflict both are read again.
 func (s *HTTPConnectorService) backfillConnectorToolType(c *database.HTTPConnector) error {
 	for attempt := 0; ; attempt++ {
 		if isReservedToolNamespace(c.ToolTypeName) {
 			return nil
 		}
-		err := syncConnectorToolType(s.db, c, "", connectorSettingsSchema(c))
-		if !errors.Is(err, errToolTypeChanged) {
+		readAt := c.UpdatedAt
+		connectorCurrent := func() error {
+			var stored database.HTTPConnector
+			if err := s.db.Select("id", "updated_at").First(&stored, c.ID).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return errConnectorChanged
+				}
+				return fmt.Errorf("failed to reload HTTP connector %d: %w", c.ID, err)
+			}
+			if !stored.UpdatedAt.Equal(readAt) {
+				return errConnectorChanged
+			}
+			return nil
+		}
+		err := syncConnectorToolType(s.db, c, "", connectorSettingsSchema(c), connectorCurrent)
+		if !errors.Is(err, errToolTypeChanged) && !errors.Is(err, errConnectorChanged) {
 			return err
 		}
 		if attempt+1 >= toolTypeSyncAttempts {

@@ -616,3 +616,136 @@ func TestEnsureConnectorToolTypes_ConcurrentEditStaysMasked(t *testing.T) {
 		t.Errorf("schema username = %#v, want the newer secret declaration", props["username"])
 	}
 }
+
+// Replay of a startup backfill that overlaps a connector edit in another
+// process: the edit commits after the backfill read the connector and before
+// it reads the tool type. The backfill must not write the schema of the older
+// connector, so the new base URL field stays public.
+func TestEnsureConnectorToolTypes_EditBeforeToolTypeReadKeepsNewSchema(t *testing.T) {
+	db := setupHTTPConnectorTestDB(t)
+	svc := &HTTPConnectorService{db: db}
+	c := validHTTPConnector()
+	c.AuthConfig = bearerAuth("token")
+	if _, err := svc.CreateHTTPConnector(c); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	inst := database.ToolInstance{ToolTypeID: findToolType(t, db, c.ToolTypeName).ID, Name: "Billing", LogicalName: "billing",
+		Settings: database.JSONB{"base_url": "https://billing", "token": "tok"}}
+	if err := db.Create(&inst).Error; err != nil {
+		t.Fatalf("create instance: %v", err)
+	}
+
+	// The edit runs right before the backfill's first read of the tool type.
+	armed := false
+	var editErr error
+	const hook = "test:edit_before_tool_type_read"
+	if err := db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if !armed || tx.Statement.Table != "tool_types" {
+			return
+		}
+		armed = false
+		_, editErr = svc.UpdateHTTPConnector(c.ID, map[string]interface{}{"base_url_field": "api_url"})
+	}); err != nil {
+		t.Fatalf("register hook: %v", err)
+	}
+
+	armed = true
+	if err := svc.EnsureConnectorToolTypes(); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	if armed || editErr != nil {
+		t.Fatalf("concurrent edit did not run: armed=%v err=%v", armed, editErr)
+	}
+
+	props, _ := findToolType(t, db, c.ToolTypeName).Schema["properties"].(map[string]interface{})
+	if _, ok := props["api_url"]; !ok {
+		t.Errorf("schema properties = %v, want the edited base URL field api_url", props)
+	}
+	if err := db.Model(&database.ToolInstance{}).Where("id = ?", inst.ID).
+		Update("settings", database.JSONB{"api_url": "https://billing", "token": "tok"}).Error; err != nil {
+		t.Fatalf("update instance: %v", err)
+	}
+	if err := svc.EnsureConnectorToolTypes(); err != nil {
+		t.Fatalf("second backfill: %v", err)
+	}
+	for _, name := range database.ToolSchemaSecretFields(findToolType(t, db, c.ToolTypeName).Schema) {
+		if name == "api_url" {
+			t.Error("api_url recorded in secret_fields, want it public")
+		}
+	}
+	if v := redactedSetting(t, db, inst.ID, "api_url"); v != "https://billing" {
+		t.Errorf("api_url = %v, want it public", v)
+	}
+}
+
+// Replay of two overlapping connector updates without instances: both read
+// the connector under its first name, the first renames it, then the second
+// renames it again. The second must move the tool type from the name the
+// connector has now, so both destinations keep the recorded secret fields.
+func TestHTTPConnector_ConcurrentRenamesKeepSecretFields(t *testing.T) {
+	db := setupHTTPConnectorTestDB(t)
+	svc := &HTTPConnectorService{db: db}
+	c := validHTTPConnector()
+	c.AuthConfig = bearerAuth("old_token")
+	if _, err := svc.CreateHTTPConnector(c); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := svc.UpdateHTTPConnector(c.ID, map[string]interface{}{"auth_config": bearerAuth("new_token")}); err != nil {
+		t.Fatalf("change token field: %v", err)
+	}
+
+	// The first rename runs right after the second update read the connector.
+	armed := false
+	var firstErr error
+	var firstSecrets []string
+	const hook = "test:concurrent_connector_rename"
+	if err := db.Callback().Query().After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if !armed || tx.Statement.Table != "http_connectors" {
+			return
+		}
+		armed = false
+		if _, firstErr = svc.UpdateHTTPConnector(c.ID, map[string]interface{}{"tool_type_name": "billing-b"}); firstErr != nil {
+			return
+		}
+		if tt := findToolType(t, db, "billing-b"); tt != nil {
+			firstSecrets = database.ToolSchemaSecretFields(tt.Schema)
+		}
+	}); err != nil {
+		t.Fatalf("register hook: %v", err)
+	}
+
+	armed = true
+	got, err := svc.UpdateHTTPConnector(c.ID, map[string]interface{}{"tool_type_name": "billing-c", "base_url_field": "old_token"})
+	if err != nil {
+		t.Fatalf("second rename: %v", err)
+	}
+	if armed || firstErr != nil {
+		t.Fatalf("first rename did not run: armed=%v err=%v", armed, firstErr)
+	}
+	if got.ToolTypeName != "billing-c" {
+		t.Errorf("connector name = %q, want billing-c", got.ToolTypeName)
+	}
+	if strings.Join(firstSecrets, ",") != "new_token,old_token" {
+		t.Errorf("first destination secret_fields = %v", firstSecrets)
+	}
+	for _, name := range []string{c.ToolTypeName, "billing-b"} {
+		if findToolType(t, db, name) != nil {
+			t.Errorf("tool type %q left behind", name)
+		}
+	}
+	final := findToolType(t, db, "billing-c")
+	if final == nil {
+		t.Fatal("tool type billing-c missing")
+	}
+	if secrets := database.ToolSchemaSecretFields(final.Schema); strings.Join(secrets, ",") != "new_token,old_token" {
+		t.Errorf("second destination secret_fields = %v", secrets)
+	}
+	inst := database.ToolInstance{ToolTypeID: final.ID, Name: "Billing", LogicalName: "billing",
+		Settings: database.JSONB{"old_token": "https://billing", "new_token": "tok"}}
+	if err := db.Create(&inst).Error; err != nil {
+		t.Fatalf("create instance: %v", err)
+	}
+	if v := redactedSetting(t, db, inst.ID, "old_token"); v != database.ToolSecretMask {
+		t.Errorf("old_token = %v, want the mask", v)
+	}
+}
