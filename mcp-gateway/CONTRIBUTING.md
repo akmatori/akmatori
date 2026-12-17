@@ -12,7 +12,7 @@ This guide explains how to add new tools to the MCP Gateway. Tools are Go implem
 │   Codex Container   │     │    MCP Gateway      │     │     Database        │
 │                     │     │                     │     │                     │
 │   Python Wrapper    │────>│   Tool Handler      │────>│  Tool Credentials   │
-│   (thin MCP call)   │ MCP │   (Go impl)         │     │  (encrypted)        │
+│   (thin MCP call)   │ MCP │   (Go impl)         │     │  (tool settings)    │
 │                     │<────│                     │────>│                     │
 │                     │     │                     │     │  External Service   │
 └─────────────────────┘     └─────────────────────┘     └─────────────────────┘
