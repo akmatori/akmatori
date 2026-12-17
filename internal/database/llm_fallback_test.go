@@ -8,7 +8,7 @@ import (
 func seedFallbackRows(t *testing.T) (active, other, nokey *LLMSettings) {
 	t.Helper()
 	setupLLMTestDB(t)
-	active = &LLMSettings{Name: "Main", Provider: LLMProviderCustom, APIKey: "k1", Model: "deepseek", Enabled: true, Active: true}
+	active = &LLMSettings{Name: "Main", Provider: LLMProviderCustom, APIKey: "k1", Model: "deepseek", BaseURL: "https://llm.example/v1", Enabled: true, Active: true}
 	other = &LLMSettings{Name: "Backup", Provider: LLMProviderOpenRouter, APIKey: "k2", Model: "openai/gpt-5.5"}
 	nokey = &LLMSettings{Name: "Empty", Provider: LLMProviderOpenAI, Model: "gpt-5.5"}
 	for _, s := range []*LLMSettings{active, other, nokey} {
@@ -96,5 +96,35 @@ func TestFallbackLLM_CannotClearKey(t *testing.T) {
 	_, err := UpdateLLMSettings(other.ID, map[string]interface{}{"api_key": ""})
 	if !errors.Is(err, ErrFallbackKeyClear) {
 		t.Errorf("clearing fallback key: err = %v", err)
+	}
+}
+
+// A custom endpoint has no default URL: the worker refuses a custom config
+// without one, so it can be neither active nor the fallback, and a config in
+// use cannot lose its URL.
+func TestCustomLLMConfigRequiresBaseURL(t *testing.T) {
+	active, _, _ := seedFallbackRows(t)
+	nourl := &LLMSettings{Name: "NoURL", Provider: LLMProviderCustom, APIKey: "k4", Model: "m"}
+	if err := CreateLLMSettings(nourl); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetActiveLLMConfig(nourl.ID); !errors.Is(err, ErrCustomBaseURLRequired) {
+		t.Errorf("activate custom without URL: err = %v", err)
+	}
+	if err := SetFallbackLLMConfig(nourl.ID); !errors.Is(err, ErrCustomBaseURLRequired) {
+		t.Errorf("custom without URL as fallback: err = %v", err)
+	}
+	if _, err := UpdateLLMSettings(active.ID, map[string]interface{}{"base_url": ""}); !errors.Is(err, ErrCustomBaseURLRequired) {
+		t.Errorf("clear URL on active custom: err = %v", err)
+	}
+	// Not in use: the URL may be cleared, and set again later.
+	if _, err := UpdateLLMSettings(nourl.ID, map[string]interface{}{"base_url": ""}); err != nil {
+		t.Errorf("clear URL on unused custom: %v", err)
+	}
+	if _, err := UpdateLLMSettings(nourl.ID, map[string]interface{}{"base_url": "https://llm2.example/v1"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetFallbackLLMConfig(nourl.ID); err != nil {
+		t.Errorf("custom with URL as fallback: %v", err)
 	}
 }

@@ -42,7 +42,7 @@ function createMockSession() {
       }
     }),
     abort: vi.fn(),
-    getLastAssistantText: vi.fn(() => "Done."),
+    messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] }],
     _subscribers: subscribers,
   };
 }
@@ -89,18 +89,20 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
   SettingsManager: {
     inMemory: vi.fn(() => ({})),
   },
-  DefaultResourceLoader: vi.fn().mockImplementation(() => ({
-    reload: vi.fn(async () => {}),
-    getSkills: vi.fn(() => ({ skills: [], diagnostics: [] })),
-    getPrompts: vi.fn(() => ({ prompts: [], diagnostics: [] })),
-    getThemes: vi.fn(() => ({ themes: [], diagnostics: [] })),
-    getExtensions: vi.fn(() => ({})),
-    getAgentsFiles: vi.fn(() => ({ agentsFiles: [] })),
-    getSystemPrompt: vi.fn(() => undefined),
-    getAppendSystemPrompt: vi.fn(() => []),
-    getPathMetadata: vi.fn(() => new Map()),
-    extendResources: vi.fn(),
-  })),
+  DefaultResourceLoader: vi.fn().mockImplementation(function () {
+    return {
+      reload: vi.fn(async () => {}),
+      getSkills: vi.fn(() => ({ skills: [], diagnostics: [] })),
+      getPrompts: vi.fn(() => ({ prompts: [], diagnostics: [] })),
+      getThemes: vi.fn(() => ({ themes: [], diagnostics: [] })),
+      getExtensions: vi.fn(() => ({})),
+      getAgentsFiles: vi.fn(() => ({ agentsFiles: [] })),
+      getSystemPrompt: vi.fn(() => undefined),
+      getAppendSystemPrompt: vi.fn(() => []),
+      getPathMetadata: vi.fn(() => new Map()),
+      extendResources: vi.fn(),
+    };
+  }),
   createBashToolDefinition: vi.fn((_cwd: string, _opts?: any) => ({
     name: "bash",
     label: "Bash",

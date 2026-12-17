@@ -860,7 +860,7 @@ func TestGenerateToolUsageExample_Gitea(t *testing.T) {
 		ToolType:    database.ToolType{ID: 9, Name: "gitea"},
 	}
 	example := generateToolUsageExample(tool)
-	for _, fn := range []string{"gitea.get_pull_request\"", "gitea.list_pull_request_files", "gitea.get_pull_request_diff", "gitea.get_file", "gitea.list_pull_request_comments", "gitea.search_pull_requests", "create_pull_request_comment"} {
+	for _, fn := range []string{"gitea.get_pull_request\"", "gitea.list_pull_request_files", "gitea.list_pull_request_commits", "gitea.get_pull_request_diff", "gitea.get_file", "gitea.list_pull_request_comments", "gitea.search_pull_requests", "create_pull_request_comment", "gitea.merge_pull_request"} {
 		if !strings.Contains(example, fn) {
 			t.Errorf("expected %s in the example, got: %s", fn, example)
 		}
@@ -892,5 +892,109 @@ func TestExtractToolDetails_Gitea(t *testing.T) {
 	tool.Settings["gitea_allow_comments"] = true
 	if !strings.Contains(extractToolDetails(tool), "Comments: allowed") {
 		t.Error("expected comments allowed")
+	}
+	if !strings.Contains(extractToolDetails(tool), "Merge: disabled") {
+		t.Error("expected merge disabled by default")
+	}
+	tool.Settings["gitea_merge_targets"] = "ops/prometheus-rules:test rules/**/*.rule  # alerts\ninfra/puppet:preprod !.gocd.yaml\n"
+	if d := extractToolDetails(tool); !strings.Contains(d, "Merge: allowed only into `ops/prometheus-rules:test`, `infra/puppet:preprod`") {
+		t.Errorf("expected merge targets in details, got: %s", d)
+	}
+	tool.Settings["gitea_merge_targets"] = "infra/puppet:release#1 docs/** # comment\n# whole line\n"
+	if d := extractToolDetails(tool); !strings.Contains(d, "Merge: allowed only into `infra/puppet:release#1`") {
+		t.Errorf("a # inside a branch name is literal, got: %s", d)
+	}
+}
+
+func TestGenerateToolUsageExample_GoogleDrive(t *testing.T) {
+	tool := database.ToolInstance{
+		ID:          10,
+		Name:        "gdrive",
+		LogicalName: "gdrive",
+		Settings:    database.JSONB{},
+		ToolType:    database.ToolType{ID: 10, Name: "google_drive"},
+	}
+	example := generateToolUsageExample(tool)
+	for _, fn := range []string{"google_drive.search_files", "google_drive.read_file", "google_drive.sheets_get_values", "google_drive.sheets_append_rows", "sheets_update_values"} {
+		if !strings.Contains(example, fn) {
+			t.Errorf("expected %s in the example, got: %s", fn, example)
+		}
+	}
+	if strings.Contains(example, "%!") || !strings.Contains(example, `"gdrive")`) {
+		t.Errorf("bad format arguments in the example: %s", example)
+	}
+}
+
+func TestExtractToolDetails_GoogleDrive(t *testing.T) {
+	tool := database.ToolInstance{
+		Name: "gdrive",
+		Settings: database.JSONB{
+			"gdrive_service_account_json": `{"type":"service_account","client_email":"bot@proj.iam.gserviceaccount.com","private_key":"-----BEGIN PRIVATE KEY-----\nSECRETKEY\n-----END PRIVATE KEY-----\n"}`,
+		},
+		ToolType: database.ToolType{Name: "google_drive"},
+	}
+	details := extractToolDetails(tool)
+	for _, want := range []string{"Service account: bot@proj.iam.gserviceaccount.com", "Writes: disabled"} {
+		if !strings.Contains(details, want) {
+			t.Errorf("expected %q in details, got: %s", want, details)
+		}
+	}
+	if strings.Contains(details, "SECRETKEY") {
+		t.Fatal("details must not contain the private key")
+	}
+	tool.Settings["gdrive_allow_writes"] = true
+	tool.Settings["gdrive_impersonate_user"] = "ops@example.com"
+	d := extractToolDetails(tool)
+	if !strings.Contains(d, "Writes: allowed") || !strings.Contains(d, "Acts as: ops@example.com") {
+		t.Errorf("details = %s", d)
+	}
+	tool.Settings["gdrive_service_account_json"] = "********"
+	if strings.Contains(extractToolDetails(tool), "Service account:") {
+		t.Error("a masked key must not produce an email line")
+	}
+}
+
+func TestGenerateToolUsageExample_GitHub(t *testing.T) {
+	tool := database.ToolInstance{
+		ID:          10,
+		Name:        "gh",
+		LogicalName: "gh",
+		Settings:    database.JSONB{},
+		ToolType:    database.ToolType{ID: 10, Name: "github"},
+	}
+	example := generateToolUsageExample(tool)
+	for _, fn := range []string{"github.get_pull_request\"", "github.list_pull_request_files", "github.get_pull_request_diff", "github.get_file", "github.list_pull_request_comments", "github.search_pull_requests", "create_pull_request_comment"} {
+		if !strings.Contains(example, fn) {
+			t.Errorf("expected %s in the example, got: %s", fn, example)
+		}
+	}
+	if strings.Contains(example, "%!") || !strings.Contains(example, `"gh")`) {
+		t.Errorf("bad format arguments in the example: %s", example)
+	}
+}
+
+func TestExtractToolDetails_GitHub(t *testing.T) {
+	tool := database.ToolInstance{
+		Name: "gh",
+		Settings: database.JSONB{
+			"github_token":         "secret",
+			"github_allowed_repos": "Infra/Terraform\ninfra/*",
+		},
+		ToolType: database.ToolType{Name: "github"},
+	}
+	details := extractToolDetails(tool)
+	for _, want := range []string{"Instance: https://github.com (", "`infra/terraform`, `infra/*`", "Comments: disabled"} {
+		if !strings.Contains(details, want) {
+			t.Errorf("expected %q in details, got: %s", want, details)
+		}
+	}
+	if strings.Contains(details, "secret") {
+		t.Fatal("details must not contain the token")
+	}
+	tool.Settings["github_url"] = "https://ghe.example.com/api/v3/"
+	tool.Settings["github_allow_comments"] = true
+	d := extractToolDetails(tool)
+	if !strings.Contains(d, "Instance: https://ghe.example.com (") || !strings.Contains(d, "Comments: allowed") {
+		t.Errorf("unexpected details: %s", d)
 	}
 }

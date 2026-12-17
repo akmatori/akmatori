@@ -594,3 +594,98 @@ func TestGitRepoEnv_DropsProxy(t *testing.T) {
 		}
 	}
 }
+
+func TestGitRepoConnectorStatus(t *testing.T) {
+	f := newGitRepoFixture(t)
+	if st := gitRepoConnectorStatus("cfg", f.clock); st.State != "unknown" {
+		t.Fatalf("before first sync: %+v", st)
+	}
+
+	url, _ := newOrigin(t)
+	inst := f.addInstance(t, "cfg", map[string]interface{}{"git_url": url, "git_sync_interval": float64(60)})
+	f.svc.SyncOnce(context.Background())
+	st := gitRepoConnectorStatus("cfg", f.clock)
+	if st.State != "synced" || !strings.HasPrefix(st.Detail, "Newest commit ") || st.ObservedAt == nil {
+		t.Fatalf("after sync: %+v", st)
+	}
+
+	// three intervals + a minute without a good sync
+	if st := gitRepoConnectorStatus("cfg", f.clock.Add(3*time.Minute+30*time.Second)); st.State != "synced" {
+		t.Fatalf("within the grace period: %+v", st)
+	}
+	if st := gitRepoConnectorStatus("cfg", f.clock.Add(5*time.Minute)); st.State != "stale" || !strings.Contains(st.Detail, "No successful sync for 5m") {
+		t.Fatalf("stale: %+v", st)
+	}
+
+	// the remote goes away: error, and the detail says the old data is still there
+	inst.Settings = database.JSONB{"git_url": url, "git_sync_interval": float64(60), "git_branch": "no-such-branch"}
+	if err := f.db.Save(inst).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.svc.SyncOnce(context.Background())
+	if st := gitRepoConnectorStatus("cfg", f.clock); st.State != "error" || st.Detail == "" || strings.Contains(st.Detail, "still read") {
+		t.Fatalf("error after a failed re-clone (old mirror removed): %+v", st)
+	}
+}
+
+func TestGitRepoConnectorStatus_ErrorKeepsOldMirror(t *testing.T) {
+	f := newGitRepoFixture(t)
+	url, _ := newOrigin(t)
+	f.addInstance(t, "cfg", map[string]interface{}{"git_url": url, "git_sync_interval": float64(60)})
+	f.svc.SyncOnce(context.Background())
+	// the origin disappears: fetch fails, the mirror stays
+	if err := os.RemoveAll(strings.TrimPrefix(url, "file://")); err != nil {
+		t.Fatal(err)
+	}
+	f.clock = f.clock.Add(2 * time.Minute)
+	f.svc.SyncOnce(context.Background())
+	if st := gitRepoConnectorStatus("cfg", f.clock); st.State != "error" || !strings.Contains(st.Detail, "agents still read the mirror") {
+		t.Fatalf("fetch error with the mirror on disk: %+v", st)
+	}
+}
+
+func TestGitRepoConnectorStatus_IntervalChangeMovesStaleThreshold(t *testing.T) {
+	f := newGitRepoFixture(t)
+	url, _ := newOrigin(t)
+	inst := f.addInstance(t, "cfg", map[string]interface{}{"git_url": url, "git_sync_interval": float64(60)})
+	f.svc.SyncOnce(context.Background())
+	inst.Settings = database.JSONB{"git_url": url, "git_sync_interval": float64(3600)}
+	if err := f.db.Save(inst).Error; err != nil {
+		t.Fatal(err)
+	}
+	f.clock = f.clock.Add(30 * time.Second)
+	f.svc.SyncOnce(context.Background()) // not due: only the interval is recorded
+	st := f.status(t, "cfg")
+	if st.IntervalSec != 3600 || !st.LastAttemptAt.Before(f.clock) {
+		t.Fatalf("status after interval change: %+v", st)
+	}
+	if b := gitRepoConnectorStatus("cfg", f.clock.Add(10*time.Minute)); b.State != "synced" {
+		t.Fatalf("10 min into a 1 h interval: %+v", b)
+	}
+}
+
+func TestGitRepoConnectorStatus_UnreadableStatus(t *testing.T) {
+	f := newGitRepoFixture(t)
+	if err := os.WriteFile(filepath.Join(f.root, "cfg"+gitRepoStatusSuffix), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if st := gitRepoConnectorStatus("cfg", f.clock); st.State != "error" || !strings.Contains(st.Detail, "Cannot read the sync status") {
+		t.Fatalf("corrupt status file: %+v", st)
+	}
+}
+
+func TestConnectorStatus_GitRepo(t *testing.T) {
+	f := newGitRepoFixture(t)
+	url, _ := newOrigin(t)
+	f.addInstance(t, "cfg", map[string]interface{}{"git_url": url})
+	f.svc.SyncOnce(context.Background())
+	d := &ConnectorDetail{Parts: ConnectorParts{ToolInstances: []ConnectorToolPart{{Name: "cfg", LogicalName: "cfg", ToolType: GitRepoToolType, Enabled: true}}}}
+	enabled, st := connectorStatus(d, nil)
+	if !enabled || st.State != "synced" {
+		t.Fatalf("git_repo connector = %v %+v", enabled, st)
+	}
+	d.Parts.ToolInstances[0].Enabled = false
+	if _, st := connectorStatus(d, nil); st.State != "disabled" {
+		t.Fatalf("disabled git_repo connector: %+v", st)
+	}
+}

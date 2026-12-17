@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -27,6 +28,7 @@ const (
 	AgentMessageTypeCancelIncident    AgentMessageType = "cancel_incident"
 	AgentMessageTypeProxyConfigUpdate AgentMessageType = "proxy_config_update"
 	AgentMessageTypeOneshotLLMRequest AgentMessageType = "oneshot_llm_request"
+	AgentMessageTypeCodexAuthRequest  AgentMessageType = "codex_auth_request"
 
 	// Messages from Agent Worker to API
 	AgentMessageTypeAgentOutput        AgentMessageType = "agent_output"
@@ -35,6 +37,7 @@ const (
 	AgentMessageTypeHeartbeat          AgentMessageType = "heartbeat"
 	AgentMessageTypeStatus             AgentMessageType = "status"
 	AgentMessageTypeOneshotLLMResponse AgentMessageType = "oneshot_llm_response"
+	AgentMessageTypeCodexAuthResponse  AgentMessageType = "codex_auth_response"
 )
 
 // oneshotLLMDefaultTimeout is used when callers pass a context with no deadline.
@@ -123,7 +126,9 @@ type AgentMessage struct {
 	ToolAllowlist []services.ToolAllowlistEntry `json:"tool_allowlist"`
 
 	// One-shot LLM request/response correlation fields
-	RequestID string `json:"request_id,omitempty"`
+	RequestID       string           `json:"request_id,omitempty"`
+	CodexAuthAction string           `json:"codex_auth_action,omitempty"`
+	CodexAuth       *CodexAuthStatus `json:"codex_auth,omitempty"`
 	// TimeoutMs is how long the API waits for this one-shot answer (sent only
 	// with a fallback, so the worker can split the time between the primary
 	// and the fallback instead of spending it all on a hanging primary).
@@ -291,6 +296,11 @@ func (h *AgentWSHandler) HandleWebSocket(w http.ResponseWriter, r *http.Request)
 
 	defer h.cleanupWorkerConn(conn)
 
+	// The answer arrives through the read loop below.
+	if database.HasLLMProviderConfig(database.LLMProviderOpenAICodex) {
+		go h.refreshCodexAuth()
+	}
+
 	// Read messages from worker
 	for {
 		_, data, err := conn.ReadMessage()
@@ -337,7 +347,7 @@ func (h *AgentWSHandler) handleMessage(msg AgentMessage) {
 	case AgentMessageTypeAgentError:
 		h.handleAgentError(msg)
 
-	case AgentMessageTypeOneshotLLMResponse:
+	case AgentMessageTypeOneshotLLMResponse, AgentMessageTypeCodexAuthResponse:
 		h.handleOneshotLLMResponse(msg)
 
 	default:
@@ -943,17 +953,49 @@ func (h *AgentWSHandler) sendIncidentMessage(incidentID, runID string, callback 
 		runID = uuid.NewString()
 	}
 	msg.RunID = runID
+	// nil means "no tools", like an empty list. Normalize it before the frame
+	// is encoded, so the frame and the stored allowlist say the same.
+	if msg.ToolAllowlist == nil {
+		msg.ToolAllowlist = []services.ToolAllowlistEntry{}
+	}
 
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return "", err
+	}
+	allowlistJSON, err := json.Marshal(msg.ToolAllowlist)
+	if err != nil {
+		return "", err
+	}
+
+	// Without a worker there is nothing to authorize. The check under h.mu
+	// below still decides; this one avoids a run row for work that cannot start.
+	h.mu.RLock()
+	connected := h.workerConn != nil
+	h.mu.RUnlock()
+	if !connected {
+		return "", ErrWorkerNotConnected
+	}
+
+	// Store the run's tool allowlist before the worker can call a tool: the
+	// gateway authorizes every call by X-Run-ID against this row. Without it
+	// every tool call would be refused, so a failed write stops the dispatch.
+	if err := database.StampAgentRunAllowlist(runID, incidentID, string(allowlistJSON)); err != nil {
+		return "", fmt.Errorf("store run tool allowlist: %w", err)
+	}
+	// A run that was not sent must not keep its tools.
+	notSent := func(cause error) (string, error) {
+		if err := database.FailAgentRun(runID, cause.Error()); err != nil {
+			slog.Warn("failed to end agent run that was not sent", "incident_id", incidentID, "run_id", runID, "err", err)
+		}
+		return "", cause
 	}
 
 	h.mu.Lock()
 	conn := h.workerConn
 	if conn == nil {
 		h.mu.Unlock()
-		return "", ErrWorkerNotConnected
+		return notSent(ErrWorkerNotConnected)
 	}
 	// Hold callbackMu through the write so the swap and the write succeed or
 	// fail atomically with respect to other goroutines. Two races are closed
@@ -993,7 +1035,7 @@ func (h *AgentWSHandler) sendIncidentMessage(incidentID, runID string, callback 
 		}
 		h.callbackMu.Unlock()
 		h.mu.Unlock()
-		return "", writeErr
+		return notSent(writeErr)
 	}
 	h.callbackMu.Unlock()
 	h.mu.Unlock()
@@ -1040,12 +1082,8 @@ func (h *AgentWSHandler) OneShotLLM(ctx context.Context, llm *LLMSettingsForWork
 		return "", ErrWorkerNotConnected
 	}
 
-	requestID := uuid.New().String()
-	ch := make(chan *AgentMessage, 1)
-
 	msg := AgentMessage{
 		Type:        AgentMessageTypeOneshotLLMRequest,
-		RequestID:   requestID,
 		System:      system,
 		User:        user,
 		MaxTokens:   &maxTokens,
@@ -1088,9 +1126,41 @@ func (h *AgentWSHandler) OneShotLLM(ctx context.Context, llm *LLMSettingsForWork
 		}
 	}
 
-	data, err := json.Marshal(msg)
+	resp, err := h.requestWorker(ctx, msg, oneshotLLMDefaultTimeout)
 	if err != nil {
 		return "", err
+	}
+	if resp.LLMFallbackFrom != "" {
+		slog.Warn("one-shot LLM call answered by fallback",
+			"primary", resp.LLMFallbackFrom,
+			"fallback", resp.LLMProvider+"/"+resp.LLMModel,
+			"reason", resp.LLMFallbackReason,
+			"failed", resp.Error != "")
+	}
+	if err := workerResponseError(resp); err != nil {
+		return "", err
+	}
+	return resp.Summary, nil
+}
+
+func workerResponseError(resp *AgentMessage) error {
+	if resp.Error == "" {
+		return nil
+	}
+	if resp.Error == ErrWorkerNotConnected.Error() {
+		return ErrWorkerNotConnected
+	}
+	return errors.New(resp.Error)
+}
+
+// requestWorker sends a request and waits for its correlated reply.
+func (h *AgentWSHandler) requestWorker(ctx context.Context, msg AgentMessage, defaultTimeout time.Duration) (*AgentMessage, error) {
+	requestID := uuid.New().String()
+	msg.RequestID = requestID
+	ch := make(chan *AgentMessage, 1)
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return nil, err
 	}
 
 	// Atomically capture the current workerConn, register the pending entry
@@ -1103,7 +1173,7 @@ func (h *AgentWSHandler) OneShotLLM(ctx context.Context, llm *LLMSettingsForWork
 	conn := h.workerConn
 	if conn == nil {
 		h.mu.Unlock()
-		return "", ErrWorkerNotConnected
+		return nil, ErrWorkerNotConnected
 	}
 	h.pendingOneshotMu.Lock()
 	h.pendingOneshot[requestID] = pendingOneshotEntry{ch: ch, conn: conn}
@@ -1113,7 +1183,7 @@ func (h *AgentWSHandler) OneShotLLM(ctx context.Context, llm *LLMSettingsForWork
 		delete(h.pendingOneshot, requestID)
 		h.pendingOneshotMu.Unlock()
 		h.mu.Unlock()
-		return "", writeErr
+		return nil, writeErr
 	}
 	h.mu.Unlock()
 
@@ -1126,30 +1196,15 @@ func (h *AgentWSHandler) OneShotLLM(ctx context.Context, llm *LLMSettingsForWork
 	waitCtx := ctx
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
-		waitCtx, cancel = context.WithTimeout(ctx, oneshotLLMDefaultTimeout)
+		waitCtx, cancel = context.WithTimeout(ctx, defaultTimeout)
 		defer cancel()
 	}
 
 	select {
 	case resp := <-ch:
-		if resp.LLMFallbackFrom != "" {
-			slog.Warn("one-shot LLM call answered by fallback",
-				"primary", resp.LLMFallbackFrom,
-				"fallback", resp.LLMProvider+"/"+resp.LLMModel,
-				"reason", resp.LLMFallbackReason,
-				"failed", resp.Error != "")
-		}
-		if resp.Error != "" {
-			// Preserve the ErrWorkerNotConnected sentinel so callers using
-			// errors.Is can distinguish a worker drop from a real provider error.
-			if resp.Error == ErrWorkerNotConnected.Error() {
-				return "", ErrWorkerNotConnected
-			}
-			return "", errors.New(resp.Error)
-		}
-		return resp.Summary, nil
+		return resp, nil
 	case <-waitCtx.Done():
-		return "", waitCtx.Err()
+		return nil, waitCtx.Err()
 	}
 }
 

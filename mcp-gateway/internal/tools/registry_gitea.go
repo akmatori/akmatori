@@ -26,8 +26,9 @@ func prProps(extra map[string]mcp.Property) map[string]mcp.Property {
 	return props
 }
 
-// registerGiteaTools registers gitea.* (6 read tools + 1 comment tool that
-// is refused unless the instance has gitea_allow_comments on).
+// registerGiteaTools registers gitea.* (7 read tools, 1 comment tool that
+// is refused unless the instance has gitea_allow_comments on, and 1 merge
+// tool that is refused unless gitea_merge_targets lists the target).
 func (r *Registry) registerGiteaTools() {
 	r.giteaLimit = ratelimit.New(GiteaRatePerSecond, GiteaBurstCapacity)
 	r.giteaTool = gitea.NewGiteaTool(r.logger, r.giteaLimit)
@@ -36,7 +37,7 @@ func (r *Registry) registerGiteaTools() {
 	r.server.RegisterTool(
 		mcp.Tool{
 			Name:        "gitea.get_pull_request",
-			Description: "Get a Gitea pull request: title, body, author, base/head branch and sha, state, mergeable, labels, reviewers, line counts.",
+			Description: "Get a Gitea pull request: title, body, author, base/head branch and sha, state, mergeable, labels, reviewers, line counts (and the commit count when the server reports it).",
 			InputSchema: mcp.InputSchema{Type: "object", Properties: prProps(nil)},
 		},
 		func(ctx context.Context, incidentID string, args map[string]interface{}) (interface{}, error) {
@@ -52,6 +53,20 @@ func (r *Registry) registerGiteaTools() {
 		},
 		func(ctx context.Context, incidentID string, args map[string]interface{}) (interface{}, error) {
 			return gt.ListPullRequestFiles(ctx, incidentID, args)
+		},
+	)
+
+	r.server.RegisterTool(
+		mcp.Tool{
+			Name: "gitea.list_pull_request_commits",
+			Description: "List the commits a Gitea pull request brings: sha, author, committer and first message line. Use it to check that the pull request contains only the intended change. " +
+				"committer_differs marks a commit whose committer is not its author; a rebase, cherry-pick or web merge can cause this, so it is a hint and not an error.",
+			InputSchema: mcp.InputSchema{Type: "object", Properties: prProps(map[string]mcp.Property{
+				"include_files": {Type: "boolean", Description: "Also list the file names of each commit (default false; at most 50 per commit and 1000 in total). A commit without files in the result means that the server sent no list, not that the commit is empty"},
+			})},
+		},
+		func(ctx context.Context, incidentID string, args map[string]interface{}) (interface{}, error) {
+			return gt.ListPullRequestCommits(ctx, incidentID, args)
 		},
 	)
 
@@ -136,5 +151,22 @@ func (r *Registry) registerGiteaTools() {
 		},
 	)
 
-	r.logger.Println("Gitea tools registered (7 methods)")
+	r.server.RegisterTool(
+		mcp.Tool{
+			Name: "gitea.merge_pull_request",
+			Description: "Merge a Gitea pull request (write). Refused unless the repository and base branch are in gitea_merge_targets. " +
+				"Hard gates: open, not draft, mergeable, no hold label, head equals the full head_sha (checked again just before the merge), author is not the token user, " +
+				"changed paths pass the target globs, file and line counts within limits, no reviewer requests changes.",
+			InputSchema: mcp.InputSchema{Type: "object", Properties: prProps(map[string]mcp.Property{
+				"head_sha": {Type: "string", Description: "Full head commit sha you reviewed, head.sha from get_pull_request (required; 40 or 64 hex characters, no short sha)"},
+				"reason":   {Type: "string", Description: "One line on why it is safe to merge; goes into the merge commit message (required)"},
+				"style":    {Type: "string", Description: "merge (default), rebase-merge or squash (plain rebase is not offered: it records no merge commit for the reason)", Enum: []string{"merge", "rebase-merge", "squash"}},
+			}), Required: []string{"head_sha", "reason"}},
+		},
+		func(ctx context.Context, incidentID string, args map[string]interface{}) (interface{}, error) {
+			return gt.MergePullRequest(ctx, incidentID, args)
+		},
+	)
+
+	r.logger.Println("Gitea tools registered (9 methods)")
 }

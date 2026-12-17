@@ -76,18 +76,23 @@ func decode(t *testing.T, s string) map[string]interface{} {
 	return m
 }
 
-func TestParseAllowedRepos(t *testing.T) {
-	got := ParseAllowedRepos("Infra/Puppet\n# comment\ninfra/*, ops/alerts  # trailing\n\n")
-	want := []string{"infra/puppet", "infra/*", "ops/alerts"}
-	if strings.Join(got, "|") != strings.Join(want, "|") {
-		t.Fatalf("got %v, want %v", got, want)
+func TestResolverPRURL(t *testing.T) {
+	r := resolver(&Config{URL: "https://git.example.com"})
+	p, err := r.PR(map[string]interface{}{"pr_url": "https://git.example.com/infra/puppet/pulls/42/files"})
+	if err != nil || p.Repo() != "infra/puppet" || p.Number != 42 {
+		t.Fatalf("got %+v, %v", p, err)
 	}
-	got = ParseAllowedRepos([]interface{}{"a/b", 3, " c/d/ "})
-	if strings.Join(got, "|") != "a/b|c/d" {
-		t.Fatalf("array form: got %v", got)
+	if _, err := r.PR(map[string]interface{}{"pr_url": "https://evil.example.org/infra/puppet/pulls/42"}); err == nil {
+		t.Fatal("a link to another host must be refused")
 	}
-	if len(ParseAllowedRepos(nil)) != 0 {
-		t.Fatal("nil must give no entries")
+	sub := resolver(&Config{URL: "https://example.com/git"})
+	p, err = sub.PR(map[string]interface{}{"pr_url": "https://example.com/git/infra/puppet/pulls/7"})
+	if err != nil || p.Number != 7 || p.Repo() != "infra/puppet" {
+		t.Fatalf("sub-path: got %+v, %v", p, err)
+	}
+	limited := resolver(&Config{URL: "https://git.example.com", AllowedRepos: []string{"ops/*"}})
+	if _, err := limited.PR(map[string]interface{}{"repo": "infra/puppet", "number": float64(1)}); err == nil || !strings.Contains(err.Error(), "gitea_allowed_repos") {
+		t.Fatalf("expected an allowlist error naming the setting, got %v", err)
 	}
 }
 
@@ -106,65 +111,6 @@ func TestBuildConfig(t *testing.T) {
 	d := buildConfig(map[string]interface{}{})
 	if !d.VerifySSL || d.Timeout != 30 || d.AllowComments {
 		t.Fatalf("unexpected defaults: %+v", d)
-	}
-}
-
-func TestSplitRepo(t *testing.T) {
-	for _, ok := range []string{"infra/puppet", "a.b/c-d_e", "/infra/puppet/", "infra/puppet.git"} {
-		if _, _, err := splitRepo(ok); err != nil {
-			t.Errorf("%q: unexpected error %v", ok, err)
-		}
-	}
-	for _, bad := range []string{"", "infra", "a/b/c", "../x", "a/..", "a b/c", "a/%2e%2e"} {
-		if _, _, err := splitRepo(bad); err == nil {
-			t.Errorf("%q: expected an error", bad)
-		}
-	}
-}
-
-func TestRepoAllowed(t *testing.T) {
-	c := &Config{AllowedRepos: []string{"infra/puppet", "ops/*"}}
-	cases := map[string]bool{"infra/puppet": true, "Infra/Puppet": true, "infra/other": false, "ops/anything": true, "opsx/a": false}
-	for repo, want := range cases {
-		o, n, _ := splitRepo(repo)
-		if got := repoAllowed(c, o, n); got != want {
-			t.Errorf("%s: got %v, want %v", repo, got, want)
-		}
-	}
-	if !repoAllowed(&Config{}, "any", "repo") {
-		t.Error("an empty allowlist must allow every repo")
-	}
-}
-
-func TestParsePRURL(t *testing.T) {
-	cfg := &Config{URL: "https://git.example.com"}
-	p, err := parsePRURL(cfg, "https://git.example.com/infra/puppet/pulls/42/files")
-	if err != nil || p.repo() != "infra/puppet" || p.number != 42 {
-		t.Fatalf("got %+v, %v", p, err)
-	}
-	if _, err := parsePRURL(cfg, "https://evil.example.org/infra/puppet/pulls/42"); err == nil {
-		t.Fatal("a link to another host must be refused")
-	}
-	if _, err := parsePRURL(cfg, "https://git.example.com/infra/puppet/issues/42"); err == nil {
-		t.Fatal("an issue link must be refused")
-	}
-	sub := &Config{URL: "https://example.com/git"}
-	p, err = parsePRURL(sub, "https://example.com/git/infra/puppet/pulls/7")
-	if err != nil || p.number != 7 || p.repo() != "infra/puppet" {
-		t.Fatalf("sub-path: got %+v, %v", p, err)
-	}
-}
-
-func TestSplitDiff(t *testing.T) {
-	order, secs := splitDiff(sampleDiff)
-	if len(order) != 2 || order[0] != "hieradata/prod.yaml" || order[1] != "manifests/new.pp" {
-		t.Fatalf("order = %v", order)
-	}
-	if !strings.Contains(secs["hieradata/prod.yaml"], "+nginx::keepalive: 120") || strings.Contains(secs["hieradata/prod.yaml"], "class new") {
-		t.Fatalf("wrong section: %q", secs["hieradata/prod.yaml"])
-	}
-	if secs["manifests/old.pp"] != secs["manifests/new.pp"] {
-		t.Fatal("a renamed file must be found by its old path too")
 	}
 }
 
@@ -462,16 +408,6 @@ func TestDo_RefusesRedirect(t *testing.T) {
 	}
 }
 
-func TestCut_RuneBoundary(t *testing.T) {
-	s, short := cut("héllo", 2)
-	if !short || s != "h" {
-		t.Fatalf("got %q, %v", s, short)
-	}
-	if s, short := cut("abc", 10); short || s != "abc" {
-		t.Fatalf("got %q, %v", s, short)
-	}
-}
-
 func TestGetPullRequestDiff_OneFileTruncatedHint(t *testing.T) {
 	tool, _, _ := newTestTool(t, Config{}, diffMux())
 	out, err := tool.GetPullRequestDiff(context.Background(), testIncident, map[string]interface{}{"repo": "infra/puppet", "number": float64(42), "file": "hieradata/prod.yaml", "max_bytes": float64(50)})
@@ -495,34 +431,6 @@ func TestGetPullRequest_ZeroCountsOmitted(t *testing.T) {
 	}
 	if strings.Contains(out, "changed_files") || strings.Contains(out, "additions") {
 		t.Fatalf("zero counts mean unknown and must be left out: %s", out)
-	}
-}
-
-func TestCut_NotUTF8KeepsText(t *testing.T) {
-	latin1 := "caf\xe9 caf\xe9 caf\xe9"
-	s, short := cut(latin1, 10)
-	if !short || len(s) != 10 {
-		t.Fatalf("non-UTF-8 text must be cut at n, got %q", s)
-	}
-}
-
-func TestDiffGitNames_Quoting(t *testing.T) {
-	cases := []struct {
-		header string
-		want   []string
-	}{
-		{`diff --git a/x.pp b/x.pp`, []string{"x.pp"}},
-		{`diff --git a/old.pp b/new.pp`, []string{"new.pp", "old.pp"}},
-		{`diff --git "a/x y.pp" "b/x y.pp"`, []string{"x y.pp"}},
-		{`diff --git a/plain.txt "b/caf\303\251.txt"`, []string{"café.txt", "plain.txt"}},
-		{`diff --git "a/caf\303\251.txt" b/plain.txt`, []string{"plain.txt", "café.txt"}},
-		{`diff --git "a/q\"uote.txt" b/q.txt`, []string{"q.txt", `q"uote.txt`}},
-	}
-	for _, c := range cases {
-		got := diffGitNames(c.header)
-		if strings.Join(got, "|") != strings.Join(c.want, "|") {
-			t.Errorf("%s: got %q, want %q", c.header, got, c.want)
-		}
 	}
 }
 
@@ -580,5 +488,179 @@ func TestGetFile_CutOnRuneBoundary(t *testing.T) {
 	}
 	if strings.Contains(out, "\xc3\n") || !strings.Contains(out, "\n\nh\n") || !strings.Contains(out, "showed the first 1 bytes") {
 		t.Fatalf("unexpected output:\n%q", out)
+	}
+}
+
+func person(name, email string) map[string]string {
+	return map[string]string{"name": name, "email": email, "date": "2026-12-01T10:00:00Z"}
+}
+
+func TestListPullRequestCommits(t *testing.T) {
+	all := []map[string]interface{}{
+		{
+			"sha": "c1", "author": map[string]string{"login": "alice"}, "committer": map[string]string{"login": "alice"},
+			"commit": map[string]interface{}{"message": "OPS-1: raise keepalive\n\nlong body", "author": person("Alice", "alice@example.com"), "committer": person("Alice", "alice@example.com")},
+			"files":  []map[string]string{{"filename": "hieradata/prod.yaml", "status": "modified"}},
+		},
+		// A bot without a Gitea account rebased this one.
+		{
+			"sha": "c2", "author": map[string]string{"login": "bob"}, "committer": nil,
+			"commit": map[string]interface{}{"message": "OPS-2: other change", "author": person("Bob", "bob@example.com"), "committer": person("CI Bot", "ci@example.com")},
+		},
+		{"sha": "c3"},
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/repos/infra/puppet/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
+		// Older servers ignore files=false and always send the files.
+		w.Header().Set("X-Total-Count", "3")
+		if r.URL.Query().Get("page") == "1" {
+			writeJSON(w, all[:2])
+			return
+		}
+		writeJSON(w, all[2:])
+	})
+	tool, srv, seen := newTestTool(t, Config{AllowedRepos: []string{"infra/puppet"}}, mux)
+	ctx := context.Background()
+	out, err := tool.ListPullRequestCommits(ctx, testIncident, map[string]interface{}{"pr_url": srv.URL + "/infra/puppet/pulls/42"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := decode(t, out)
+	commits := m["commits"].([]interface{})
+	if m["count"].(float64) != 3 || len(commits) != 3 || len(*seen) != 2 || m["truncated"] != nil {
+		t.Fatalf("unexpected output: %s\ncalls: %v", out, *seen)
+	}
+	if !strings.Contains((*seen)[0], "files=false") {
+		t.Errorf("files must not be asked for by default: %v", *seen)
+	}
+	c1, c2 := commits[0].(map[string]interface{}), commits[1].(map[string]interface{})
+	if c1["message"] != "OPS-1: raise keepalive" || c1["committer_differs"] != nil || c1["files"] != nil {
+		t.Errorf("unexpected author commit: %v", c1)
+	}
+	if a := c1["author"].(map[string]interface{}); a["login"] != "alice" || a["name"] != "Alice" || a["date"] != "2026-12-01T10:00:00Z" {
+		t.Errorf("unexpected author: %v", a)
+	}
+	if c2["committer_differs"] != true || c2["committer"].(map[string]interface{})["name"] != "CI Bot" {
+		t.Errorf("the rebased commit must show its committer: %v", c2)
+	}
+	if commits[2].(map[string]interface{})["committer_differs"] != nil {
+		t.Errorf("missing data is not a difference: %v", commits[2])
+	}
+
+	out, err = tool.ListPullRequestCommits(ctx, testIncident, map[string]interface{}{"repo": "infra/puppet", "number": float64(42), "include_files": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "hieradata/prod.yaml") || !strings.Contains((*seen)[2], "files=true") {
+		t.Errorf("include_files must return the file names: %s\ncalls: %v", out, *seen)
+	}
+
+	calls := len(*seen)
+	_, err = tool.ListPullRequestCommits(ctx, testIncident, map[string]interface{}{"repo": "infra/secrets", "number": float64(1)})
+	if err == nil || !strings.Contains(err.Error(), "gitea_allowed_repos") || len(*seen) != calls {
+		t.Fatalf("a refused repo must not reach Gitea: %v, calls %v", err, *seen)
+	}
+}
+
+func TestListPullRequestCommits_Caps(t *testing.T) {
+	files := make([]map[string]string, maxCommitFiles+10)
+	for i := range files {
+		files[i] = map[string]string{"filename": "f"}
+	}
+	commits := make([]map[string]interface{}, maxCommitFilesTotal/maxCommitFiles+1)
+	for i := range commits {
+		commits[i] = map[string]interface{}{"sha": "c", "files": files, "commit": map[string]interface{}{"message": strings.Repeat("x", maxCommitMessageBytes+1)}}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/repos/infra/puppet/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, commits)
+	})
+	tool, _, _ := newTestTool(t, Config{}, mux)
+	out, err := tool.ListPullRequestCommits(context.Background(), testIncident, map[string]interface{}{"repo": "infra/puppet", "number": float64(42), "include_files": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := decode(t, out)["commits"].([]interface{})
+	first, last := list[0].(map[string]interface{}), list[len(list)-1].(map[string]interface{})
+	if len(first["files"].([]interface{})) != maxCommitFiles || first["files_truncated"] != "showing 50 of 60 files" {
+		t.Errorf("per-commit cap: %v", first)
+	}
+	if len(last["files"].([]interface{})) != 0 || last["files_truncated"] != "showing 0 of 60 files" {
+		t.Errorf("total cap: %v", last)
+	}
+	if len(first["message"].(string)) != maxCommitMessageBytes || first["message_truncated"] != true {
+		t.Errorf("message cap: %v", first["message"])
+	}
+}
+
+func TestListPullRequestCommits_FilesOnlyWhenReturned(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/repos/infra/puppet/pulls/42/commits", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, []map[string]interface{}{
+			{"sha": "absent"},
+			{"sha": "null", "files": nil},
+			{"sha": "empty", "files": []map[string]string{}},
+		})
+	})
+	tool, _, _ := newTestTool(t, Config{}, mux)
+	out, err := tool.ListPullRequestCommits(context.Background(), testIncident, map[string]interface{}{"repo": "infra/puppet", "number": float64(42), "include_files": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := decode(t, out)["commits"].([]interface{})
+	if len(list) != 3 {
+		t.Fatalf("unexpected output: %s", out)
+	}
+	for _, v := range list[:2] {
+		if files, ok := v.(map[string]interface{})["files"]; ok {
+			t.Errorf("a missing file list must not be reported: %v", files)
+		}
+	}
+	if files, ok := list[2].(map[string]interface{})["files"].([]interface{}); !ok || len(files) != 0 {
+		t.Errorf("an empty file list must be kept: %v", list[2])
+	}
+}
+
+func TestCommitterDiffers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		json string
+		want bool
+	}{
+		"same account, other email": {`{"author":{"login":"alice"},"committer":{"login":"Alice"},"commit":{"author":{"email":"a@x"},"committer":{"email":"b@x"}}}`, false},
+		"other account":             {`{"author":{"login":"alice"},"committer":{"login":"ci"}}`, true},
+		"same email, no account":    {`{"commit":{"author":{"name":"A","email":"a@x"},"committer":{"name":"B","email":"A@x"}}}`, false},
+		"other name, no email":      {`{"commit":{"author":{"name":"A"},"committer":{"name":"B"}}}`, true},
+		"no committer":              {`{"commit":{"author":{"name":"A","email":"a@x"}}}`, false},
+	} {
+		var c apiCommit
+		if err := json.Unmarshal([]byte(tc.json), &c); err != nil {
+			t.Fatal(err)
+		}
+		if got := committerDiffers(c); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+func TestGetPullRequest_CommitsOnlyWhenReturned(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/repos/infra/puppet/pulls/1", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]interface{}{"number": 1, "commits": 5})
+	})
+	mux.HandleFunc("/api/v1/repos/infra/puppet/pulls/2", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]interface{}{"number": 2})
+	})
+	mux.HandleFunc("/api/v1/repos/infra/puppet/pulls/3", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]interface{}{"number": 3, "commits": 0})
+	})
+	tool, _, _ := newTestTool(t, Config{}, mux)
+	for number, want := range map[float64]interface{}{1: float64(5), 2: nil, 3: float64(0)} {
+		out, err := tool.GetPullRequest(context.Background(), testIncident, map[string]interface{}{"repo": "infra/puppet", "number": number})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := decode(t, out)["commits"]; got != want {
+			t.Errorf("pull request %v: commits = %v, want %v", number, got, want)
+		}
 	}
 }

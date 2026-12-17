@@ -29,14 +29,32 @@ gateway resolves routing, enforces allowlists, executes, returns output.
   are refused; private ranges are allowed unless `MCP_BLOCK_PRIVATE_NETWORKS=true`;
   `MCP_ALLOW_LOOPBACK=true` for dev/tests; no redirects; no env proxy (it would hide the
   destination); 10 MiB response cap. Streamable HTTP responses may be JSON or `text/event-stream`
+- protocol (`mcpproxy/stateless.go`, #153): `initialize` with `2025-06-18` first, so older servers
+  see no change. Only an answered rejection (JSON-RPC error, or HTTP 400) or an `initialize` answered
+  with `2026-07-28` switches the connection to the stateless revision: `server/discover` (also used
+  as ping), no session id, `_meta` with version/clientInfo/capabilities on every request,
+  `Mcp-Method`/`Mcp-Name` headers, `Mcp-Param-*` for `x-mcp-header` arguments (tools with an invalid
+  annotation are left out; a `-32020` mismatch re-lists and sends once more), 4xx + JSON-RPC body is
+  an answer, `input_required` results are refused. With `tools.listChanged` a `subscriptions/listen`
+  SSE stream (no client timeout, 1 MiB per event) refreshes the tool list; only the pool's current
+  connection publishes tools (`refreshConn`); the 5-min refresh still runs. `tools/list` follows
+  `nextCursor` (100 pages, 20 MiB, 10000 tools). Network errors, timeouts, 401 and 5xx never trigger
+  discover; a 401 from discover is reported as such (sign-in). A JSON-RPC error answer is `*RPCError`
+  and never transient (no resend of a tool call). Tool-list changes compare names, descriptions and
+  input schemas. Auth headers may not use `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`
 - reload closes and re-initializes only servers whose url/transport/auth/namespace/disabled_tools
   changed, and closes removed ones. Reload records the wanted config per server (`pool.Expect`);
   a connect that finishes with another config, or for a removed server, is dropped with
   `ErrStaleConfig` instead of replacing the current connection
 - a stored-server test (`/mcp-servers/test` with `id`) starts from the stored config and applies
   each given field (url, auth_config, transport) on its own
+- an external server's input schema is kept as its original JSON (`mcp.InputSchema` raw bytes) and
+  served unchanged by `tools/list`, `tools/detail` and `/registry/tools`; the typed fields are
+  best-effort and a value they cannot hold (type array, anyOf, numeric enum, ...) is never a decode
+  error (#116). Do not add logic that reads the typed fields of a proxied schema
 - `/registry/tools?namespace=<ns>` (internal) lists a namespace's registered tools with input
-  schemas; the API renders them into `connected-tools/SKILL.md`
+  schemas; the API renders them into `connected-tools/SKILL.md` (`GatewayToolParam` accepts any
+  JSON Schema: type arrays and anyOf/oneOf of simple types render as `a|b`)
 - admin endpoints (`/reload/*`, `/mcp-servers/test`, `/mcp-servers/status`, `/registry/tools`) are `internalOnly`:
   requests with forwarding headers are refused. The edge proxy (`proxy/nginx.conf`) exposes only
   `/mcp/tools*` (schemas for the UI); `/mcp/mcp` and the admin paths are internal
@@ -147,23 +165,97 @@ instance has an operator policy (`command_policy.go`, `ValidateCommandWithPolicy
 - an allowed write command is still a write for the host-document hold (`ValidateCommand(cmd,
   false)`): it waits once for the agent to read the host document
 
-## Gitea tool: gitea.*
+## Pull request review tools: gitea.*, github.*
 
-`tools/gitea`, `registerGiteaTools` (`registry_gitea.go`). Read pull requests for pre-merge review;
-Forgejo speaks the same API.
+`tools/gitea` (`registry_gitea.go`) and `tools/github` (`registry_github.go`): 7 common tools for
+pre-merge review; Gitea also has `list_pull_request_commits` and `merge_pull_request`. `tools/forge` holds what does not depend on the forge API: repo / number / pr_url
+arguments and the allowlist (`forge.Resolver`), `max_bytes`, the per-file diff split (renames match
+the old path too; quoted paths), `RenderDiff` / `RenderFile` (cut at `max_bytes`, default 50000,
+max 200000, with a `[TRUNCATED …]` marker; binary files are not shown). Keep output shapes of the
+common tools the same; change shared behaviour in `forge`.
 
-- settings: `gitea_url` (a trailing `/api/v1` is dropped), `gitea_token` (secret, sent as
-  `Authorization: token …`), `gitea_allowed_repos` (textarea: `owner/repo` or `owner/*` per line;
-  empty = all the token can read), `gitea_allow_comments` (default off), `gitea_verify_ssl`,
-  `gitea_timeout`
+- settings `<forge>_url`, `<forge>_token` (secret), `<forge>_allowed_repos` (textarea: `owner/repo`
+  or `owner/*` per line; empty = all the token can read), `<forge>_allow_comments` (default off),
+  `<forge>_verify_ssl`, `<forge>_timeout`
 - a pull request is `repo` + `number` or `pr_url`; a `pr_url` on another host is refused. The
   allowlist is checked before any request
-- outputs are compact JSON, not raw API objects. Diffs are split per file from `pulls/{n}.diff`
-  (renames match the old path too) and cut at `max_bytes` (default 50000, max 200000) with a
-  `[TRUNCATED …]` marker; files come from `/raw/` and binary files are not shown
-- listings page by `X-Total-Count` (Gitea may cap the page size), at most 20 pages
-- `create_pull_request_comment` re-reads `gitea_allow_comments` from the DB on every call (no cache)
-- no proxy toggle and no env proxy; redirects are refused (the token would follow them)
+- `create_pull_request_comment` re-reads `<forge>_allow_comments` from the DB on every call (no cache)
+
+Gitea (Forgejo speaks the same API): `gitea_url` drops a trailing `/api/v1`; `Authorization: token …`;
+diff from `pulls/{n}.diff`, files from `/raw/`; listings page by `X-Total-Count` (Gitea may cap the
+page size), at most 20 pages; no proxy and no env proxy; redirects are refused.
+
+- `list_pull_request_commits`: sha, author, committer, first message line; `committer_differs: true`
+  when the accounts (else the emails, else the names) are not the same, a neutral hint (rebase,
+  cherry-pick, web merge). File names only with `include_files` (50 per commit, 1000 per call);
+  a commit has no `files` when the server sends no list (`[]` = an empty commit).
+  `get_pull_request` has `commits` only when the server returns the count (a returned 0 is kept)
+- `merge_pull_request` (`gitea/merge.go`) is off while `gitea_merge_targets` is empty; it re-reads the
+  setting from the DB on every call. A target line is `owner/repo:branch [glob ...] [!glob ...]`
+  (`**` crosses directories and matches newlines; globs are anchored at the repo root and read as
+  runes; `#` starts a comment only at the start of a word, so `release#1` is a branch). Hard gates, in order: target
+  listed for the base branch, open, not draft, head equals the full `head_sha` (40/64 hex, no prefix), no hold label
+  (`hold`, `on-hold`, `do-not-merge`, `no-auto-merge`, `wip`), mergeable, author is not the token
+  user (`GET /user`, token needs `read:user`), every changed path passes the globs, checked on
+  both the live `pulls/{n}/files` list (with old paths of renames) and the commits pinned by
+  `compare/{merge_base}...{head_sha}` (a pinned rename not in the live list is refused, compare
+  has no old path; a live path missing from the pinned commits, e.g. a type change, is refused),
+  `gitea_merge_max_files` (10) and `gitea_merge_max_lines` (300; the live counts are checked before
+  the compare call), for a target with globs no base-branch rename since the merge base (any
+  `renamed`, or a `removed` path the PR changes: the merge would move the edit), no reviewer whose latest
+  non-dismissed review is `REQUEST_CHANGES` (an incomplete review list is refused; an empty page before `X-Total-Count` counts as incomplete). State, target,
+  head and labels are checked again just before the POST, and the base branch and merge base (and,
+  for a target with globs, the base tip) must not have changed; the window between that read and
+  the POST needs branch protection on the target branch. The POST sends `head_commit_id`, so Gitea also refuses
+  the merge if the head moves after the check (409; Gitea's 409 body is kept, it is also a
+  conflict). The branch is never deleted. `reason` goes into the merge commit message, so `style`
+  is merge, rebase-merge or squash; a plain `rebase` (fast-forward, no merge commit) is refused
+
+GitHub: `github_url` may be the web or the API URL (`baseURLs`): empty / github.com →
+`api.github.com`, `<x>.ghe.com` → `api.<x>.ghe.com`, other hosts → `<url>/api/v3`;
+`Authorization: Bearer …`, `X-GitHub-Api-Version`, a `User-Agent`.
+
+- listings follow the `Link` rel="next" header (100 per page, at most 30 pages = GitHub's 3000-file cap)
+- diff: `pulls/{n}` with `Accept: application/vnd.github.diff`; on 406 (too large) it is built from
+  the files API `patch` fields, with a note
+- `get_file`: contents API with `application/vnd.github.raw+json`; a directory gives its listing
+- comments: issue comments + reviews + `pulls/{n}/comments` (inline), grouped by review
+- search: `/search/issues` with `repo:<o>/<r> is:pr`; query words that widen the search (`repo:`,
+  `org:`, `user:`, `owner:`, `is:`, `type:`) are dropped and reported, and items of other repos
+  are filtered out
+- rate limit errors (403/429 with `X-RateLimit-Remaining: 0` or `Retry-After`) say when to retry
+- redirects are followed only on the API host (renamed repositories), at most 3
+- proxy: the global proxy when its GitHub switch is on (`proxy_settings.github_enabled`); no env proxy
+
+Upgrade: `services.RenameReservedMCPNamespaces` (API start, before `EnsureToolTypes`) moves an MCP
+server with prefix `github` or `gitea` to `<ns>_mcp` (or `_mcp_2`, …) with its managed tool type,
+and disables an HTTP connector with that name. The seed looks tool types up by name, so this must
+run first.
+
+## Google Drive tool: google_drive.*
+
+`tools/googledrive`, `registerGoogleDriveTools` (`registry_googledrive.go`). Drive search and read
+(Docs/Slides → text export, Sheets → CSV per tab through the Sheets API, text files via `alt=media`;
+other types are refused with the link), Sheets `sheets_get_values` (no range = tab list),
+`sheets_append_rows`, `sheets_update_values`.
+
+- auth: a service-account JSON key (`gdrive_service_account_json`, secret textarea). The gateway
+  signs an RS256 JWT (RFC 7523, no Google SDK) and always posts it to
+  `https://oauth2.googleapis.com/token`; the key's `token_uri` is ignored, so a key cannot send the
+  assertion elsewhere. Optional `gdrive_impersonate_user` = `sub` claim (domain-wide delegation).
+  Access tokens are cached per key id + subject + scope until 2 min before expiry
+- reads ask for `drive.readonly spreadsheets.readonly`; only writes ask for `spreadsheets`. Writes
+  re-read `gdrive_allow_writes` from the DB on every call (default off) and are refused before any
+  Google call. Caps: 1000 rows / 50000 cells per write; cells are string, number, bool or null
+- access control is Google's own: the service account sees only files shared with its
+  `client_email` (Editor for writes). `extractToolDetails` shows that email to the agent
+- files/spreadsheets are ids or docs/drive.google.com links (`ParseFileID`; other hosts refused).
+  A range without `!` that is not an A1 cell range is a tab name and gets quoted (`NormalizeRange`)
+- Google is a fixed public endpoint, so this tool uses the runtime `HTTP(S)_PROXY`
+  (`ProxyFromEnvironment`), unlike the other built-in tools; closed networks reach Google through it.
+  Redirects only to https, at most 5; Go drops `Authorization` on a cross-host redirect
+- outputs are compact JSON; text is cut at `max_bytes` (default 50000, max 200000) with
+  `[TRUNCATED …]`; `sheets_get_values` returns `max_rows` rows (default 200, max 5000)
 
 ## Git repository mirrors: git_repo
 
@@ -195,6 +287,11 @@ the path, branch, window and last error from the status file.
   before the old mirror is removed (DNS, refused address) keeps the old fingerprint in the status, so
   the change is still applied on a later pass;
   over `git_max_size_mb` the mirror is removed and not retried until a setting changes
+- the connector badge reads the status file (`gitRepoConnectorStatus`): `synced` (detail: newest
+  commit, `observed_at` = last good sync), `stale` (no good sync for 3 intervals + 1 min; the
+  interval is written to the status as `interval_sec`, also on a not-due pass after the setting
+  changes), `error` (last error; says agents still read the old mirror only while its `.git` is on
+  disk; an unreadable status file is an error too), `unknown` before the first sync
 - disabled or deleted instances lose their mirror. A directory Akmatori did not create gets a
   status with `unmanaged: true` and is never written to or deleted on any later pass (settings
   change, disable, delete); once the operator removes it, the next pass clones

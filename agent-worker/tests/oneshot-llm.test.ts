@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // ---------------------------------------------------------------------------
 // Mock pi-ai's `complete()` (compat entrypoint since 0.80.0) and
@@ -13,9 +16,20 @@ vi.mock("@earendil-works/pi-ai/compat", () => ({
   complete: (...args: unknown[]) => completeMock(...args),
 }));
 
-vi.mock("@earendil-works/pi-ai/providers/all", () => ({
-  getBuiltinModel: vi.fn(() => undefined),
-}));
+vi.mock("@earendil-works/pi-ai/providers/all", async () => {
+  const { catalogModels } = await import("./catalog-fixture.js");
+  return {
+    getBuiltinModel: vi.fn(() => undefined),
+    getBuiltinModels: vi.fn((provider: string) =>
+      provider === "openai-codex"
+        ? [{
+            id: "gpt-6.1-sol", name: "GPT-6.1 Sol", api: "openai-codex-responses", provider: "openai-codex",
+            baseUrl: "https://chatgpt.com/backend-api", reasoning: true, input: ["text"],
+            cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextWindow: 272000, maxTokens: 128000,
+          }]
+        : catalogModels(provider)),
+  };
+});
 
 // Mock proxy.ts to avoid touching undici's real global dispatcher in tests.
 const applyProxyConfigMock = vi.fn();
@@ -70,6 +84,29 @@ describe("runOneshotLLM", () => {
     });
     expect(out).toBe("hello world");
     expect(completeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends a model missing from the catalog to its provider's endpoint, not OpenAI", async () => {
+    completeMock.mockResolvedValue(assistantText("ok"));
+
+    await runOneshotLLM({
+      requestId: "req-antling",
+      user: "ping",
+      llmSettings: { provider: "ant-ling", api_key: "ling-key", model: "Ling-retired-1T" },
+    });
+
+    expect(completeMock.mock.calls[0][0].baseUrl).toBe("https://api.ant-ling.com/v1");
+  });
+
+  it("fails before any request when a custom provider has no base URL", async () => {
+    await expect(
+      runOneshotLLM({
+        requestId: "req-custom-nourl",
+        user: "ping",
+        llmSettings: { provider: "custom", api_key: "k", model: "my-model" },
+      }),
+    ).rejects.toThrow(/No base URL for custom\/my-model/);
+    expect(completeMock).not.toHaveBeenCalled();
   });
 
   it("propagates temperature and maxTokens to pi-ai complete()", async () => {
@@ -530,6 +567,82 @@ describe("runOneshotWithFallback", () => {
     expect(options.apiKey).toBe("sk-fallback");
     expect(options.maxTokens).toBe(300 + REASONING_HEADROOM_TOKENS); // synthesized spec = reasoning model
     expect(options.temperature).toBe(0);
+  });
+
+  // pi 1.9.0 flags only MALFORMED_RESPONSE; an OpenRouter upstream failure
+  // that arrives as an empty `stop` must not return "" as a success.
+  it("uses the fallback when the primary returns an empty stop with a failure native reason", async () => {
+    const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
+    completeMock
+      .mockResolvedValueOnce({
+        ...assistantText(""),
+        content: [{ type: "thinking", thinking: "Let me think" }],
+        stopReason: "stop" as const,
+        rawStopReason: "stop.insufficient_system_resource",
+      })
+      .mockResolvedValueOnce(assistantText("from fallback"));
+    const out = await runOneshotWithFallback({
+      requestId: "r-empty",
+      user: "classify",
+      llmSettings: primary,
+      fallbackLlmSettings: fallback,
+    });
+    expect(out.text).toBe("from fallback");
+    expect(out.used.llm_fallback_reason).toBe(
+      "OpenRouter returned an empty response (native_finish_reason: insufficient_system_resource)",
+    );
+  });
+
+  it("keeps a clean empty end_turn as an empty answer", async () => {
+    const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
+    completeMock.mockResolvedValueOnce({
+      ...assistantText(""),
+      content: [],
+      stopReason: "stop" as const,
+      rawStopReason: "stop.end_turn",
+    });
+    const out = await runOneshotWithFallback({
+      requestId: "r-end-turn",
+      user: "classify",
+      llmSettings: primary,
+      fallbackLlmSettings: fallback,
+    });
+    expect(out.text).toBe("");
+    expect(completeMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the fallback when the Codex primary has no usable sign-in", async () => {
+    const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
+    // An empty agent dir: no stored ChatGPT sign-in.
+    const agentDir = await mkdtemp(join(tmpdir(), "akmatori-codex-oneshot-"));
+    vi.stubEnv("PI_CODING_AGENT_DIR", agentDir);
+    try {
+      const codex: LLMSettings = { provider: "openai-codex", api_key: "", model: "gpt-6.1-sol", thinking_level: "medium" };
+      completeMock.mockResolvedValueOnce(assistantText("from fallback"));
+      const out = await runOneshotWithFallback({
+        requestId: "r-codex",
+        user: "classify",
+        llmSettings: codex,
+        fallbackLlmSettings: fallback,
+      });
+      expect(out.text).toBe("from fallback");
+      expect(out.used.llm_fallback_from).toBe("openai-codex/gpt-6.1-sol");
+      expect(out.used.llm_fallback_reason).toContain("Connect ChatGPT");
+      expect(completeMock).toHaveBeenCalledTimes(1);
+      expect(completeMock.mock.calls[0][2].apiKey).toBe("sk-fallback");
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(agentDir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not fall back when the primary has no base URL, even if its model id looks like a 5xx", async () => {
+    const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
+    const noUrl: LLMSettings = { provider: "custom", api_key: "k", model: "model-503", thinking_level: "medium" };
+    await expect(
+      runOneshotWithFallback({ requestId: "r-nourl", user: "x", llmSettings: noUrl, fallbackLlmSettings: fallback }),
+    ).rejects.toThrow(/No base URL for custom\/model-503/);
+    expect(completeMock).not.toHaveBeenCalled();
   });
 
   it("does not fall back on a non-transient error", async () => {

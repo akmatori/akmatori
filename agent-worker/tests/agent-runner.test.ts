@@ -9,6 +9,7 @@ import {
   OPENROUTER_ATTRIBUTION_HEADERS,
   openRouterAttributionEnabled,
   resolveModel,
+  finalAssistantText,
   type ExecuteParams,
   type ResumeParams,
 } from "../src/agent-runner.js";
@@ -59,7 +60,9 @@ function createMockSession() {
       }
     }),
     abort: vi.fn(async () => {}),
-    getLastAssistantText: vi.fn(() => "Analysis complete."),
+    messages: [
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Analysis complete." }] },
+    ] as any[],
     _emitEvent: (event: any) => {
       for (const sub of subscribers) {
         sub(event);
@@ -152,18 +155,20 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
       inMemory: vi.fn(() => ({})),
       create: vi.fn(() => ({})),
     },
-    DefaultResourceLoader: vi.fn().mockImplementation(() => ({
-      reload: vi.fn(async () => {}),
-      getSkills: vi.fn(() => ({ skills: [], diagnostics: [] })),
-      getPrompts: vi.fn(() => ({ prompts: [], diagnostics: [] })),
-      getThemes: vi.fn(() => ({ themes: [], diagnostics: [] })),
-      getExtensions: vi.fn(() => ({})),
-      getAgentsFiles: vi.fn(() => ({ agentsFiles: [] })),
-      getSystemPrompt: vi.fn(() => undefined),
-      getAppendSystemPrompt: vi.fn(() => []),
-      getPathMetadata: vi.fn(() => new Map()),
-      extendResources: vi.fn(),
-    })),
+    DefaultResourceLoader: vi.fn().mockImplementation(function () {
+      return {
+        reload: vi.fn(async () => {}),
+        getSkills: vi.fn(() => ({ skills: [], diagnostics: [] })),
+        getPrompts: vi.fn(() => ({ prompts: [], diagnostics: [] })),
+        getThemes: vi.fn(() => ({ themes: [], diagnostics: [] })),
+        getExtensions: vi.fn(() => ({})),
+        getAgentsFiles: vi.fn(() => ({ agentsFiles: [] })),
+        getSystemPrompt: vi.fn(() => undefined),
+        getAppendSystemPrompt: vi.fn(() => []),
+        getPathMetadata: vi.fn(() => new Map()),
+        extendResources: vi.fn(),
+      };
+    }),
     createCodemodeExtension: vi.fn((opts: any) => ({ __codemodeFactory: true, opts })),
     createBashToolDefinition: vi.fn((_cwd: string, _opts?: any) => ({
       name: "bash",
@@ -178,7 +183,8 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
   };
 });
 
-vi.mock("@earendil-works/pi-ai/providers/all", () => {
+vi.mock("@earendil-works/pi-ai/providers/all", async () => {
+  const { catalogModels } = await import("./catalog-fixture.js");
   return {
     getBuiltinModel: vi.fn((provider: string, modelId: string) => {
       // Return a mock model for known combinations
@@ -237,6 +243,22 @@ vi.mock("@earendil-works/pi-ai/providers/all", () => {
       // Unknown model - throw to trigger fallback
       throw new Error(`Unknown model: ${provider}/${modelId}`);
     }),
+    getBuiltinModels: vi.fn((provider: string) =>
+      provider === "openai-codex"
+        ? [{
+            id: "gpt-6.1-sol",
+            name: "GPT-6.1 Sol",
+            api: "openai-codex-responses",
+            provider: "openai-codex",
+            baseUrl: "https://chatgpt.com/backend-api",
+            reasoning: true,
+            input: ["text"],
+            cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 272000,
+            maxTokens: 128000,
+          }]
+        : catalogModels(provider),
+    ),
   };
 });
 
@@ -344,6 +366,39 @@ describe("resolveModel", () => {
     expect(model.baseUrl).toBe("https://my-api.example.com");
   });
 
+  // A model missing from the catalog must never get an empty base URL: the
+  // OpenAI client turns "" into api.openai.com, which would send another
+  // provider's key and the incident text to OpenAI.
+  it.each([
+    ["ant-ling", "Ling-retired-1T", "https://api.ant-ling.com/v1"],
+    ["nvidia", "meta/llama-retired-70b", "https://integrate.api.nvidia.com/v1"],
+    ["openrouter", "vendor/new-model", "https://openrouter.ai/api/v1"],
+    ["minimax", "MiniMax-unlisted", "https://api.minimax.io/anthropic"],
+  ])("gives an unlisted %s model the provider's catalog base URL", (provider, modelId, url) => {
+    expect(resolveModel(provider, modelId).baseUrl).toBe(url);
+  });
+
+  // The SDK behind the API belongs to this provider: an empty URL keeps the
+  // SDK default and its env overrides (GOOGLE_GEMINI_BASE_URL for Gemini).
+  it.each([
+    ["anthropic", "claude-unlisted"],
+    ["google", "gemini-unlisted"],
+    ["openai", "gpt-unlisted"],
+  ])("leaves the SDK default for an unlisted %s model", (provider, modelId) => {
+    expect(resolveModel(provider, modelId).baseUrl).toBe("");
+  });
+
+  it("keeps the operator's base URL for an unlisted model", () => {
+    expect(resolveModel("ant-ling", "Ling-retired-1T", "https://ling.internal/v1").baseUrl).toBe(
+      "https://ling.internal/v1",
+    );
+  });
+
+  it("throws instead of guessing an endpoint when there is no catalog URL", () => {
+    expect(() => resolveModel("custom", "my-model")).toThrow(/No base URL for custom\/my-model/);
+    expect(() => resolveModel("custom", "my-model", "")).toThrow(/No base URL/);
+  });
+
   // The resolved model's provider must match the id the parent runtime's
   // credential and provider registration use.
   it("should resolve custom models under the runtime provider id", () => {
@@ -445,6 +500,40 @@ describe("resolveModel", () => {
     expect((model as { compat?: { forceAdaptiveThinking?: boolean } }).compat?.forceAdaptiveThinking).toBeUndefined();
   });
 
+  // Saved configurations on models that pi 1.5–1.7 dropped from its catalog
+  // keep their pi 1.4.0 request shape.
+  it("keeps pi 1.4.0 capabilities for retired catalog models", () => {
+    const o4 = resolveModel("openai", "o4-mini");
+    expect(o4.reasoning).toBe(true);
+    expect(o4.maxTokens).toBe(100_000);
+    expect(o4.thinkingLevelMap?.minimal).toBeNull();
+
+    const ling = resolveModel("ant-ling", "Ling-2.6-flash");
+    expect(ling.reasoning).toBe(false);
+    expect(ling.maxTokens).toBe(65_536);
+
+    const nemotron = resolveModel("nvidia", "nvidia/llama-3.1-nemotron-70b-instruct");
+    expect(nemotron.reasoning).toBe(false);
+    expect(nemotron.maxTokens).toBe(8192);
+
+    // Dropped in pi 1.8–1.9: pi 1.7.0's limits, image input, prices and cache tiers.
+    const sonnet45 = resolveModel("anthropic", "claude-sonnet-4-5");
+    expect(sonnet45.maxTokens).toBe(64_000);
+    expect(sonnet45.contextWindow).toBe(200_000);
+    expect(sonnet45.input).toContain("image");
+    expect(sonnet45.cost.input).toBe(3);
+    expect(sonnet45.promptCache).toEqual({ short: 300, long: 3600 });
+
+    const gemini25 = resolveModel("openrouter", "google/gemini-2.5-pro");
+    expect(gemini25.contextWindow).toBe(1_048_576);
+    expect(gemini25.maxTokens).toBe(65_536);
+    expect(gemini25.cost.input).toBe(1.25);
+
+    const unknown = resolveModel("ant-ling", "Ling-retired-1T");
+    expect(unknown.reasoning).toBe(true);
+    expect(unknown.maxTokens).toBe(16_384);
+  });
+
   it("should set forceAdaptiveThinking for MiniMax-M3 built-in (anthropic-messages, no compat in SDK registry)", () => {
     // MiniMax-M3 is a built-in in pi-ai 0.78.1 using api:anthropic-messages but
     // without forceAdaptiveThinking in the registry. resolveModel must merge the
@@ -501,8 +590,12 @@ describe("AgentRunner", () => {
   });
 
   afterEach(() => {
-    // Restore env
-    process.env = { ...originalEnv };
+    // Restore env in place: vi.unstubAllEnvs() deletes from the original process.env object,
+    // so replacing that object would leak stubbed variables into later tests.
+    for (const key of Object.keys(process.env)) {
+      if (!(key in originalEnv)) delete process.env[key];
+    }
+    Object.assign(process.env, originalEnv);
   });
 
   // -----------------------------------------------------------------------
@@ -1042,6 +1135,36 @@ describe("AgentRunner", () => {
       expect(hookResult.env.INCIDENT_ID).toBe("inc-scrub");
     });
 
+    // Drift guard: every env var the INSTALLED pi-ai reads must be stripped,
+    // or be listed below as not secret. A pi bump that adds a name (1.6.0
+    // added four Qwen key names) fails here until it is classified.
+    it("scrubs every credential env var that the installed pi-ai reads", async () => {
+      const source = fs.readFileSync(
+        path.join(__dirname, "../node_modules/@earendil-works/pi-ai/dist/env-api-keys.js"),
+        "utf8",
+      );
+      // Ids, regions, profile names and file paths. A path is not the secret:
+      // bash can read the file anyway, and cloud CLIs in bash need the path.
+      const notSecret = new Set([
+        "ANTHROPIC_FEDERATION_RULE_ID", "ANTHROPIC_IDENTITY_TOKEN_FILE", "ANTHROPIC_ORGANIZATION_ID",
+        "ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID", "AWS_ACCESS_KEY_ID",
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI", "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_PROFILE",
+        "AWS_WEB_IDENTITY_TOKEN_FILE", "GCLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_LOCATION", "GOOGLE_CLOUD_PROJECT",
+      ]);
+      const all = [...new Set(source.match(/"[A-Z][A-Z0-9_]{3,}"/g) ?? [])].map((s) => s.slice(1, -1));
+      const names = all.filter((n) => !notSecret.has(n));
+      expect(names.length).toBeGreaterThan(20);
+      expect(names).toContain("AWS_BEARER_TOKEN_BEDROCK");
+
+      await runner.execute(makeExecuteParams({ incidentId: "inc-scrub-all" }));
+      const bashTool = createAgentSessionCalls[0].customTools.find((t: any) => t.name === "bash");
+      const env = Object.fromEntries(names.map((n) => [n, "secret"]));
+      const hookResult = bashTool._spawnHookOpts.spawnHook({ env: { ...env, PATH: "/usr/bin" } });
+      const leaked = names.filter((n) => hookResult.env[n] !== undefined);
+      expect(leaked).toEqual([]);
+    });
+
     it("should forward hardcoded provider retry settings to SettingsManager", async () => {
       const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
       await runner.execute(makeExecuteParams());
@@ -1054,19 +1177,55 @@ describe("AgentRunner", () => {
             maxRetryDelayMs: 60_000,
           },
         },
+        // pi 1.5.1+ defaults to "idle" (warms up to 30 min after the run);
+        // worker sessions are never continued.
+        cacheWarming: "streaming",
       });
     });
 
-    it("should use fallback response from getLastAssistantText when no text_delta events", async () => {
+    it("should use the last assistant message as the response when no text_delta events", async () => {
       // Override prompt to emit no text_delta events
       mockSession.prompt.mockImplementationOnce(async () => {
         // No events emitted
       });
-      mockSession.getLastAssistantText.mockReturnValueOnce("Fallback response");
+      mockSession.messages = [
+        { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Fallback response" }] },
+      ];
 
       const result = await runner.execute(makeExecuteParams());
 
       expect(result.response).toBe("Fallback response");
+    });
+  });
+
+  // pi 1.6.0's getLastAssistantText() walks back past a failed reply; the
+  // worker must not report an earlier message as the result of this run.
+  describe("finalAssistantText", () => {
+    const text = (t: string, stopReason = "stop") => ({ role: "assistant", stopReason, content: [{ type: "text", text: t }] });
+
+    it("returns the text of the last assistant message", () => {
+      expect(finalAssistantText([text("first"), { role: "user", content: [] }, text("Root cause: disk full.")])).toBe(
+        "Root cause: disk full.",
+      );
+    });
+
+    it("does not walk back past a failed reply without text", () => {
+      const failed = { role: "assistant", stopReason: "error", content: [] };
+      expect(finalAssistantText([text("Let me check the logs."), failed])).toBeUndefined();
+    });
+
+    it("does not walk back past a tool-only reply", () => {
+      const toolOnly = { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", id: "1", name: "bash", arguments: {} }] };
+      expect(finalAssistantText([text("Answer to the previous prompt."), { role: "user", content: [] }, toolOnly])).toBeUndefined();
+    });
+
+    it("skips an aborted message with no content, as pi 1.4.0 did", () => {
+      expect(finalAssistantText([text("Done."), { role: "assistant", stopReason: "aborted", content: [] }])).toBe("Done.");
+    });
+
+    it("returns undefined for whitespace-only text and for no assistant message", () => {
+      expect(finalAssistantText([text("   ")])).toBeUndefined();
+      expect(finalAssistantText([{ role: "user", content: [] }])).toBeUndefined();
     });
   });
 
@@ -1525,6 +1684,44 @@ describe("AgentRunner", () => {
 
       expect(result.tokens_used).toBe(500);
     });
+
+    it("should count cache-warm usage entries, and no other appended entry", async () => {
+      // pi's cache warmer records its requests as `usage` session entries
+      // (kind "cache_warm"); no assistant message carries them.
+      mockSession.prompt.mockImplementationOnce(async () => {
+        for (const sub of mockSession._subscribers) {
+          sub({
+            type: "turn_end",
+            message: { role: "assistant", usage: { totalTokens: 500, input: 100, cacheRead: 400, cost: { total: 0.01 } } },
+            toolResults: [],
+          });
+          sub({
+            type: "entry_appended",
+            entry: {
+              type: "usage",
+              kind: "cache_warm",
+              provider: "anthropic",
+              model: "claude-sonnet-5",
+              usage: { totalTokens: 40_001, input: 1, output: 0, cacheRead: 40_000, cacheWrite: 0, cost: { total: 0.012 } },
+            },
+          });
+          // Other entries add nothing: a compaction entry carries usage too,
+          // but compaction is counted from compaction_end only.
+          sub({
+            type: "entry_appended",
+            entry: { type: "compaction", summary: "s", firstKeptEntryId: "e1", tokensBefore: 9000, usage: { totalTokens: 999, cost: { total: 1 } } },
+          });
+          sub({ type: "entry_appended", entry: { type: "label", targetId: "e1", label: "x" } });
+          sub({ type: "entry_appended", entry: { type: "message", message: { role: "user", content: "hi" } } });
+        }
+      });
+
+      const result = await runner.execute(makeExecuteParams());
+
+      expect(result.tokens_used).toBe(40_501);
+      expect(result.cache_read_tokens).toBe(40_400);
+      expect(result.cost_usd).toBeCloseTo(0.022, 6);
+    });
   });
 
   // -----------------------------------------------------------------------
@@ -1842,19 +2039,6 @@ describe("codemode spike flag", () => {
   });
 });
 
-describe("resolveModel prompt-cache lifetime", () => {
-  it("declares Anthropic's 5-minute cache tier on a synthesized anthropic-messages spec", () => {
-    const model = resolveModel("anthropic", "claude-not-in-catalog-9") as any;
-    expect(model.api).toBe("anthropic-messages");
-    expect(model.promptCache).toEqual({ short: 300 });
-  });
-
-  it("leaves promptCache unset on non-Anthropic synthesized specs", () => {
-    const model = resolveModel("custom", "my-local-model", "http://llm.internal/v1") as any;
-    expect(model.promptCache).toBeUndefined();
-  });
-});
-
 describe("resolveModel OpenRouter attribution", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
@@ -1946,6 +2130,63 @@ describe("AgentRunner fallback LLM", () => {
     expect(createAgentSessionCalls).toHaveLength(1);
     expect(result.llm_fallback_from).toBeUndefined();
     expect(result.llm_model).toBe("deepseek-v4.1-flash");
+  });
+
+  // pi 1.9.0 no longer flags this OpenRouter empty stop; the run must not
+  // end as a silent success, and the fallback answers.
+  it("treats an empty stop with a failure native reason as a fallback-eligible error", async () => {
+    mockSession.prompt.mockImplementationOnce(async () => {
+      mockSession._emitEvent({
+        type: "turn_end",
+        message: {
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "Let me check" }],
+          stopReason: "stop",
+          rawStopReason: "stop.insufficient_system_resource",
+          usage: { totalTokens: 0 },
+        },
+        toolResults: [],
+      });
+    });
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    expect(createAgentSessionCalls).toHaveLength(2);
+    expect(result.llm_fallback_reason).toBe(
+      "OpenRouter returned an empty response (native_finish_reason: insufficient_system_resource)",
+    );
+  });
+
+  it("uses the fallback when the Codex primary has no usable sign-in", async () => {
+    // The mocked runtime resolves no auth for openai-codex: no stored sign-in.
+    const codex = makeLLMSettings({ provider: "openai-codex", model: "gpt-6.1-sol", api_key: "" });
+    const onOutput = vi.fn();
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: codex, fallbackLlmSettings: fallback, onOutput }),
+    );
+
+    expect(result.error).toBeUndefined();
+    // The primary failed before its session existed; only the fallback ran.
+    expect(createAgentSessionCalls).toHaveLength(1);
+    expect(createAgentSessionCalls[0].model.id).toBe("openai/gpt-5.5");
+    expect(result.llm_fallback_from).toBe("openai-codex/gpt-6.1-sol");
+    expect(result.llm_fallback_reason).toContain("Connect ChatGPT");
+    expect(onOutput.mock.calls.map((c) => c[0]).join("")).toContain("switched to fallback");
+    expect(result.full_log).toContain("switched to fallback");
+  });
+
+  it("runs Codex agent sessions over SSE", async () => {
+    const { ModelRuntime, SettingsManager } = await import("@earendil-works/pi-coding-agent");
+    (ModelRuntime.create as any).mockImplementationOnce(async () => ({
+      getAuth: vi.fn(async () => ({ auth: { apiKey: "codex-token" } })),
+    }));
+    const codex = makeLLMSettings({ provider: "openai-codex", model: "gpt-6.1-sol", api_key: "" });
+    const result = await runner.execute(makeExecuteParams({ llmSettings: codex }));
+
+    expect(result.error).toBeUndefined();
+    expect((SettingsManager as any).inMemory).toHaveBeenLastCalledWith(
+      expect.objectContaining({ transport: "sse" }),
+    );
   });
 
   it("runs again on the fallback after a 5xx and reports the fallback model", async () => {

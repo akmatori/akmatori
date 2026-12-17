@@ -25,7 +25,7 @@ export interface GatewayClientOptions {
   workDir?: string;
   /** Request timeout in milliseconds (default: 300000 = 5 minutes) */
   timeoutMs?: number;
-  /** Tool instances this incident is authorized to use. When undefined, the X-Tool-Allowlist header is omitted and the gateway allows all tools. */
+  /** Tool instances this run is authorized to use, sent as the X-Tool-Allowlist header for older gateways. The current gateway ignores the header: it authorizes by X-Run-ID against the allowlist the API stored on the run, and refuses calls without a running run. */
   toolAllowlist?: ToolAllowlistEntry[];
 }
 

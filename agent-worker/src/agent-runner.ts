@@ -21,12 +21,14 @@ import {
   getAgentDir,
   type AgentSessionEvent,
 } from "@earendil-works/pi-coding-agent";
-import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
-import type { Model, ThinkingLevel as PiThinkingLevel } from "@earendil-works/pi-ai";
+import { getBuiltinModel, getBuiltinModels } from "@earendil-works/pi-ai/providers/all";
+import type { AssistantMessage, Model, ThinkingLevel as PiThinkingLevel } from "@earendil-works/pi-ai";
 import type { LLMSettings, ExecuteResult, ProxyConfig, ThinkingLevel, ToolAllowlistEntry } from "./types.js";
 import { applyProxyConfig } from "./proxy.js";
+import { CODEX_PROVIDER, createCodexRuntime, isCodexAuthError, resolveCodexAccessToken } from "./codex-auth.js";
 import { createSamplingPayloadHook, pickSamplingParams } from "./sampling.js";
 import {
+  emptyStopFailure,
   isFallbackEligibleError,
   llmKey,
   noReplayNotice,
@@ -71,6 +73,7 @@ import {
 import { GatewayClient } from "./gateway-client.js";
 import { createToolOutputLimitExtension } from "./tool-output-limit.js";
 import { createGatewayCallTool, createGatewayFetchTool, createListToolsForToolTypeTool, createGetToolDetailTool, createListToolTypesTool, createExecuteScriptTool } from "./gateway-tools.js";
+import { RETIRED_CATALOG_MODELS } from "./retired-models.js";
 
 // ---------------------------------------------------------------------------
 // Tool calling guidelines attached to the bash tool definition via typed
@@ -256,6 +259,31 @@ export interface UsageTotals {
   costUsd: number;
 }
 
+/**
+ * Text of the LAST assistant message (an aborted message with no content is
+ * skipped), or undefined when it has no text. This is the pi 1.4.0 rule of
+ * `getLastAssistantText()`. pi 1.6.0 changed that method to walk back past a
+ * failed, aborted or tool-only reply to an earlier message with text, so a
+ * run that ended in an error would report interim text ("Let me check…") or,
+ * on a continued session, an answer to an earlier prompt as its result.
+ */
+export function finalAssistantText(
+  messages: ReadonlyArray<{ role: string; stopReason?: string; content?: unknown }>,
+): string | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i];
+    if (msg.role !== "assistant") continue;
+    const content = Array.isArray(msg.content) ? msg.content : [];
+    if (msg.stopReason === "aborted" && content.length === 0) continue;
+    const text = content
+      .filter((c): c is { type: "text"; text: string } => c?.type === "text" && typeof c.text === "string")
+      .map((c) => c.text)
+      .join("");
+    return text.trim() || undefined;
+  }
+  return undefined;
+}
+
 export function addUsage(totals: UsageTotals, usage: RunUsage): void {
   totals.totalTokens += usage.totalTokens ?? 0;
   totals.input += usage.input ?? 0;
@@ -343,11 +371,71 @@ export function resolveModel(
   return { ...model, headers: { ...OPENROUTER_ATTRIBUTION_HEADERS, ...model.headers } };
 }
 
+/**
+ * A model is not in the catalog, its provider has no catalog URL for the
+ * model's API, and the operator set no base URL. A configuration error: never
+ * fallback-eligible, whatever the model id spells.
+ */
+export class MissingBaseUrlError extends Error {
+  constructor(provider: string, modelId: string) {
+    super(
+      `No base URL for ${provider}/${modelId}: the model is not in the built-in catalog and no base URL is set. Set the provider's base URL in LLM settings.`,
+    );
+    this.name = "MissingBaseUrlError";
+  }
+}
+
+export function isMissingBaseUrlError(err: unknown): err is MissingBaseUrlError {
+  return err instanceof MissingBaseUrlError;
+}
+
+/**
+ * The provider whose endpoint the SDK behind each API uses when the base URL
+ * is empty. For that provider an empty URL is right: the SDK default and the
+ * SDK's own env overrides (e.g. GOOGLE_GEMINI_BASE_URL) keep working.
+ */
+const API_SDK_DEFAULT_PROVIDER: Record<string, string> = {
+  "openai-completions": "openai",
+  "openai-responses": "openai",
+  "anthropic-messages": "anthropic",
+  "google-generative-ai": "google",
+};
+
+/**
+ * Base URL for a synthesized spec (a model id that is not in pi's catalog)
+ * when the operator set none. Any other provider must not get an empty URL:
+ * the OpenAI client turns "" into https://api.openai.com/v1 (and the
+ * Anthropic client into api.anthropic.com), so an ant-ling, nvidia,
+ * openrouter or minimax key and the prompt would go to another vendor. Use
+ * the URL of the provider's catalog models with the same API; none (custom
+ * provider) → fail before any request is sent.
+ */
+function synthesizedBaseUrl(provider: string, apiType: string, modelId: string): string {
+  if (API_SDK_DEFAULT_PROVIDER[apiType] === provider) return "";
+  let models: Model<any>[] = [];
+  try {
+    models = getBuiltinModels(provider as any) ?? [];
+  } catch {
+    // Unknown provider id: no catalog.
+  }
+  const match = models.find((m) => m.api === apiType && m.baseUrl);
+  if (match) return match.baseUrl;
+  throw new MissingBaseUrlError(provider, modelId);
+}
+
 function resolveModelSpec(
   provider: string,
   modelId: string,
   baseUrl?: string,
 ): Model<any> {
+  if (provider === CODEX_PROVIDER) {
+    const model = getBuiltinModels(CODEX_PROVIDER).find((entry) => entry.id === modelId);
+    if (!model) {
+      throw new Error(`Unknown Codex subscription model "${modelId}". Choose a model from the Codex catalog.`);
+    }
+    // Subscription requests count toward the ChatGPT plan's Codex usage.
+    return { ...model, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
+  }
   try {
     const builtInModel = getBuiltinModel(provider as any, modelId as any);
     // pi-ai may return undefined for unknown/custom models instead of throwing.
@@ -397,9 +485,10 @@ function resolveModelSpec(
   //   (e.g. minimax, on-prem Anthropic-compatible endpoints). The flag tells pi-ai to
   //   use the adaptive thinking wire format even when the model is not in the built-in
   //   registry.
-  // - Mirror ant-ling's built-in compat for unknown models: the endpoint uses
-  //   reasoning: { effort } (not flat reasoning_effort) and rejects OpenAI-specific
-  //   fields like store, developer role, and prompt_cache_retention.
+  // - Mirror ant-ling's built-in compat for unknown models (pi 1.7.0: the
+  //   DeepSeek-style `thinking` wire format; "ant-ling" is now only a
+  //   deprecated alias of it). The endpoint rejects OpenAI-specific fields
+  //   like store, developer role, and prompt_cache_retention.
   // - Send instructions as role "system" on custom endpoints. pi-ai sends
   //   "developer" for a reasoning model on any URL it does not recognize, and
   //   OpenAI-compatible gateways (vLLM/SGLang chat templates) can drop that
@@ -420,7 +509,7 @@ function resolveModelSpec(
     compatFlags.supportsReasoningEffort = false;
     compatFlags.maxTokensField = "max_tokens";
     compatFlags.supportsLongCacheRetention = false;
-    compatFlags.thinkingFormat = "ant-ling";
+    compatFlags.thinkingFormat = "deepseek";
   }
   if (apiType === "anthropic-messages" && ADAPTIVE_THINKING_REQUIRED_PROVIDERS.has(provider)) {
     compatFlags.forceAdaptiveThinking = true;
@@ -434,18 +523,20 @@ function resolveModelSpec(
     // Use the runtime id, not the Akmatori provider name: the runtime
     // credential and provider registration are keyed by it.
     provider: runtimeProviderId(provider),
-    baseUrl: baseUrl ?? "",
+    baseUrl: baseUrl || synthesizedBaseUrl(provider, apiType, modelId),
     reasoning: true,
     input: ["text"],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 128_000,
     maxTokens: 16_384,
     ...(compat ? { compat } : {}),
-    // pi's prompt-cache warming (default `cacheWarming: "streaming"`, 0.86.0+)
-    // only acts on models that declare a cache lifetime. Built-in Anthropic
-    // models carry one; a synthesized spec for an unlisted Claude id would
-    // silently opt out, so declare Anthropic's 5-minute tier here.
+    // Declare Anthropic's 5-minute cache tier for an unlisted Claude id. pi's
+    // own warming decision skips it (a synthesized spec costs 0), but without
+    // a cache lifetime pi never asks an operator extension's
+    // `cache_warming_decision` handler either.
     ...(apiType === "anthropic-messages" ? { promptCache: { short: 300 } } : {}),
+    // Last: a retired catalog model keeps its own cache tiers and prices.
+    ...RETIRED_CATALOG_MODELS[`${provider}/${modelId}`],
   } as Model<any>;
 }
 // ---------------------------------------------------------------------------
@@ -512,7 +603,23 @@ const AKMATORI_CUSTOM_API_KEY_ENV = "AKMATORI_CUSTOM_PROVIDER_API_KEY" as const;
  * populate it, but we must still strip it at the bash boundary so it cannot be
  * read back out through tool output.
  */
-const EXTRA_CREDENTIAL_ENV_VARS: readonly string[] = ["ANTHROPIC_AUTH_TOKEN"];
+const EXTRA_CREDENTIAL_ENV_VARS: readonly string[] = [
+  "ANTHROPIC_AUTH_TOKEN",
+  // Every other credential env var pi-ai 1.7.0 reads (dist/env-api-keys.js),
+  // also for providers Akmatori does not configure: an operator may set any of
+  // them on the container. tests/agent-runner.test.ts fails when a pi bump
+  // adds a name that is missing here.
+  "AI_GATEWAY_API_KEY", "ANTHROPIC_OAUTH_TOKEN", "AWS_BEARER_TOKEN_BEDROCK", "AWS_SECRET_ACCESS_KEY", "AZURE_OPENAI_API_KEY",
+  "BASETEN_API_KEY", "CEREBRAS_API_KEY", "CLOUDFLARE_API_KEY", "COPILOT_GITHUB_TOKEN",
+  "DEEPSEEK_API_KEY", "FIREWORKS_API_KEY", "GOOGLE_CLOUD_API_KEY", "GROQ_API_KEY", "HF_TOKEN",
+  "KIMI_API_KEY", "META_API_KEY", "MINIMAX_CN_API_KEY", "MISTRAL_API_KEY", "MOONSHOT_API_KEY",
+  "OPENCODE_API_KEY", "QWEN_TOKEN_PLAN_API_KEY", "QWEN_TOKEN_PLAN_CN_API_KEY",
+  "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+  "QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "RADIUS_API_KEY",
+  "TOGETHER_API_KEY", "TYPESAFE_API_KEY", "XAI_API_KEY", "XIAOMI_API_KEY",
+  "XIAOMI_TOKEN_PLAN_AMS_API_KEY", "XIAOMI_TOKEN_PLAN_CN_API_KEY", "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+  "ZAI_API_KEY", "ZAI_CODING_CN_API_KEY",
+];
 
 /**
  * Env var names that may carry a provider API key in this process. Bash
@@ -607,6 +714,7 @@ export async function ensureProviderAuthResolvable(
         cost: model.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: model.contextWindow ?? 128_000,
         maxTokens: model.maxTokens ?? 16_384,
+        ...(model.thinkingLevelMap ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
         ...((model as { compat?: unknown }).compat
           ? { compat: (model as { compat?: unknown }).compat }
           : {}),
@@ -743,7 +851,30 @@ export class AgentRunner {
       return withUsed(result, usedInfo(fallback, primary, "primary skipped: circuit breaker open"));
     }
 
-    const first = await run(params, ownerCheck);
+    let first: ExecuteResult;
+    try {
+      first = await run(params, ownerCheck);
+    } catch (err) {
+      // A Codex config without a usable token throws before its session
+      // exists: no tool ran, and the fallback uses other credentials.
+      if (!isCodexAuthError(err)) {
+        // shouldSkipPrimary() may have given this attempt the half-open probe.
+        primaryBreaker.releaseProbe(key);
+        throw err;
+      }
+      primaryBreaker.recordFailure(key);
+      if (token.cancelled) throw err;
+      const reason = shortError(err.message);
+      const notice = switchNotice(primary, fallback, reason);
+      console.warn(`[agent-runner] incident ${params.incidentId}: ${notice}`);
+      params.onOutput(`\n⚠️ ${notice}\n`);
+      // No primary session registered, so the fallback resolves the launch chain.
+      const result = await run({ ...params, llmSettings: fallback }, ownerCheck);
+      return withUsed(
+        { ...result, full_log: `⚠️ ${notice}\n${result.full_log}` },
+        usedInfo(fallback, primary, reason),
+      );
+    }
     if (!first.error) {
       primaryBreaker.recordSuccess(key);
       return withUsed(first, usedInfo(primary));
@@ -822,40 +953,24 @@ export class AgentRunner {
     // object resolved below); `allowModelNetwork: false` keeps startup offline —
     // since pi 0.84.0 that flag is the *only* thing gating network access here,
     // because setRuntimeApiKey no longer accepts catalog-refresh options.
-    const modelRuntime = await ModelRuntime.create({
-      modelsPath: null,
-      allowModelNetwork: false,
-    });
-    // Key the credential by the runtime provider id, which is what the resolved
-    // model carries and therefore what pi looks up during auth.
-    await setRuntimeApiKeyTolerantly(
-      modelRuntime as unknown as ProviderRegisteringRuntime,
-      runtimeProviderId(params.llmSettings.provider),
-      params.llmSettings.api_key,
-    );
-
-    // Model
+    const { provider, api_key: apiKey } = params.llmSettings;
     const model = resolveModel(
-      params.llmSettings.provider,
+      provider,
       params.llmSettings.model,
       params.llmSettings.base_url,
     );
-
-    // `setRuntimeApiKey` above stores the credential but does not create a
-    // provider entry, and pi refuses to resolve auth for a provider it has no
-    // registry entry for. Register one for provider ids pi does not ship —
-    // in practice `custom`, the on-prem/OpenAI-compatible endpoint option.
-    if (
-      await ensureProviderAuthResolvable(
-        modelRuntime as unknown as ProviderRegisteringRuntime,
-        runtimeProviderId(params.llmSettings.provider),
-        params.llmSettings.api_key,
-        model,
-      )
-    ) {
-      console.log(
-        `[agent-runner] registered provider "${runtimeProviderId(params.llmSettings.provider)}" on the parent runtime (not a pi built-in)`,
-      );
+    const modelRuntime = provider === CODEX_PROVIDER
+      ? await createCodexRuntime(true)
+      : await ModelRuntime.create({ modelsPath: null, allowModelNetwork: false });
+    if (provider === CODEX_PROVIDER) {
+      await resolveCodexAccessToken(modelRuntime, model);
+    } else {
+      const runtime = modelRuntime as unknown as ProviderRegisteringRuntime;
+      const providerId = runtimeProviderId(provider);
+      await setRuntimeApiKeyTolerantly(runtime, providerId, apiKey);
+      if (await ensureProviderAuthResolvable(runtime, providerId, apiKey, model)) {
+        console.log(`[agent-runner] registered provider "${providerId}" on the parent runtime (not a pi built-in)`);
+      }
     }
 
     const thinkingLevel = mapThinkingLevel(params.llmSettings.thinking_level);
@@ -882,10 +997,21 @@ export class AgentRunner {
     }
     const settingsManager = SettingsManager.inMemory({
       retry: { provider: DEFAULT_PROVIDER_RETRY },
+      // pi 1.5.1 changed the default to "idle": it keeps warming the prompt
+      // cache for up to 30 minutes AFTER the run, in case the user continues.
+      // A worker session is never continued, so those warms are paid for
+      // nothing — and they arrive after we stop counting usage. "streaming"
+      // warms only while the run is in progress (long tool calls).
+      cacheWarming: "streaming",
       // `+codemode` adds pi's codemode tool to the default built-in set
       // without touching the rest (0.99.0 `+name` syntax); customTools are
       // unaffected by defaultTools since 0.84.2.
       ...(this.codemode ? { defaultTools: ["+codemode"] } : {}),
+      // pi's default "auto" tries a WebSocket first for Codex. Use SSE, like
+      // one-shot calls: it is plain fetch through the dispatcher that
+      // applyProxyConfig sets, so a proxied worker does not wait for a
+      // WebSocket connect timeout first.
+      ...(provider === CODEX_PROVIDER ? { transport: "sse" as const } : {}),
     });
 
     // Create resource loader with skills directory for pi-mono's native skill system.
@@ -1096,7 +1222,13 @@ export class AgentRunner {
       if (event.type === "message_end" || event.type === "turn_end") {
         const msg = event.message;
         if (msg && "role" in msg && msg.role === "assistant") {
-          if (msg.stopReason === "error" && msg.errorMessage) {
+          // An upstream failure that OpenRouter reports as an empty `stop`
+          // ends the run quietly in pi 1.9; report it as an error so the run
+          // is not a silent success and the fallback can take over.
+          const emptyStop = emptyStopFailure(msg as AssistantMessage);
+          if (emptyStop) {
+            lastErrorMessage = emptyStop;
+          } else if (msg.stopReason === "error" && msg.errorMessage) {
             lastErrorMessage = msg.errorMessage;
           } else if (msg.stopReason !== "error") {
             // Clear any previously latched error — a successful retry or
@@ -1127,7 +1259,7 @@ export class AgentRunner {
       // "I'll investigate...", "Let me gather data...") which pollutes the
       // response field. We only want the last assistant message — the actual
       // investigation summary.
-      const finalResponse = session.getLastAssistantText() ?? responseText;
+      const finalResponse = finalAssistantText(session.messages) ?? responseText;
 
       return {
         session_id: session.sessionId,
@@ -1330,6 +1462,21 @@ export class AgentRunner {
         // Extract token usage from the assistant message
         if (event.message && "usage" in event.message && event.message.usage) {
           onUsage(event.message.usage as RunUsage);
+        }
+        break;
+      }
+
+      case "entry_appended": {
+        // Model calls that no assistant message carries, recorded by pi as
+        // `usage` session entries: cache-warm requests (kind "cache_warm",
+        // during long tool calls under cacheWarming "streaming") and usage an
+        // extension adds with `pi.appendUsage()`. pi counts them in its own
+        // session stats; count each once here so `agent_runs` cost is
+        // complete. Counted from the live event, not from the entries list,
+        // for the same reason as compaction below.
+        const entry = event.entry as { type?: string; usage?: RunUsage };
+        if (entry?.type === "usage" && entry.usage) {
+          onUsage(entry.usage);
         }
         break;
       }

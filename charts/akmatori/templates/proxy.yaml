@@ -121,6 +121,14 @@ spec:
       annotations:
         checksum/config: {{ include "akmatori.proxyConf" . | sha256sum }}
     spec:
+      {{- with .Values.proxyServer.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.proxyServer.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: nginx
           image: {{ .Values.proxyServer.image }}

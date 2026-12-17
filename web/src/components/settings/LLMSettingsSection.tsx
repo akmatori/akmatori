@@ -9,6 +9,21 @@ import { llmSettingsApi } from '../../api/client';
 import type { LLMConfig, LLMProvider, ThinkingLevel } from '../../types';
 import { MODEL_SUGGESTIONS } from './llmModelSuggestions';
 import {
+  PI_VERSION,
+  clampThinkingLevel,
+  describeModel,
+  filterModels,
+  isListedModel,
+  knownModel,
+  otherCatalogModels,
+  recommendedModel,
+  supportedThinkingLevels,
+} from './modelCatalog';
+
+// Show the model filter only for long lists (OpenRouter has ~400 ids).
+const MODEL_FILTER_MIN = 50;
+import CodexAccount from './CodexAccount';
+import {
   EMPTY_SAMPLING_FORM,
   SAMPLING_BOUNDS,
   dehydrateSamplingForCreate,
@@ -33,17 +48,23 @@ const THINKING_LEVELS: { value: ThinkingLevel; label: string }[] = [
 
 const PROVIDER_OPTIONS: { value: LLMProvider; label: string }[] = [
   { value: 'openai', label: 'OpenAI' },
+  { value: 'openai-codex', label: 'Codex Subscription' },
   { value: 'anthropic', label: 'Anthropic' },
   { value: 'google', label: 'Google' },
   { value: 'openrouter', label: 'OpenRouter' },
-  { value: 'nvidia', label: 'NVIDIA NIM' },
-  { value: 'minimax', label: 'MiniMax' },
-  { value: 'ant-ling', label: 'Ant Ling' },
   { value: 'custom', label: 'Custom' },
 ];
 
+// Providers no longer offered for new configs. Existing configs that use them
+// still work and still show their label.
+const LEGACY_PROVIDER_OPTIONS: { value: LLMProvider; label: string }[] = [
+  { value: 'nvidia', label: 'NVIDIA NIM' },
+  { value: 'minimax', label: 'MiniMax' },
+  { value: 'ant-ling', label: 'Ant Ling' },
+];
+
 const PROVIDER_LABELS: Record<string, string> = Object.fromEntries(
-  PROVIDER_OPTIONS.map((o) => [o.value, o.label])
+  [...PROVIDER_OPTIONS, ...LEGACY_PROVIDER_OPTIONS].map((o) => [o.value, o.label])
 );
 
 interface LLMSettingsSectionProps {
@@ -67,7 +88,7 @@ const emptyForm: FormState = {
   name: '',
   provider: 'openai',
   apiKey: '',
-  model: 'gpt-5.5',
+  model: recommendedModel('openai'),
   thinkingLevel: 'medium',
   baseUrl: '',
   sampling: EMPTY_SAMPLING_FORM,
@@ -92,14 +113,18 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
   const [formMode, setFormMode] = useState<FormMode>('closed');
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<FormState>(emptyForm);
+  // "Other (enter manually)" was chosen: keep the text input open while the
+  // operator types, even when the text happens to match a catalog id.
+  const [manualEntry, setManualEntry] = useState(false);
+  const [modelFilter, setModelFilter] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
 
   const onStatusChangeRef = useLatestRef(onStatusChange);
 
-  const loadConfigs = useCallback(async () => {
+  const loadConfigs = useCallback(async (showSpinner = true) => {
     try {
-      setLoading(true);
+      if (showSpinner) setLoading(true);
       const data = await llmSettingsApi.list();
       setConfigs(data.configs || []);
       setActiveId(data.active_id);
@@ -111,12 +136,16 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
       setError('Failed to load LLM settings');
       console.error(err);
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   }, [onStatusChangeRef]);
 
   useEffect(() => {
     void loadConfigs();
+  }, [loadConfigs]);
+
+  const refreshCodexConfigs = useCallback(() => {
+    void loadConfigs(false);
   }, [loadConfigs]);
 
   const showSuccess = (msg: string) => {
@@ -126,6 +155,8 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
 
   const openCreateForm = () => {
     setForm(emptyForm);
+    setManualEntry(false);
+    setModelFilter('');
     setFormMode('create');
     setEditingId(null);
     setShowAdvanced(false);
@@ -143,6 +174,9 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
       baseUrl: config.base_url || '',
       sampling,
     });
+    // A saved id that is not an option stays editable as text.
+    setManualEntry(!isListedModel(config.provider, config.model));
+    setModelFilter('');
     setFormMode('edit');
     setEditingId(config.id);
     setShowAdvanced(!!config.base_url || (config.thinking_level && config.thinking_level !== 'medium')
@@ -157,19 +191,31 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
     setError(null);
   };
 
+  // A model change moves the thinking level to one the new model accepts.
+  // Opening a saved config does not: its saved level stays as it is.
+  const setModel = (model: string) => {
+    setForm(prev => ({
+      ...prev,
+      model,
+      thinkingLevel: clampThinkingLevel(prev.thinkingLevel, supportedThinkingLevels(prev.provider, model)),
+    }));
+  };
+
   const handleFormProviderChange = (provider: LLMProvider) => {
-    const suggestions = MODEL_SUGGESTIONS[provider];
-    const recommended = suggestions.find((s) => s.label.includes('(Recommended)'));
-    const fallback = suggestions.length > 0 ? suggestions[0].value : '';
+    const model = recommendedModel(provider);
+    setManualEntry(false);
+    setModelFilter('');
     setForm(prev => ({
       ...prev,
       provider,
-      model: recommended?.value ?? fallback,
+      model,
+      thinkingLevel: clampThinkingLevel(prev.thinkingLevel, supportedThinkingLevels(provider, model)),
     }));
   };
 
   const handleSave = async () => {
-    const samplingError = validateSampling(form.sampling);
+    const isCodex = form.provider === 'openai-codex';
+    const samplingError = isCodex ? undefined : validateSampling(form.sampling);
     if (samplingError) {
       setError(samplingError);
       return;
@@ -182,26 +228,26 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
         await llmSettingsApi.create({
           provider: form.provider,
           name: form.name,
-          api_key: form.apiKey || undefined,
+          api_key: isCodex ? undefined : form.apiKey || undefined,
           model: form.model || undefined,
           thinking_level: form.thinkingLevel || undefined,
-          base_url: form.baseUrl || undefined,
-          ...dehydrateSamplingForCreate(form.sampling),
+          base_url: isCodex ? undefined : form.baseUrl || undefined,
+          ...(isCodex ? {} : dehydrateSamplingForCreate(form.sampling)),
         });
         showSuccess('Configuration created');
       } else if (formMode === 'edit' && editingId) {
         const updates: Record<string, string | number | null | undefined> = {
           // Blank boxes send explicit nulls so clearing an override sticks.
-          ...dehydrateSamplingForUpdate(form.sampling),
+          ...(isCodex ? {} : dehydrateSamplingForUpdate(form.sampling)),
         };
         updates.name = form.name;
         updates.model = form.model;
         updates.thinking_level = form.thinkingLevel;
-        updates.base_url = form.baseUrl;
-        // Blank → explicit null so clearing the override sticks. The thinking
-        // level only means something next to a model, so it is cleared with it.
-        if (form.apiKey && !form.apiKey.startsWith('****')) {
-          updates.api_key = form.apiKey;
+        if (!isCodex) {
+          updates.base_url = form.baseUrl;
+          if (form.apiKey && !form.apiKey.startsWith('****')) {
+            updates.api_key = form.apiKey;
+          }
         }
         await llmSettingsApi.update(editingId, updates);
         showSuccess('Configuration updated');
@@ -285,14 +331,27 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
   }
 
   const activeConfig = configs.find(c => c.id === activeId);
-  const otherConfigured = configs.filter(c => c.is_configured && c.id !== activeId);
+  const otherConfigs = configs.filter(c => (c.is_configured || c.provider === 'openai-codex') && c.id !== activeId);
   const fallbackConfig = configs.find(c => c.fallback && c.id !== activeId && c.is_configured);
   const hasConfigured = configs.some(c => c.is_configured);
 
   const renderForm = () => {
     const isCreate = formMode === 'create';
     const currentProvider = form.provider;
+    const isCodex = currentProvider === 'openai-codex';
     const suggestions = MODEL_SUGGESTIONS[currentProvider] || [];
+    const otherModels = otherCatalogModels(currentProvider);
+    // The filter never hides the selected model.
+    const filtered = filterModels(otherModels, modelFilter);
+    const selectedOther = otherModels.find((m) => m.id === form.model);
+    const shownOthers = selectedOther && !filtered.includes(selectedOther)
+      ? [selectedOther, ...filtered]
+      : filtered;
+    const modelKnown = currentProvider === 'custom' || !!knownModel(currentProvider, form.model);
+    const supportedLevels = supportedThinkingLevels(currentProvider, form.model);
+    const thinkingOptions = THINKING_LEVELS.filter(
+      (level) => !supportedLevels || supportedLevels.includes(level.value) || level.value === form.thinkingLevel,
+    );
 
     return (
       <div className="bg-surface border border-line rounded-lg p-5 space-y-4">
@@ -346,7 +405,7 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
         </div>
 
         {/* API Key */}
-        <div>
+        {!isCodex && <div>
           <label className="block text-sm font-medium text-fg mb-1.5">
             API Key {isCreate && <span className="text-red-500">*</span>}
           </label>
@@ -365,39 +424,62 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
               Leave blank to keep existing key
             </p>
           )}
-        </div>
+        </div>}
 
         {/* Model Selection */}
         <div>
           <label className="block text-sm font-medium text-fg mb-1.5">
             Model
           </label>
-          {suggestions.length > 0 ? (
+          {suggestions.length > 0 || otherModels.length > 0 ? (
             <div>
+              {otherModels.length > MODEL_FILTER_MIN && (
+                <input
+                  type="search"
+                  value={modelFilter}
+                  onChange={(e) => setModelFilter(e.target.value)}
+                  placeholder={`Filter ${otherModels.length} models by id or name`}
+                  aria-label="Filter models"
+                  className="input-field mb-2"
+                />
+              )}
               <select
-                value={suggestions.some(s => s.value === form.model) ? form.model : '__custom__'}
+                value={manualEntry ? '__custom__' : form.model}
                 onChange={(e) => {
                   if (e.target.value === '__custom__') {
-                    setForm(prev => ({ ...prev, model: '' }));
+                    setManualEntry(true);
+                    setModel('');
                   } else {
-                    setForm(prev => ({ ...prev, model: e.target.value }));
+                    setManualEntry(false);
+                    setModel(e.target.value);
                   }
                 }}
                 className="input-field"
               >
-                {suggestions.map((s) => (
-                  <option key={s.value} value={s.value}>{s.label}</option>
-                ))}
-                {!suggestions.some(s => s.value === form.model) && form.model && (
+                {suggestions.length > 0 && (
+                  <optgroup label="Suggested">
+                    {suggestions.map((s) => (
+                      <option key={s.value} value={s.value}>{s.label}</option>
+                    ))}
+                  </optgroup>
+                )}
+                {shownOthers.length > 0 && (
+                  <optgroup label={`All models in pi ${PI_VERSION} (${shownOthers.length}${modelFilter.trim() ? ` of ${otherModels.length}` : ''})`}>
+                    {shownOthers.map((m) => (
+                      <option key={m.id} value={m.id}>{m.id} · {describeModel(m, currentProvider)}</option>
+                    ))}
+                  </optgroup>
+                )}
+                {isCodex && manualEntry && form.model && (
                   <option value="__custom__">Custom: {form.model}</option>
                 )}
-                <option value="__custom__">Other (enter manually)</option>
+                {!isCodex && <option value="__custom__">Other (enter manually)</option>}
               </select>
-              {(!suggestions.some(s => s.value === form.model) || form.model === '') && (
+              {!isCodex && manualEntry && (
                 <input
                   type="text"
                   value={form.model}
-                  onChange={(e) => setForm(prev => ({ ...prev, model: e.target.value }))}
+                  onChange={(e) => setModel(e.target.value)}
                   placeholder="Enter model name"
                   className="input-field mt-2"
                 />
@@ -407,10 +489,15 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
             <input
               type="text"
               value={form.model}
-              onChange={(e) => setForm(prev => ({ ...prev, model: e.target.value }))}
+              onChange={(e) => setModel(e.target.value)}
               placeholder="Enter model name"
               className="input-field"
             />
+          )}
+          {form.model && !modelKnown && (
+            <p className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+              {form.model} is not in pi {PI_VERSION}&apos;s catalog: the worker guesses its limits and has no catalog price for it.
+            </p>
           )}
         </div>
 
@@ -422,7 +509,7 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
         >
           {showAdvanced ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
           Advanced settings
-          {(form.thinkingLevel !== 'medium' || form.baseUrl || hasSamplingOverrides(form.sampling)) && (
+          {(form.thinkingLevel !== 'medium' || (!isCodex && (form.baseUrl || hasSamplingOverrides(form.sampling)))) && (
             <span className="text-xs text-primary-600 dark:text-primary-400">(customized)</span>
           )}
         </button>
@@ -438,8 +525,11 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
                 onChange={(e) => setForm(prev => ({ ...prev, thinkingLevel: e.target.value as ThinkingLevel }))}
                 className="input-field"
               >
-                {THINKING_LEVELS.map((level) => (
-                  <option key={level.value} value={level.value}>{level.label}</option>
+                {thinkingOptions.map((level) => (
+                  <option key={level.value} value={level.value}>
+                    {level.label}
+                    {supportedLevels && !supportedLevels.includes(level.value) ? ' (not supported: pi uses the nearest level)' : ''}
+                  </option>
                 ))}
               </select>
               <p className="mt-1 text-xs text-fg-subtle">
@@ -468,7 +558,7 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
             )}
 
             {/* Sampling parameters — every box is optional. */}
-            <div>
+            {!isCodex && <div>
               <div className="flex items-baseline justify-between mb-1.5">
                 <span className="text-sm font-medium text-fg">
                   Sampling parameters
@@ -516,7 +606,7 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
                 extraction, correlation). Anthropic ignores temperature, Top P, and Top K while
                 extended thinking is enabled.
               </p>
-            </div>
+            </div>}
           </div>
         )}
 
@@ -527,7 +617,7 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
           </button>
           <button
             onClick={handleSave}
-            disabled={saving || !form.name.trim() || (isCreate && !form.apiKey)}
+            disabled={saving || !form.name.trim() || (isCreate && !isCodex && !form.apiKey)}
             className="btn btn-primary"
           >
             <Save className="w-4 h-4" />
@@ -542,6 +632,11 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
     <div className="space-y-5">
       {error && <ErrorMessage message={error} />}
       {success && <SuccessMessage message={success} />}
+
+      {((formMode !== 'closed' && form.provider === 'openai-codex')
+        || configs.some(c => c.provider === 'openai-codex')) && (
+        <CodexAccount onConnectionChange={refreshCodexConfigs} />
+      )}
 
       {/* Create/Edit Form */}
       {formMode !== 'closed' && renderForm()}
@@ -568,6 +663,11 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
                 {activeConfig.base_url && ` \u00B7 Custom URL`}
                 {describeSampling(activeConfig) && ` \u00B7 ${describeSampling(activeConfig)}`}
               </p>
+              {activeConfig.model_in_catalog === false && (
+                <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">
+                  Model not in pi {PI_VERSION}&apos;s catalog: limits are guessed, no catalog price
+                </p>
+              )}
               <p className="text-xs text-fg-subtle mt-1">
                 {fallbackConfig
                   ? `Fallback: ${fallbackConfig.name} (${fallbackConfig.model || 'no model set'}) — used when this provider fails with a server or connection error`
@@ -587,7 +687,9 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
       ) : activeConfig && !activeConfig.is_configured ? (
         <div className="rounded-lg border border-yellow-300 dark:border-yellow-600 bg-yellow-50 dark:bg-yellow-900/20 p-4">
           <p className="text-sm text-yellow-700 dark:text-yellow-400">
-            Your active LLM provider has no API key configured.
+            {activeConfig.provider === 'openai-codex'
+              ? 'Connect ChatGPT to use your active Codex configuration.'
+              : 'Your active LLM provider has no API key configured.'}
           </p>
           <button
             onClick={() => openEditForm(activeConfig)}
@@ -600,13 +702,13 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
       ) : null}
 
       {/* Other configured providers */}
-      {otherConfigured.length > 0 && (
+      {otherConfigs.length > 0 && (
         <div>
           <h3 className="text-xs font-semibold text-fg-subtler mb-2">
-            Other Configured Providers
+            Other LLM Configurations
           </h3>
           <div className="space-y-2">
-            {otherConfigured.map((config) => (
+            {otherConfigs.map((config) => (
               <div
                 key={config.id}
                 className="relative flex items-center justify-between p-4 rounded-lg border bg-surface border-line transition-colors"
@@ -631,18 +733,23 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
                     {config.base_url && ` \u00B7 Custom URL`}
                     {describeSampling(config) && ` \u00B7 ${describeSampling(config)}`}
                   </p>
+                  {config.model_in_catalog === false && (
+                    <p className="text-xs text-amber-600 dark:text-amber-400 mt-0.5">
+                      Model not in pi {PI_VERSION}&apos;s catalog: limits are guessed, no catalog price
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-1 ml-3">
                   <button
                     onClick={() => handleActivate(config.id)}
-                    disabled={saving}
+                    disabled={saving || !config.is_configured}
                     className="px-2.5 py-1 rounded text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 hover:bg-primary-100 dark:hover:bg-primary-900/40 transition-colors"
                   >
                     Activate
                   </button>
                   <button
                     onClick={() => handleFallback(config.id, !config.fallback)}
-                    disabled={saving}
+                    disabled={saving || (!config.is_configured && !config.fallback)}
                     className="px-2.5 py-1 rounded text-xs font-medium text-fg-muted bg-surface-2 hover:text-fg transition-colors"
                     title={config.fallback
                       ? 'Stop using this configuration as the fallback'

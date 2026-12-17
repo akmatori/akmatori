@@ -29,6 +29,9 @@ type AgentRun struct {
 	Response        string     `gorm:"type:text"`
 	StartedAt       time.Time  ``
 	CompletedAt     *time.Time ``
+	// ToolAllowlist is the JSON allowlist the API stored before dispatch;
+	// the gateway authorizes the run's tool calls against it.
+	ToolAllowlist string `gorm:"type:text"`
 }
 
 func (AgentRun) TableName() string {

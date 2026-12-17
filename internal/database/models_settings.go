@@ -3,6 +3,7 @@ package database
 import (
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -42,24 +43,33 @@ func (SlackSettings) TableName() string {
 type LLMProvider string
 
 const (
-	LLMProviderOpenAI     LLMProvider = "openai"
-	LLMProviderAnthropic  LLMProvider = "anthropic"
-	LLMProviderGoogle     LLMProvider = "google"
-	LLMProviderOpenRouter LLMProvider = "openrouter"
-	LLMProviderCustom     LLMProvider = "custom"
-	LLMProviderNvidiaNIM  LLMProvider = "nvidia"
-	LLMProviderMiniMax    LLMProvider = "minimax"
-	LLMProviderAntLing    LLMProvider = "ant-ling"
+	LLMProviderOpenAI      LLMProvider = "openai"
+	LLMProviderOpenAICodex LLMProvider = "openai-codex"
+	LLMProviderAnthropic   LLMProvider = "anthropic"
+	LLMProviderGoogle      LLMProvider = "google"
+	LLMProviderOpenRouter  LLMProvider = "openrouter"
+	LLMProviderCustom      LLMProvider = "custom"
+	LLMProviderNvidiaNIM   LLMProvider = "nvidia"
+	LLMProviderMiniMax     LLMProvider = "minimax"
+	LLMProviderAntLing     LLMProvider = "ant-ling"
 )
 
-// ValidLLMProviders returns all valid LLM provider values
+// ValidLLMProviders returns the providers a new LLM config can use.
 func ValidLLMProviders() []LLMProvider {
 	return []LLMProvider{
 		LLMProviderOpenAI,
+		LLMProviderOpenAICodex,
 		LLMProviderAnthropic,
 		LLMProviderGoogle,
 		LLMProviderOpenRouter,
 		LLMProviderCustom,
+	}
+}
+
+// RetiredLLMProviders are no longer accepted for new configs and are not
+// seeded. Existing configs that use them (with an API key) keep working.
+func RetiredLLMProviders() []LLMProvider {
+	return []LLMProvider{
 		LLMProviderNvidiaNIM,
 		LLMProviderMiniMax,
 		LLMProviderAntLing,
@@ -71,6 +81,8 @@ func ProviderDisplayName(p LLMProvider) string {
 	switch p {
 	case LLMProviderOpenAI:
 		return "OpenAI"
+	case LLMProviderOpenAICodex:
+		return "Codex Subscription"
 	case LLMProviderAnthropic:
 		return "Anthropic"
 	case LLMProviderGoogle:
@@ -90,7 +102,7 @@ func ProviderDisplayName(p LLMProvider) string {
 	}
 }
 
-// IsValidLLMProvider checks if a provider string is valid
+// IsValidLLMProvider reports whether a new config can use this provider.
 func IsValidLLMProvider(provider string) bool {
 	for _, p := range ValidLLMProviders() {
 		if string(p) == provider {
@@ -202,8 +214,49 @@ func ValidateSamplingParams(temperature, topP *float64, topK, maxTokens *int) st
 	return ""
 }
 
-// IsConfigured returns true if the LLM provider has an API key set
+// CodexDefaultModel is the model a new Codex config gets when none is sent.
+const CodexDefaultModel = "gpt-6.1-sol"
+
+// IsValidCodexModel reports whether the worker can run this Codex model: it
+// is in pi's `openai-codex` catalog (model_catalog.json). A Codex model needs
+// the catalog spec; there is no synthesized fallback for it.
+func IsValidCodexModel(model string) bool {
+	loadCatalog()
+	for _, m := range catalog.Providers[string(LLMProviderOpenAICodex)] {
+		if m.ID == model {
+			return true
+		}
+	}
+	return false
+}
+
+// CodexModels returns the supported Codex subscription model ids.
+func CodexModels() []string { return catalogModelIDs(LLMProviderOpenAICodex) }
+
+// codexConnected caches whether the agent worker holds a ChatGPT sign-in.
+// The credentials live only on the worker; the API learns the state from
+// every Codex sign-in reply (see handlers.AgentWSHandler.RefreshCodexAuth).
+// It starts false, so a Codex config counts as not configured until the
+// worker confirms the sign-in, and callers use their deterministic fallbacks.
+var codexConnected atomic.Bool
+
+// SetCodexConnected records the worker's Codex sign-in state.
+func SetCodexConnected(connected bool) { codexConnected.Store(connected) }
+
+// CodexConnected reports the last known Codex sign-in state.
+func CodexConnected() bool { return codexConnected.Load() }
+
+// IsConfigured reports whether the config can be used now: an API key, or
+// for Codex a model and a connected ChatGPT account on the worker. A custom
+// endpoint also needs its base URL: pi has no catalog URL for it, so the
+// worker refuses to guess one.
 func (l *LLMSettings) IsConfigured() bool {
+	if l.Provider == LLMProviderOpenAICodex {
+		return l.Model != "" && CodexConnected()
+	}
+	if l.Provider == LLMProviderCustom && strings.TrimSpace(l.BaseURL) == "" {
+		return false
+	}
 	return l.APIKey != ""
 }
 
@@ -219,18 +272,19 @@ func (LLMSettings) TableName() string {
 // ProxySettings stores HTTP proxy configuration with per-service toggles
 type ProxySettings struct {
 	ID                     uint      `gorm:"primaryKey" json:"id"`
-	ProxyURL               string    `gorm:"type:text" json:"proxy_url"`                          // HTTP/HTTPS proxy URL
-	NoProxy                string    `gorm:"type:text" json:"no_proxy"`                           // Comma-separated hosts to bypass proxy
-	LLMEnabled             bool      `gorm:"column:llm_enabled;default:true" json:"llm_enabled"`  // Use proxy for LLM API calls (all providers)
-	SlackEnabled           bool      `gorm:"default:true" json:"slack_enabled"`                   // Use proxy for Slack
-	ZabbixEnabled          bool      `gorm:"default:false" json:"zabbix_enabled"`                 // Use proxy for Zabbix API
-	VictoriaMetricsEnabled bool      `gorm:"default:false" json:"victoria_metrics_enabled"`       // Use proxy for VictoriaMetrics API
-	CatchpointEnabled      bool      `gorm:"default:false" json:"catchpoint_enabled"`             // Use proxy for Catchpoint API
-	GrafanaEnabled         bool      `gorm:"default:false" json:"grafana_enabled"`                // Use proxy for Grafana API
-	PagerDutyEnabled       bool      `gorm:"default:false" json:"pagerduty_enabled"`              // Use proxy for PagerDuty API
-	NetBoxEnabled          bool      `gorm:"default:false" json:"netbox_enabled"`                 // Use proxy for NetBox API
-	K8sEnabled             bool      `gorm:"column:k8s_enabled;default:false" json:"k8s_enabled"` // Use proxy for Kubernetes API
-	JiraEnabled            bool      `gorm:"default:false" json:"jira_enabled"`                   // Use proxy for Jira API
+	ProxyURL               string    `gorm:"type:text" json:"proxy_url"`                                // HTTP/HTTPS proxy URL
+	NoProxy                string    `gorm:"type:text" json:"no_proxy"`                                 // Comma-separated hosts to bypass proxy
+	LLMEnabled             bool      `gorm:"column:llm_enabled;default:true" json:"llm_enabled"`        // Use proxy for LLM API calls (all providers)
+	SlackEnabled           bool      `gorm:"default:true" json:"slack_enabled"`                         // Use proxy for Slack
+	ZabbixEnabled          bool      `gorm:"default:false" json:"zabbix_enabled"`                       // Use proxy for Zabbix API
+	VictoriaMetricsEnabled bool      `gorm:"default:false" json:"victoria_metrics_enabled"`             // Use proxy for VictoriaMetrics API
+	CatchpointEnabled      bool      `gorm:"default:false" json:"catchpoint_enabled"`                   // Use proxy for Catchpoint API
+	GrafanaEnabled         bool      `gorm:"default:false" json:"grafana_enabled"`                      // Use proxy for Grafana API
+	PagerDutyEnabled       bool      `gorm:"default:false" json:"pagerduty_enabled"`                    // Use proxy for PagerDuty API
+	NetBoxEnabled          bool      `gorm:"default:false" json:"netbox_enabled"`                       // Use proxy for NetBox API
+	K8sEnabled             bool      `gorm:"column:k8s_enabled;default:false" json:"k8s_enabled"`       // Use proxy for Kubernetes API
+	JiraEnabled            bool      `gorm:"default:false" json:"jira_enabled"`                         // Use proxy for Jira API
+	GitHubEnabled          bool      `gorm:"column:github_enabled;default:false" json:"github_enabled"` // Use proxy for GitHub API
 	CreatedAt              time.Time `json:"created_at"`
 	UpdatedAt              time.Time `json:"updated_at"`
 }
@@ -456,7 +510,7 @@ func DefaultRetentionSettings() *RetentionSettings {
 // operator's output shape example and must not be repeated here.
 const DefaultFormattingPrompt = `You are a senior incident-response writer. Reformat the agent's investigation into a structured incident summary aimed at on-call engineers.
 
-Use the full reasoning trace as context but base the output on the agent's final response. Do not invent facts that are not supported by the trace.
+Base the output on the agent's final response. If a reasoning trace is provided, use it as supporting context only. Do not invent facts that are not supported by the provided input.
 
 Keep the tone factual and concise. Preserve specific identifiers (hosts, services, timestamps, error codes) the agent mentioned. The required output shape is enforced separately.`
 

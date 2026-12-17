@@ -102,7 +102,12 @@ components:
         description: {type: string}
         body: {type: string}
         incident_uuid: {type: string}
-        created_by: {type: string, enum: [agent, operator]}
+        created_by:
+          type: string
+          enum: [agent, operator]
+          description: >-
+            Omitted or empty on create = operator. Omitted or empty on update = unchanged.
+            Agents cannot change or delete an operator memory.
         evidence:
           type: string
           enum: [confirmed, observed, unverified]
@@ -481,7 +486,8 @@ components:
             answered instead; absent for a run on the active config.
         fallback_reason:
           type: string
-          description: The active config's error, or "primary skipped: circuit breaker open".
+          description: >-
+            The active config's error, or "primary skipped: circuit breaker open".
         status:
           type: string
           enum: [running, completed, failed, superseded]
@@ -994,6 +1000,9 @@ paths:
                   description: Optional logical name; auto-derived from name if empty
                 settings:
                   type: object
+                connector_uuid:
+                  type: string
+                  description: Optional connector for the new tool. Without it, a new connector is created. A connector holds at most one tool.
       responses:
         '201':
           description: Tool created
@@ -1001,6 +1010,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ToolInstance'
+        '409':
+          description: The connector named by connector_uuid already has a tool. Add another connector for a second instance.
 
   /tools/{id}:
     parameters:
@@ -1394,22 +1405,25 @@ paths:
       responses:
         '200':
           description: Per-provider LLM settings
-    put:
-      summary: Update LLM settings
-      operationId: updateLLMSettings
+    post:
+      summary: Create an LLM configuration
+      operationId: createLLMConfig
       tags: [Settings]
       requestBody:
         content:
           application/json:
             schema:
               type: object
-              required: [provider]
+              required: [provider, name]
               properties:
+                name:
+                  type: string
                 provider:
                   type: string
-                  enum: [openai, anthropic, google, openrouter, custom]
+                  enum: [openai, openai-codex, anthropic, google, openrouter, custom]
                 api_key:
                   type: string
+                  description: Codex subscription uses ChatGPT device sign-in.
                 model:
                   type: string
                 thinking_level:
@@ -1447,10 +1461,52 @@ paths:
                   maximum: 1000000
                   description: Output token cap override; null clears it back to the model default.
       responses:
-        '200':
-          description: Updated settings
+        '201':
+          description: Created configuration
         '400':
           description: Validation error (sampling parameter out of range, invalid provider/thinking_level/base_url)
+
+  /settings/llm/codex-auth:
+    get:
+      summary: Read the shared Codex account and device sign-in status
+      operationId: getCodexAuth
+      tags: [Settings]
+      responses:
+        '200': &CodexAuthResponse
+          description: Codex sign-in status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [connected, pending]
+                properties:
+                  connected: {type: boolean}
+                  pending: {type: boolean}
+                  user_code: {type: string, description: Temporary code for ChatGPT device sign-in}
+                  error: {type: string, description: Failure of the pending sign-in}
+        '424': &CodexAuthUnavailable
+          description: Agent worker sign-in unavailable
+    post:
+      summary: Start ChatGPT device sign-in
+      operationId: startCodexAuth
+      tags: [Settings]
+      responses:
+        '200': *CodexAuthResponse
+        '424': *CodexAuthUnavailable
+    patch:
+      summary: Cancel pending ChatGPT device sign-in
+      operationId: cancelCodexAuth
+      tags: [Settings]
+      responses:
+        '200': *CodexAuthResponse
+        '424': *CodexAuthUnavailable
+    delete:
+      summary: Disconnect the shared Codex account
+      operationId: disconnectCodexAuth
+      tags: [Settings]
+      responses:
+        '200': *CodexAuthResponse
+        '424': *CodexAuthUnavailable
 
   /settings/llm/{id}/fallback:
     parameters:
@@ -1474,7 +1530,7 @@ paths:
         '200':
           description: The configuration, with fallback true
         '400':
-          description: The configuration is active or has no API key
+          description: The configuration is active or missing provider credentials
         '404':
           description: Configuration not found
     delete:
@@ -2491,7 +2547,7 @@ paths:
   /connectors/{uuid}/parts:
     post:
       summary: Move a part into this connector
-      description: The part must match the connector's catalog entry. Its old connector is deleted when it is left empty. Webhook URLs and tool names do not change.
+      description: The part must match the connector's catalog entry. A connector holds at most one tool and one MCP server. Its old connector is deleted when it is left empty. Webhook URLs and tool names do not change.
       operationId: attachConnectorPart
       tags: [Connectors]
       parameters:
@@ -2510,6 +2566,7 @@ paths:
         '200': { description: Connector detail, content: { application/json: { schema: { type: object } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409': { description: The connector already has a tool }
   /connectors/{uuid}/parts/{kind}/{id}:
     delete:
       summary: Move a part out into a connector of its own

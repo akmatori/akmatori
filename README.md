@@ -32,14 +32,15 @@ infrastructure through real tools, and executes remediation behind approval gate
 
 ## Key Features
 
-- **Multi-LLM**: OpenAI, Anthropic, Google, OpenRouter, NVIDIA NIM, MiniMax, Ant Ling, or any OpenAI-compatible on-prem endpoint (GLM, Kimi, Mistral, LLaMA, …)
+- **Multi-LLM**: OpenAI, ChatGPT sign-in for Codex subscriptions, Anthropic, Google, OpenRouter, or any OpenAI-compatible on-prem endpoint (GLM, Kimi, Mistral, LLaMA, …)
 - **Multi-source alert ingestion**: Alertmanager, PagerDuty, Grafana, Datadog, and Zabbix webhooks, plus Slack channel monitoring
 - **Agentic investigation**: every incident runs a full agent session that searches your runbooks and cross-incident memory before it touches infrastructure
 - **Approval-gated remediation**: risky actions become proposals you approve in the UI or Slack before anything executes
 - **Connectors**: one page for everything the agent connects to: tools (monitoring, Kubernetes, SSH, databases, ticketing, HTTP APIs), alert webhooks, messaging (Slack; Telegram, Discord and Zulip for posting) and custom remote MCP servers (URL + token, API key header or OAuth sign-in). Channels and alert webhooks live inside their connector; every enabled connector is available to every skill
 - **Guarded SSH**: hosts are read-only by default; per SSH connector you can allow specific commands (`systemctl restart nginx`) on read-only hosts and deny commands (`reboot`) on every host
-- **Pre-merge review**: the Gitea connector lets the agent read a pull request, its changed files, per-file diffs (cut at a byte budget), reviews and repository files, so it can review infrastructure changes (Puppet/Hiera, alert rules) before merge. Repositories can be limited per connector; commenting is off by default
+- **Pre-merge review**: the GitHub (github.com, GHE.com, Enterprise Server) and Gitea/Forgejo connectors let the agent read a pull request, its changed files, per-file diffs (cut at a byte budget), reviews and repository files, so it can review infrastructure changes (Puppet/Hiera, alert rules) before merge. Repositories can be limited per connector; commenting is off by default
 - **Git repositories**: the Git repository connector keeps a read-only, shallow mirror of any git repository (network device configs, runbooks, IaC), fetched every few minutes over https (token) or ssh (deploy key). Agents read it on disk at `/akmatori/repos/<name>` with git and rg: grep every config, see who changed what, diff around the incident start. History is trimmed to a window of days; credentials never reach the worker
+- **Google Drive and Sheets**: the Google Drive connector signs in as a Google service account and lets the agent search and read Drive files (Docs and Slides as text, Sheets as CSV) and read Sheets ranges. With writes enabled per connector it can append or update Sheets rows, for example to log the results of every check in a shared spreadsheet. The agent sees only the files shared with the service account; it uses the runtime `HTTPS_PROXY` to reach Google
 - **Agent messages**: during a run the agent can send a message to a Telegram chat of the Telegram connector (`telegram.send_message`), for example to warn the on-call team before the final answer
 - **Cron jobs**: schedule recurring agent investigations that post results to a Channel, each with its own prompt and tool access
 - **[Agent Skills](https://github.com/agentskills/agentskills) format**: skills follow the open Agent Skills specification for portability across AI agents
@@ -52,21 +53,19 @@ infrastructure through real tools, and executes remediation behind approval gate
 | Provider | Models |
 |----------|--------|
 | **OpenAI** | GPT-6.1 Sol, GPT-6 (Sol / Astra / Luna), GPT-5.6 (Terra / Sol / Luna), GPT-5.5, GPT-5.5 Pro, GPT-5.4, GPT-5.4 Mini, GPT-5.3 Codex, GPT-5 Mini, o4-mini |
+| **Codex Subscription** | GPT-6.1 Sol, GPT-6 (Sol / Astra / Luna), GPT-5.6 (Terra / Sol / Luna), subject to your ChatGPT account's access |
 | **Anthropic** | Claude Fable 5.1 / 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Opus 4.8 / 4.7, Sonnet 4.6, Haiku 4.5 |
 | **Google** | Gemini 3.1 Pro Preview, Gemini 3.5 – 3.8 Flash, Gemini 3.1 Flash Lite, Gemini 3 Pro / Flash Preview, Gemini 2.5 Pro / Flash, 2.0 Flash |
 | **OpenRouter** | 100+ models from every major lab |
-| **NVIDIA NIM** | Llama 3.3 / 3.1 70B Instruct, Nemotron 3 Ultra, Nemotron 3.5 Lightning, Nemotron 3 Nano / Nano Omni, Llama 3.1 Nemotron 70B |
-| **MiniMax** | MiniMax M3, M2.7, M2.7-highspeed |
-| **Ant Ling** | Ling-2.6-1T, Ling-2.6-flash, Ring-2.6-1T |
 | **Custom / On-prem** | Any OpenAI-compatible endpoint (GLM, Kimi, Mistral, LLaMA, vLLM, …) |
 
-Model lists track the in-app picker; the model field is free-text, so newer model IDs work without an upgrade.
+Model lists track the in-app picker. API-key providers also accept custom model IDs.
 
 ## Quick Start
 
 The recommended install pulls pre-built multi-arch images from GHCR — no `git clone`, no local build.
 
-**Prerequisites:** Docker with Compose v2+, an API key for any supported LLM provider (or an on-prem OpenAI-compatible endpoint), and optionally a Slack App.
+**Prerequisites:** Docker with Compose v2+, a supported LLM API key, a ChatGPT account with Codex access, or an OpenAI-compatible on-prem endpoint. A Slack App is optional.
 
 1. Download the release assets (compose file + nginx config):
 
@@ -99,13 +98,27 @@ The recommended install pulls pre-built multi-arch images from GHCR — no `git 
 
 4. Open the web dashboard at `http://localhost:8080` (username `admin`). The first visit runs a one-time setup wizard that lets you set the admin password.
 
-5. Configure your LLM provider in **Settings → LLM Provider**.
+5. Configure your LLM provider in **Settings → AI models**. For ChatGPT sign-in, follow [Use a Codex subscription](#use-a-codex-subscription).
 
 6. (Optional) Connect Slack:
    - **Connectors → Add → Browse connectors → Slack** to register your bot/signing/app tokens.
    - On the Slack connector, **Channels → New channel** to attach posting and listening destinations. Tick `is_default_post` on the channel that should receive alerts when an alert source does not pin one explicitly. `can_post` / `can_listen` decide whether the channel appears in the alert-source picker or is monitored for inbound mentions.
 
 7. (Optional) Schedule recurring runs in **Cron Jobs**: pick a schedule, write a prompt, choose whether the run may call your connector tools and which built-in tools it gets, and point it at one of your Channels. Every tick runs as a full agent investigation under the `cron-agent` system skill.
+
+### Use a Codex subscription
+
+1. Enable device code authorization in ChatGPT security settings or ask your workspace admin to enable it. [OpenAI authentication guide](https://developers.openai.com/codex/auth#preferred-device-code-authentication-beta)
+2. In **Settings → AI models**, click **Add Configuration**, select **Codex Subscription**, and click **Connect ChatGPT**. Open the device sign-in link and enter the displayed code.
+3. Choose a model, save the configuration, and click **Activate**. You can also use a connected Codex configuration as a fallback.
+
+Each Akmatori installation shares one ChatGPT account across its Codex configurations. The worker refreshes the OAuth credentials as needed. **Reconnect** replaces the account after successful approval and **Disconnect** removes its saved credentials from the worker.
+
+ChatGPT is the only subscription that Akmatori supports; the other hosted providers need an API key. Codex configurations use the quota of your ChatGPT plan, which is separate from OpenAI API credits.
+
+If you marked another configuration as the fallback, Akmatori uses it when a run starts and the worker finds that the saved sign-in is missing or cannot be refreshed, and logs the switch. The fallback can be a paid API key, so these runs can cost money. Once Akmatori knows that the account is disconnected, for example after **Disconnect**, new runs on an active Codex configuration fail without using the fallback until you connect ChatGPT again or activate another configuration.
+
+Docker Compose preserves the worker's credential file in the `agent_sessions` volume. The default Helm chart uses an ephemeral worker volume, so a replacement pod requires signing in again. The worker stores this file with owner-only permissions. Processes running as the worker user, including its shell tools, share that filesystem access.
 
 ### Upgrade
 
@@ -121,7 +134,7 @@ docker compose up -d
 The Helm chart ([`charts/akmatori`](charts/akmatori)) installs the same services and images. Each release publishes it to GHCR:
 
 ```bash
-helm upgrade --install akmatori oci://ghcr.io/akmatori/charts/akmatori --version 0.5.0 \
+helm upgrade --install akmatori oci://ghcr.io/akmatori/charts/akmatori --version 0.6.0 \
   --namespace akmatori --create-namespace --wait
 kubectl -n akmatori port-forward svc/akmatori 8080:80
 ```
@@ -171,7 +184,7 @@ HTTPS_PROXY=http://proxy.corp:3128
 # NO_PROXY defaults to the internal service names; override only if you need to add hosts.
 ```
 
-The runtime `HTTP_PROXY` covers the API server's outbound calls (Slack), the agent worker's LLM API calls, and the MCP Gateway's HTTP-connector tools. Remote MCP servers (custom connectors) are reached directly, never through the env proxy: the gateway checks the resolved destination address (no loopback, link-local or cloud metadata addresses; set `MCP_BLOCK_PRIVATE_NETWORKS=true` to also refuse private ranges). The MCP Gateway's built-in monitoring/CMDB tools (Zabbix, Grafana, VictoriaMetrics, PagerDuty, NetBox, Kubernetes, Catchpoint, Jira) ignore the env-var proxy by design and have their own per-tool proxy toggle in **Settings → Proxy**; the Gitea tool always connects directly; git repository mirrors are fetched by the API server directly, never through the env proxy (the destination address is checked and pinned), so the git host needs direct egress — enable those if your monitoring endpoints also need to go through the corporate proxy.
+The runtime `HTTP_PROXY` covers the API server's outbound calls (Slack), the agent worker's LLM API calls, and the MCP Gateway's HTTP-connector tools. Remote MCP servers (custom connectors) are reached directly, never through the env proxy: the gateway checks the resolved destination address (no loopback, link-local or cloud metadata addresses; set `MCP_BLOCK_PRIVATE_NETWORKS=true` to also refuse private ranges). The MCP Gateway's built-in monitoring/CMDB tools (Zabbix, Grafana, VictoriaMetrics, PagerDuty, NetBox, Kubernetes, Catchpoint, Jira, GitHub) ignore the env-var proxy by design and have their own per-tool proxy toggle in **Settings → Proxy**; the Gitea tool always connects directly; the Google Drive tool uses the runtime `HTTPS_PROXY` (Google is a fixed public endpoint, like the LLM APIs); git repository mirrors are fetched by the API server directly, never through the env proxy (the destination address is checked and pinned), so the git host needs direct egress — enable those if your monitoring endpoints also need to go through the corporate proxy.
 
 </details>
 
@@ -182,7 +195,7 @@ Akmatori uses a secure multi-container architecture:
 ```
 ┌─────────────────┐     ┌─────────────────┐     ┌─────────────────┐
 │  Alert Sources  │────▶│    API Server   │◀───▶│   PostgreSQL    │
-│  (Prometheus,   │     │  (Go backend)   │     │   (encrypted    │
+│  (Prometheus,   │     │  (Go backend)   │     │   (incidents,   │
 │   PagerDuty,    │     │                 │     │   credentials)  │
 │   Datadog...)   │     └────────┬────────┘     └─────────────────┘
 └─────────────────┘              │

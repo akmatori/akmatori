@@ -30,7 +30,7 @@ release. The chart version also sets the default image tag.
 
 ```bash
 CHART=oci://ghcr.io/akmatori/charts/akmatori
-helm upgrade --install akmatori $CHART --version 0.5.0 \
+helm upgrade --install akmatori $CHART --version 0.6.0 \
   --namespace akmatori --create-namespace --wait
 kubectl -n akmatori get pods
 ```
@@ -125,6 +125,7 @@ The main values (see [`values.yaml`](../charts/akmatori/values.yaml) for all of 
 | `networkPolicy.enabled` | `true` | NetworkPolicies that copy the Docker networks. |
 | `networkPolicy.agentEgressDenyCIDRs` | `[]` | CIDRs the agent must not reach (set it for an external database). |
 | `*.resources` | small | Requests and limits per component. |
+| `*.nodeSelector`, `*.tolerations` | empty | Per component: `api`, `mcpGateway`, `agent`, `postgresql`, `frontend`, `proxyServer`. Set them on all six to run the whole stack on a dedicated, tainted node. |
 
 ### External PostgreSQL
 
@@ -207,7 +208,7 @@ PostgreSQL keeps the old password in its data directory. To change it:
    file. With `--reset-then-reuse-values`, pass `--set postgresql.password=<new>` once.
    Otherwise the next upgrade compares the old value with the new Secret and stops.
 
-To pin a build, set `image.tag` (for example `0.5.0` or `main-<sha>`). The API and the agent
+To pin a build, set `image.tag` (for example `0.6.0` or `main-<sha>`). The API and the agent
 use the `Recreate` strategy, so there is a short downtime during an upgrade.
 
 Back up the database before an upgrade:

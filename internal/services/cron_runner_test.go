@@ -1876,6 +1876,15 @@ func TestCronRunner_AgentTick_FormatsOnMatchingRule(t *testing.T) {
 	if contains(posts[0].text, "Final cron summary") {
 		t.Errorf("post body should not contain raw response: %q", posts[0].text)
 	}
+	if !contains(caller.lastUser, "Final cron summary") {
+		t.Errorf("formatter prompt missing the raw response: %q", caller.lastUser)
+	}
+	if contains(caller.lastUser, "streaming output") || contains(caller.lastUser, "reasoning") {
+		t.Errorf("formatter prompt of a cron run must not carry or mention the reasoning log: %q", caller.lastUser)
+	}
+	if !contains(caller.lastSystem, "If a reasoning trace is provided") {
+		t.Errorf("default system prompt must describe the reasoning trace as optional: %q", caller.lastSystem)
+	}
 
 	skills := runner.skills.(*fakeSkillIncidentManager)
 	skills.mu.Lock()
@@ -1894,6 +1903,48 @@ func TestCronRunner_AgentTick_FormatsOnMatchingRule(t *testing.T) {
 	}
 	if !contains(completed.fullLog, "Final cron summary") {
 		t.Errorf("full_log must keep the raw response: %q", completed.fullLog)
+	}
+	if !contains(completed.fullLog, "streaming output") {
+		t.Errorf("full_log must keep the reasoning log: %q", completed.fullLog)
+	}
+}
+
+// TestCronRunner_AgentTick_MarksFormatterFallback verifies that when a rule
+// matches but the formatter fails, the post carries the fallback marker before
+// the raw response.
+func TestCronRunner_AgentTick_MarksFormatterFallback(t *testing.T) {
+	runner, db, _, chMgr, prov := setupCronRunnerTest(t)
+	chUUID := chMgr.channels[0].UUID
+
+	if err := db.Create(&database.FormattingRule{
+		UUID:    uuid.New().String(),
+		Name:    "catch-all",
+		Enabled: true,
+	}).Error; err != nil {
+		t.Fatalf("seed rule: %v", err)
+	}
+	seedFormatterLLM(t, defaultLLMForFormatter())
+	runner.SetResponseFormatter(NewResponseFormatter(&fakeOneShotLLMCaller{respond: func(ctx context.Context) (string, error) {
+		return "", context.DeadlineExceeded
+	}}))
+
+	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Summarize incidents", chUUID, true, true, CronJobTools{})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := runner.RunNow(job.UUID); err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	runner.WaitForInflight()
+
+	prov.mu.Lock()
+	posts := append([]recordedPost(nil), prov.posts...)
+	prov.mu.Unlock()
+	if len(posts) != 1 {
+		t.Fatalf("expected one PostMessage call, got %d", len(posts))
+	}
+	if !contains(posts[0].text, FormatterFallbackMarker+"Final cron summary") {
+		t.Errorf("post body must carry the marker before the raw response: %q", posts[0].text)
 	}
 }
 

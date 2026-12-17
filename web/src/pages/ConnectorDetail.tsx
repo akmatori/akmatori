@@ -3,6 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, CheckCircle2, Pencil, Trash2, XCircle } from 'lucide-react';
 import { connectorsApi } from '../api/connectors';
 import { getErrorMessage } from '../utils/errors';
+import { formatRelativeAgo } from '../utils/format';
 import { useLatestRef } from '../hooks/useLatestRef';
 import type { ConnectorDetail as Detail, ConnectorSummary } from '../types/connectors';
 import LoadingSpinner from '../components/LoadingSpinner';
@@ -28,7 +29,7 @@ interface TabDef {
 function tabsFor(d: Detail): TabDef[] {
   const caps = new Set(d.capabilities);
   const tabs: TabDef[] = [];
-  if (caps.has('tools')) tabs.push({ id: 'tools', label: d.kind === 'custom_mcp' ? 'Server' : 'Tools' });
+  if (caps.has('tools')) tabs.push({ id: 'tools', label: d.kind === 'custom_mcp' ? 'Server' : 'Configuration' });
   if (caps.has('messaging')) tabs.push({ id: 'messaging', label: 'Channels' });
   if (caps.has('alerts')) tabs.push({ id: 'alerts', label: 'Alerts' });
   if (caps.has('messaging') || caps.has('alerts')) tabs.push({ id: 'formatting', label: 'Formatting' });
@@ -166,6 +167,9 @@ export default function ConnectorDetail() {
             {detail.status.detail && detail.status.state !== 'ok' && (
               <span className="text-xs text-fg-subtle truncate max-w-xs" title={detail.status.detail}>{detail.status.detail}</span>
             )}
+            {(detail.status.state === 'synced' || detail.status.state === 'stale') && detail.status.observed_at && (
+              <span className="text-xs text-fg-subtle">synced {formatRelativeAgo(detail.status.observed_at)}</span>
+            )}
           </p>
         </div>
       </header>
@@ -199,7 +203,8 @@ export default function ConnectorDetail() {
           (detail.parts.mcp_server ? (
             <MCPServerPanel key={detail.parts.mcp_server.id} part={detail.parts.mcp_server} onChange={() => void load()} />
           ) : (
-            <ToolsSection scope={scope} />
+            // Keyed by connector: the form must not keep another connector's tool.
+            <ToolsSection key={detail.uuid} scope={scope} />
           ))}
         {active === 'alerts' && <AlertSourcesManager scope={scope} />}
         {active === 'messaging' &&

@@ -102,10 +102,18 @@ func AutoMigrate() error {
 	return runMigrations(DB)
 }
 
+// pinnedMigrationHandle returns a handle on the same connection whose chained
+// calls each start a fresh statement. DB.Connection gives a non-cloning handle:
+// without this, one migration's WHERE clauses leak into the next statement.
+func pinnedMigrationHandle(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{NewDB: true})
+}
+
 // runMigrations performs the actual schema migration and data migration steps.
 // The caller is responsible for any locking. The provided db handle must be
 // used for all operations so that connection pinning (if any) is preserved.
 func runMigrations(db *gorm.DB) error {
+	db = pinnedMigrationHandle(db)
 	// Pre-migration: prepare the llm_settings table for the multi-config schema
 	// change BEFORE AutoMigrate runs. AutoMigrate will try to add a unique index
 	// on the new "name" column, which fails if existing rows all have empty names.
@@ -266,6 +274,18 @@ func runMigrations(db *gorm.DB) error {
 	// (anthropic/claude-sonnet-4.6), so unmigrated rows would fail at runtime
 	// once an operator added an API key to the seeded OpenRouter row.
 	if err := migrateOpenRouterDashFormModels(db); err != nil {
+		return err
+	}
+
+	// Ant Ling rows still on the old seeded default (no longer in pi's
+	// catalog since pi 1.7.0) move to the new default when never configured.
+	if err := migrateAntLingDefaultModel(db); err != nil {
+		return err
+	}
+
+	// Retired providers (NVIDIA NIM, MiniMax, Ant Ling): remove the
+	// placeholder rows older releases seeded and nobody configured.
+	if err := migrateRemoveRetiredProviderPlaceholders(db); err != nil {
 		return err
 	}
 
@@ -713,6 +733,65 @@ func migrateOpenRouterDashFormModels(db *gorm.DB) error {
 	return nil
 }
 
+// antLingRetiredDefault is the Ant Ling model older releases seeded. pi 1.7.0
+// dropped it from its catalog and made Ling-3.1-flash the provider default;
+// the vendor retired the Ring-2.6-1T sibling.
+const (
+	antLingRetiredDefault = "Ling-2.6-1T"
+	antLingDefault        = "Ling-3.1-flash"
+)
+
+// migrateAntLingDefaultModel moves Ant Ling rows that still hold the old
+// seeded default and were never configured (no API key) to the new default.
+// A configured row keeps the model its operator chose; it only gets a
+// startup warning. Idempotent.
+func migrateAntLingDefaultModel(db *gorm.DB) error {
+	result := db.Model(&LLMSettings{}).
+		Where("provider = ? AND model = ? AND (api_key IS NULL OR api_key = '')", LLMProviderAntLing, antLingRetiredDefault).
+		Update("model", antLingDefault)
+	if result.Error != nil {
+		return fmt.Errorf("migrate ant-ling default model: %w", result.Error)
+	}
+	if result.RowsAffected > 0 {
+		slog.Info("migrated ant-ling default model", "from", antLingRetiredDefault, "to", antLingDefault, "rows", result.RowsAffected)
+	}
+	var configured int64
+	if err := db.Model(&LLMSettings{}).
+		Where("provider = ? AND model IN ? AND api_key <> ''", LLMProviderAntLing, []string{antLingRetiredDefault, "Ling-2.6-flash", "Ring-2.6-1T"}).
+		Count(&configured).Error; err == nil && configured > 0 {
+		slog.Warn("an Ant Ling configuration uses a Ling 2.6 model that is no longer in the model catalog; requests may fail at the vendor",
+			"rows", configured, "suggested_model", antLingDefault)
+	}
+	return nil
+}
+
+// migrateRemoveRetiredProviderPlaceholders deletes the placeholder rows that
+// seedLLMProviders created for retired providers in older releases and that
+// nobody configured: the seeded name, no API key, no base URL, no sampling
+// overrides, not active and not the fallback. Any row an operator touched
+// (renamed, keyed, pointed at an endpoint, tuned) stays, even with its key
+// cleared, so a key rotation across a restart never loses a config.
+// Idempotent.
+func migrateRemoveRetiredProviderPlaceholders(db *gorm.DB) error {
+	var removed int64
+	for _, p := range RetiredLLMProviders() {
+		result := db.Session(&gorm.Session{NewDB: true}).
+			Where("provider = ? AND name = ?", p, ProviderDisplayName(p)).
+			Where("(api_key IS NULL OR api_key = '') AND (base_url IS NULL OR base_url = '')").
+			Where("temperature IS NULL AND top_p IS NULL AND top_k IS NULL AND max_tokens IS NULL").
+			Where("active = ? AND fallback = ?", false, false).
+			Delete(&LLMSettings{})
+		if result.Error != nil {
+			return fmt.Errorf("remove %s placeholder: %w", p, result.Error)
+		}
+		removed += result.RowsAffected
+	}
+	if removed > 0 {
+		slog.Info("removed unconfigured placeholder LLM configs of retired providers", "rows", removed)
+	}
+	return nil
+}
+
 // InitializeDefaults creates default records if they don't exist
 func InitializeDefaults() error {
 	slog.Info("initializing default database records")
@@ -806,14 +885,11 @@ var defaultModelsPerProvider = map[LLMProvider]string{
 	LLMProviderGoogle:     "gemini-3.1-pro-preview",
 	LLMProviderOpenRouter: "openai/gpt-5.5",
 	LLMProviderCustom:     "",
-	LLMProviderNvidiaNIM:  "meta/llama-3.3-70b-instruct",
-	LLMProviderMiniMax:    "MiniMax-M3",
-	LLMProviderAntLing:    "Ling-2.6-1T",
 }
 
-// seedLLMProviders ensures one row per provider exists in the llm_settings table.
+// seedLLMProviders ensures one row per API-key provider exists in the llm_settings table.
 // Idempotent: seeds missing providers without touching existing rows so upgrades
-// that add new providers (e.g. nvidia, minimax, ant-ling) work correctly.
+// that add new providers work correctly.
 func seedLLMProviders() error {
 	// Determine whether the table has any rows at all so we know whether to set
 	// the first-install default (openai active). On an upgrade the active
@@ -824,6 +900,9 @@ func seedLLMProviders() error {
 
 	created := 0
 	for _, p := range ValidLLMProviders() {
+		if p == LLMProviderOpenAICodex {
+			continue
+		}
 		var count int64
 		DB.Model(&LLMSettings{}).Where("provider = ?", p).Count(&count)
 		if count > 0 {
@@ -1507,7 +1586,7 @@ func GetLLMSettingsByID(id uint) (*LLMSettings, error) {
 
 // SetActiveLLMConfig deactivates all LLM configs and activates the one with the given ID.
 // Uses SELECT FOR UPDATE to prevent concurrent activation races.
-// Returns an error if the target config has no API key (validated under lock).
+// Returns an error if required saved settings are missing (validated under lock).
 func SetActiveLLMConfig(id uint) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
 		// Lock all LLM config rows to serialize concurrent activate/update calls
@@ -1526,7 +1605,13 @@ func SetActiveLLMConfig(id uint) error {
 		if target == nil {
 			return fmt.Errorf("LLM config with id %d not found", id)
 		}
-		if target.APIKey == "" {
+		if !target.IsConfigured() {
+			if target.Provider == LLMProviderOpenAICodex {
+				return codexNotConfiguredError(target)
+			}
+			if target.APIKey != "" && target.Provider == LLMProviderCustom {
+				return ErrCustomBaseURLRequired
+			}
 			return fmt.Errorf("cannot activate a configuration without an API key")
 		}
 		if err := tx.Model(&LLMSettings{}).Where("active = ?", true).Update("active", false).Error; err != nil {
@@ -1545,25 +1630,27 @@ func SetActiveLLMConfig(id uint) error {
 }
 
 // GetFallbackLLMSettings returns the config marked as fallback, or nil when
-// none is set (or the marked row is the active one or has no API key).
+// none is set (or the marked row is active or missing required settings).
 func GetFallbackLLMSettings() (*LLMSettings, error) {
 	if DB == nil {
 		return nil, gorm.ErrInvalidDB
 	}
 	var rows []LLMSettings
-	if err := DB.Where("fallback = ? AND active = ? AND api_key <> ''", true, false).
-		Order("id asc").Limit(1).Find(&rows).Error; err != nil {
+	if err := DB.Where("fallback = ? AND active = ?", true, false).
+		Order("id asc").Find(&rows).Error; err != nil {
 		return nil, err
 	}
-	if len(rows) == 0 {
-		return nil, nil
+	for i := range rows {
+		if rows[i].IsConfigured() {
+			return &rows[i], nil
+		}
 	}
-	return &rows[0], nil
+	return nil, nil
 }
 
 // SetFallbackLLMConfig marks the config with the given ID as the fallback and
 // clears the flag on every other row. The active config cannot be the
-// fallback, and a fallback needs an API key. Same locking as
+// fallback, and a fallback needs its required settings. Same locking as
 // SetActiveLLMConfig, so the two cannot race into an active fallback.
 func SetFallbackLLMConfig(id uint) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
@@ -1584,7 +1671,13 @@ func SetFallbackLLMConfig(id uint) error {
 		if target.Active {
 			return ErrFallbackIsActive
 		}
-		if target.APIKey == "" {
+		if !target.IsConfigured() {
+			if target.Provider == LLMProviderOpenAICodex {
+				return codexNotConfiguredError(target)
+			}
+			if target.APIKey != "" && target.Provider == LLMProviderCustom {
+				return ErrCustomBaseURLRequired
+			}
 			return ErrFallbackNoAPIKey
 		}
 		if err := tx.Model(&LLMSettings{}).Where("fallback = ?", true).Update("fallback", false).Error; err != nil {
@@ -1618,10 +1711,35 @@ func ClearFallbackLLMConfig(id uint) error {
 
 // Fallback validation errors, matched by the settings handler.
 var (
-	ErrFallbackIsActive = errors.New("the active configuration cannot be the fallback")
-	ErrFallbackNoAPIKey = errors.New("cannot use a configuration without an API key as the fallback")
-	ErrFallbackKeyClear = errors.New("cannot clear the API key on the fallback configuration; remove it as fallback first")
+	ErrFallbackIsActive   = errors.New("the active configuration cannot be the fallback")
+	ErrFallbackNoAPIKey   = errors.New("cannot use a configuration without an API key as the fallback")
+	ErrFallbackKeyClear   = errors.New("cannot clear the API key on the fallback configuration; remove it as fallback first")
+	ErrCodexModelRequired = errors.New("a Codex subscription configuration requires a model")
+	ErrCodexNotConnected  = errors.New("connect ChatGPT before selecting a Codex subscription configuration")
+	// ErrCustomBaseURLRequired: a custom endpoint has no default URL. Without
+	// one the worker fails every request, so it cannot be the active or the
+	// fallback configuration.
+	ErrCustomBaseURLRequired = errors.New("a custom provider configuration requires a base URL")
 )
+
+// HasLLMProviderConfig reports whether any LLM config uses the provider.
+func HasLLMProviderConfig(p LLMProvider) bool {
+	if DB == nil {
+		return false
+	}
+	var n int64
+	if err := DB.Model(&LLMSettings{}).Where("provider = ?", p).Count(&n).Error; err != nil {
+		return false
+	}
+	return n > 0
+}
+
+func codexNotConfiguredError(s *LLMSettings) error {
+	if s.Model == "" {
+		return ErrCodexModelRequired
+	}
+	return ErrCodexNotConnected
+}
 
 // CreateLLMSettings creates a new LLM settings configuration.
 func CreateLLMSettings(settings *LLMSettings) error {
@@ -1647,6 +1765,11 @@ func UpdateLLMSettings(id uint, updates map[string]interface{}) (*LLMSettings, e
 			if apiKey == "" && settings.Fallback {
 				return ErrFallbackKeyClear
 			}
+		}
+		// A custom config in use must keep its base URL (see IsConfigured).
+		if baseURL, ok := updates["base_url"].(string); ok && strings.TrimSpace(baseURL) == "" &&
+			settings.Provider == LLMProviderCustom && (settings.Active || settings.Fallback) {
+			return ErrCustomBaseURLRequired
 		}
 		if err := tx.Model(&settings).Updates(updates).Error; err != nil {
 			return err

@@ -18,18 +18,26 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
 
 # SDK notes (`@earendil-works/pi-coding-agent`)
 
-- Versions: pi-coding-agent/pi-ai/pi-agent-core `1.4.0`; the `pi` CLI is
+- Versions: pi-coding-agent/pi-ai/pi-agent-core `1.9.1`; the `pi` CLI is
   `node_modules/.bin/pi`. `pi auth check --provider <id>` / `--model <provider>/<id>` (0.84.1) is the
   fastest way to diagnose a provider or model that will not resolve
 - `tokens_used` = `turn_end` usage + `compaction_end` `result.usage` (compaction's LLM call is
-  invisible to `turn_end`); the same events also feed input/output/cacheRead/cacheWrite splits and
+  invisible to `turn_end`) + `entry_appended` entries of type `usage` (pi's cache warms, kind
+  `cache_warm`, and any `pi.appendUsage()` by an extension; #152); the same events also feed input/output/cacheRead/cacheWrite splits and
   `usage.cost.total` (SDK-computed from per-model pricing; 0 for synthesized custom specs) — sent on
   `agent_completed` as `input_tokens`/`output_tokens`/`cache_read_tokens`/`cache_write_tokens`/`cost_usd`
   and persisted per run in the API's `agent_runs` table (keyed by `run_id`; rows survive incident
   retention). Incident-level `tokens_used`/`execution_time_ms` ACCUMULATE across runs; per-run
   numbers live on `agent_runs`. One-shot calls remain untracked
 - `PROVIDER_API_KEY_ENV_VARS` (bash scrub) must cover every credential env var pi reads — incl.
-  `ANTHROPIC_AUTH_TOKEN` (0.82.1 bearer)
+  `ANTHROPIC_AUTH_TOKEN` (0.82.1 bearer). A test reads the installed
+  `pi-ai/dist/env-api-keys.js` and fails when a pi bump adds a name the list lacks
+- **Final response** = `finalAssistantText(session.messages)`: the text of the LAST assistant
+  message (pi 1.4.0 rule). Do not use `session.getLastAssistantText()`: since pi 1.6.0 it walks back
+  past a failed/aborted/tool-only reply to earlier text, so a failed run would report interim text
+  or an answer to an earlier prompt
+- Tool-argument validation runs on `@earendil-works/pi-schema` (pi 1.5.0), not TypeBox: only plain
+  JSON-Schema features apply; validation messages read `- path: missing`
 - pi-ai root is core-only: `complete` from `/compat`, `getBuiltinModel` from `/providers/all`; the
   Models API rejects our synthesized custom-provider specs (compat dispatches on `model.api`)
 - models.json `apiKey` needs `$ENV_VAR` syntax — bare names are literals (pi 0.79.4+)
@@ -37,10 +45,13 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   Go (`models_settings.go`, `api_settings_llm.go`), web (types, `LLMSettingsSection.tsx`)
 - pi 1.3.0+ pins its internal `@earendil-works/*` deps exactly: bump all three pi packages in one
   commit. pi needs Node ≥ 22.19 (Dockerfile pins `node:22.23-bookworm`)
-- `undici` is forced to OUR version for the whole tree via `"overrides": {"undici": "$undici"}` in
-  package.json: pi 1.4.0 pins `undici` 8.10.2 exactly, which has a high-severity DoS advisory
-  (GHSA-xjj6-f33q-929c). Check `npm audit --omit=dev` and drop the override once pi pins ≥ 8.12.3
-- Codemode runs at most 2 QuickJS workers per process across all sessions; on 1.4.0 a third script waits
+- `undici`: our direct dependency is pinned to an exact version, `8.14.1`. pi-coding-agent 1.9.1 pins
+  `8.12.4`, so the tree has two copies (`npm ls undici`). Both share Node's global dispatcher (same
+  `globalThis` symbol), so the proxy works for both; check the symbol in `undici/lib/global.js` on a
+  bump. `npm audit --omit=dev` must cover both copies. On a pi bump, match pi's pin if it is not older
+  than ours, to get back to one copy. No `overrides` block: with `"undici": "$undici"`, npm could not
+  install a new pi (`Unable to resolve reference $undici`)
+- Codemode runs at most 2 QuickJS workers per process across all sessions; on 1.4.0–1.9.1 a third script waits
   up to 60 s, then fails. `PI_CODEMODE_MAX_WORKERS` raises the cap — size it before codemode leaves spike
 - Never pin pi `0.85.0`: it accidentally shipped internal experimental code; `0.85.1` fixed the SDK imports
 - **agentDir ownership.** `/home/agent/.pi/agent` must belong to `agent`. Compose bind-mounts
@@ -60,13 +71,42 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   gateway with `{ inline: true }` so scripts get the COMPLETE result (no 32 KB preview). Scripts run in
   pi's QuickJS sandbox: no fs, no network, no timers. `execute_script` stays registered until the bench
   decides. `tool_execution_*` events of nested calls carry `parentToolCallId`
-- Cache warming is ON by default (`cacheWarming: "streaming"`, pi 0.86+) but only for models that declare
-  `promptCache`; built-in Anthropic models do, and `resolveModel()` adds `{ short: 300 }` to synthesized
-  `anthropic-messages` specs. OpenAI/Google/OpenRouter catalogs declare none (1.0.1)
+- **Cache warming: we set `cacheWarming: "streaming"`.** pi 1.5.1 changed the default to `"idle"`,
+  which keeps warming for up to 30 min AFTER the run until `session.dispose()` — the worker never
+  continues a session and never disposes it, so those warms would be paid for nothing (and land
+  after usage counting stops). pi warms only models with `promptCache` AND non-zero prices whose
+  expected savings ≥ $0.05: built-in Anthropic models; synthesized specs (cost 0) never warm by
+  default, but keep `promptCache` so an operator extension's `cache_warming_decision` still runs.
+  `sampling.ts`: when pi sends an output limit below `model.maxTokens` (a 1-token warm, or
+  `clampMaxTokensToContext` near a full window), the operator's `max_tokens` may only lower it
 - Model catalog drift: `gpt-6-astra-pro` / `-fast` exist only in the OpenRouter / Vercel catalogs, not at
-  OpenAI; `gemini-3-pro-preview`, `gemini-2.0-flash`, `meta/llama-3.*` on NIM are no longer in pi's
-  catalog (they still resolve via the synthesized spec, cost reported as 0). Check
-  `getBuiltinModels(provider)` from `@earendil-works/pi-ai/providers/all` before adding a picker id
+  OpenAI; `gemini-3-pro-preview`, `gemini-2.0-flash`, `meta/llama-3.*` on NIM, and (pi 1.7.0) `o4-mini`,
+  `nvidia/llama-3.1-nemotron-70b-instruct` and the Ling 2.6 ids are no longer in pi's catalog (they
+  still resolve via the synthesized spec, cost reported as 0; `RETIRED_CATALOG_MODELS` keeps pi
+  1.4.0's reasoning flag, limits and effort map for the four ids that 1.7.0 dropped, and pi 1.7.0's
+  full spec — prices, image input, cache tiers — for `claude-sonnet-4-5` (+ dated id) and OpenRouter
+  `google/gemini-2.5-pro`, dropped in 1.8–1.9). On a bump, diff limits and prices of the ids we
+  offer, not only the id list. Ant Ling default is `Ling-3.1-flash`
+  (pi's own); `migrateAntLingDefaultModel` moves unconfigured rows off `Ling-2.6-1T`
+- **Generated model catalog** (#148): `src/model-catalog.ts` dumps `getBuiltinModels()` of every
+  Akmatori provider (limits, prices, `getSupportedThinkingLevels`) plus `RETIRED_CATALOG_MODELS`
+  (`src/retired-models.ts`) into `web/src/generated/model-catalog.json` and
+  `internal/database/model_catalog.json` (Go `//go:embed`: Codex allow-list, `model_in_catalog`).
+  On a pi bump: `npm run gen:catalog` in `agent-worker/`, review the JSON diff (one line per model:
+  look for dropped ids and changed limits/prices), then fix what the tests name — curated web ids
+  (`llmModelSuggestions.ts`), Go defaults (`defaultModelsPerProvider`, `CodexDefaultModel`). pi's
+  built-in models set no `rank`/`label`; the picker order is ours
+- **Synthesized spec base URL** (`synthesizedBaseUrl()`). The OpenAI client turns `""` into
+  `https://api.openai.com/v1` (Anthropic's into api.anthropic.com), so a catalog miss on
+  `ant-ling`/`nvidia`/`openrouter`/`minimax` with no operator base URL sent that provider's key and the
+  prompt to another vendor. Now: the SDK's own provider (`openai`, `anthropic`, `google`) keeps `""` —
+  the SDK default and its env overrides such as `GOOGLE_GEMINI_BASE_URL` still apply; any other
+  provider takes the URL of its catalog models with the same `api`, or `MissingBaseUrlError` is
+  thrown before any request. That error never triggers the fallback LLM (one-shot checks it before
+  the text classifier, which could match a model id such as `model-503`). Go mirrors it:
+  `IsConfigured()` is false for `custom` without a base URL, so such a config cannot be active or
+  fallback (`ErrCustomBaseURLRequired`). Test mocks of `getBuiltinModels()` return
+  `tests/catalog-fixture.ts`, not `[]`
 - Auth/model runtime: `ModelRuntime.create({modelsPath: null, allowModelNetwork: false})` +
   `setRuntimeApiKey(provider, key)` → pass `modelRuntime` to `createAgentSession`; key in-memory only
   (`RuntimeCredentials`, `$`-safe), `modelsPath: null` = parent uses explicit `model`. Since 0.84.0
@@ -101,7 +141,9 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   `execute_script` broke kimi-k3.1-pro (Moonshot 8 MB cap). Never return a tool result unbounded
 - **System prompt.** `DefaultResourceLoader` gets `systemPrompt: AKMATORI_SYSTEM_PROMPT`
   (`system-prompt.ts`) instead of pi's "expert coding assistant" preamble. A custom prompt DROPS pi's
-  tool list and every tool's `promptGuidelines`, so tool rules the model needs go into that prompt
+  tool list and every tool's `promptGuidelines`, so tool rules the model needs go into that prompt.
+  pi still appends its own sections after ours: `<skills>`, `<cwd>` and (pi 1.9.1) `<model>` ("You are
+  powered by the model …"), which pi says makes Qwen4 reason on agent turns
 - **Tool results are plain text** (`model-text.ts`): `gateway_call` objects and JSON returned by
   `execute_script` render YAML-like with multi-line strings as blocks, never escaped `\n` JSON
 - **OpenRouter attribution.** `resolveModel()` adds `OPENROUTER_ATTRIBUTION_HEADERS` (Akmatori
@@ -111,7 +153,10 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   case-SENSITIVELY, so keep pi's exact header spelling or both copies are sent
 - **Fallback LLM** (`llm-fallback.ts`, #105): frames may carry `fallback_llm`. After pi's own retries,
   a transient primary error (pi-ai `isRetryableAssistantError` + Node socket codes; never 401/403 or
-  context overflow) re-runs the request on the fallback: agent runs in a FRESH session
+  context overflow) re-runs the request on the fallback. An empty `stop` whose `rawStopReason` is
+  `stop.<native>` with a native reason off pi 1.7.0's clean-stop allowlist (`emptyStopFailure()`)
+  counts as such an error: pi 1.9.0 flags only `MALFORMED_RESPONSE`, so OpenRouter upstream failures
+  (DeepSeek `insufficient_system_resource`) would otherwise end as an empty success. Agent runs go to a FRESH session
   (`runWithFallback`), but ONLY when the primary attempt ran no side-effect tool (anything outside
   `READ_ONLY_TOOLS`) — a replay could repeat an ssh command. A `RunToken` keeps
   `hasActiveSession()` true across both attempts and `ownerCheck` stops a fallback session whose
@@ -120,7 +165,9 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   process-wide `primaryBreaker` (3 failures in a row → skip for 5 min → half-open: exactly ONE probe,
   `shouldSkipPrimary` reserves it) serves both paths. Result frames report `llm_provider`/`llm_model`/
   `llm_thinking_level` and, on a switch, `llm_fallback_from`/`llm_fallback_reason`; the API
-  re-stamps the `agent_runs` row (`RecordAgentRunFallback`). No `fallback_llm` → old behaviour
+  re-stamps the `agent_runs` row (`RecordAgentRunFallback`). No `fallback_llm` → old behaviour.
+  A Codex primary with no usable ChatGPT token throws `CodexAuthError` before its session exists;
+  both paths treat that as fallback-eligible (agent runs: `attemptWithFallback` catches the throw)
 - Bash tool stays local (TypeScript variance friction)
 - import `typebox` from `typebox`, not `@sinclair/typebox`
 - `DefaultResourceLoader` requires `agentDir` (`getAgentDir()` in prod and mocks)

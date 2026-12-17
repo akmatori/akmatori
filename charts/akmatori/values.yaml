@@ -65,6 +65,8 @@ frontend:
   resources:
     requests: { cpu: 10m, memory: 16Mi }
     limits: { memory: 128Mi }
+  nodeSelector: {}
+  tolerations: []
 
 # nginx in front of the UI, API and the public part of the MCP gateway.
 # This is the only Service you expose (Ingress, LoadBalancer or port-forward).
@@ -80,6 +82,8 @@ proxyServer:
   resources:
     requests: { cpu: 10m, memory: 16Mi }
     limits: { memory: 128Mi }
+  nodeSelector: {}
+  tolerations: []
 
 ingress:
   enabled: false
@@ -117,6 +121,8 @@ postgresql:
   resources:
     requests: { cpu: 100m, memory: 256Mi }
     limits: { memory: 1Gi }
+  nodeSelector: {}
+  tolerations: []
 
 externalDatabase:
   # Full URL, e.g. postgres://user:pass@host:5432/akmatori?sslmode=require

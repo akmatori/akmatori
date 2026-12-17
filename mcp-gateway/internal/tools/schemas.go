@@ -68,6 +68,8 @@ func GetToolSchemas() map[string]ToolTypeSchema {
 		"kubernetes":       getK8sSchema(),
 		"jira":             getJiraSchema(),
 		"gitea":            getGiteaSchema(),
+		"github":           getGitHubSchema(),
+		"google_drive":     getGoogleDriveSchema(),
 		"git_repo":         getGitRepoSchema(),
 	}
 }
@@ -712,8 +714,8 @@ func getClickHouseSchema() ToolTypeSchema {
 				},
 				"ch_port": {
 					Type:        "integer",
-					Description: "ClickHouse HTTP protocol port",
-					Default:     8123,
+					Description: "ClickHouse native protocol port (not the HTTP port). Leave empty to use 9000, or 9440 when SSL is enabled",
+					Default:     9000,
 					Minimum:     intPtr(1),
 					Maximum:     intPtr(65535),
 				},
@@ -1511,7 +1513,7 @@ func getJiraSchema() ToolTypeSchema {
 func getGiteaSchema() ToolTypeSchema {
 	return ToolTypeSchema{
 		Name:        "gitea",
-		Description: "Gitea (and Forgejo) pull requests for pre-merge review: read a pull request, its changed files, diffs (per file, with a byte budget), comments and reviews, and repository files at any ref. Commenting is off unless gitea_allow_comments=true.",
+		Description: "Gitea (and Forgejo) pull requests for pre-merge review: read a pull request, its changed files, commits, diffs (per file, with a byte budget), comments and reviews, and repository files at any ref. Commenting is off unless gitea_allow_comments=true; merging is off unless gitea_merge_targets lists the repository and base branch.",
 		Version:     "1.0.0",
 		SettingsSchema: SettingsSchema{
 			Type:     "object",
@@ -1524,7 +1526,7 @@ func getGiteaSchema() ToolTypeSchema {
 				},
 				"gitea_token": {
 					Type:        "string",
-					Description: "Gitea access token. Read-only scopes are enough: read:repository (and read:issue for comments); add write:issue only to allow comments.",
+					Description: "Gitea access token. Read-only scopes are enough: read:repository (and read:issue for comments); add write:issue only to allow comments, and write:repository plus read:user only to allow merges (the merge checks the token user).",
 					Secret:      true,
 				},
 				"gitea_allowed_repos": {
@@ -1538,6 +1540,29 @@ func getGiteaSchema() ToolTypeSchema {
 					Description: "Allow gitea.create_pull_request_comment. Disabled by default.",
 					Default:     false,
 					Warning:     "Enabling this lets the agent post comments on pull requests with this token.",
+				},
+				"gitea_merge_targets": {
+					Type: "string",
+					Description: "Where gitea.merge_pull_request may merge, one per line: owner/repo:branch, then optional path globs " +
+						"(a changed file must match one plain glob, if any, and no !glob; ** crosses directories). Empty = merging disabled. " +
+						"The token needs write access, and the pull request author must not be the token user.",
+					Format:  "textarea",
+					Example: "ops/prometheus-rules:test rules/**/*.rule\ninfra/puppet:preprod !.gocd.yaml !Puppetfile",
+					Warning: "Every line lets the agent merge into that branch with this token. A branch that deploys on merge is a production change.",
+				},
+				"gitea_merge_max_files": {
+					Type:        "integer",
+					Description: "A merge is refused when the pull request changes more files than this",
+					Default:     10, // gitea.DefaultMergeMaxFiles
+					Minimum:     intPtr(1),
+					Advanced:    true,
+				},
+				"gitea_merge_max_lines": {
+					Type:        "integer",
+					Description: "A merge is refused when the pull request adds plus deletes more lines than this",
+					Default:     300, // gitea.DefaultMergeMaxLines
+					Minimum:     intPtr(1),
+					Advanced:    true,
 				},
 				"gitea_verify_ssl": {
 					Type:        "boolean",
@@ -1558,11 +1583,13 @@ func getGiteaSchema() ToolTypeSchema {
 		Functions: []ToolFunction{
 			{Name: "get_pull_request", Description: "Pull request metadata", Parameters: "repo + number, or pr_url", Returns: "JSON: title, body, author, base/head, state, mergeable, labels"},
 			{Name: "list_pull_request_files", Description: "Changed files with status and line counts", Parameters: "repo + number, or pr_url", Returns: "JSON: files array"},
+			{Name: "list_pull_request_commits", Description: "Commits with author, committer and first message line; committer_differs marks a committer who is not the author", Parameters: "repo + number, or pr_url; include_files (file names per commit, capped)", Returns: "JSON: commits array"},
 			{Name: "get_pull_request_diff", Description: "Unified diff of one file or all files, cut at max_bytes", Parameters: "repo + number, or pr_url; file, max_bytes", Returns: "diff text with a [TRUNCATED] marker when cut"},
 			{Name: "get_file", Description: "A file at a branch, tag or commit", Parameters: "repo (required), path (required), ref, max_bytes", Returns: "file text"},
 			{Name: "list_pull_request_comments", Description: "Conversation comments and reviews with inline comments", Parameters: "repo + number, or pr_url", Returns: "JSON: comments, reviews"},
 			{Name: "search_pull_requests", Description: "List pull requests of a repository", Parameters: "repo (required), state, query, labels, author, limit, page", Returns: "JSON: pull_requests array"},
 			{Name: "create_pull_request_comment", Description: "Post a comment (write). Requires gitea_allow_comments=true.", Parameters: "repo + number, or pr_url; body (required)", Returns: "JSON: comment_id, html_url"},
+			{Name: "merge_pull_request", Description: "Merge (write). Requires the repo and base branch in gitea_merge_targets; hard gates on head sha, paths, size, labels, author and reviews.", Parameters: "repo + number, or pr_url; head_sha (required, full sha), reason (required), style", Returns: "JSON: merged, merge_commit_sha, base, merged_head"},
 		},
 	}
 }
@@ -1639,5 +1666,112 @@ func getGitRepoSchema() ToolTypeSchema {
 			},
 		},
 		Functions: []ToolFunction{},
+	}
+}
+
+func getGoogleDriveSchema() ToolTypeSchema {
+	return ToolTypeSchema{
+		Name:        "google_drive",
+		Description: "Google Drive, Docs, Sheets and Slides through a Google service account: search files, read Docs/Slides as text and Sheets as CSV, read Sheets ranges, and append or update Sheets rows (writes are off unless gdrive_allow_writes=true). The service account sees only files shared with its email.",
+		Version:     "1.0.0",
+		SettingsSchema: SettingsSchema{
+			Type:     "object",
+			Required: []string{"gdrive_service_account_json"},
+			Properties: map[string]PropertySchema{
+				"gdrive_service_account_json": {
+					Type:        "string",
+					Description: "Service-account JSON key (Google Cloud → IAM → Service accounts → Keys → Add key → JSON). Enable the Google Drive API and Google Sheets API in its project, then share the files or folders with the service account's client_email.",
+					Secret:      true,
+					Format:      "textarea",
+				},
+				"gdrive_allow_writes": {
+					Type:        "boolean",
+					Description: "Allow sheets_append_rows and sheets_update_values. Disabled by default.",
+					Default:     false,
+					Warning:     "Enabling this lets the agent change every spreadsheet shared with the service account as Editor.",
+				},
+				"gdrive_impersonate_user": {
+					Type:        "string",
+					Description: "Google Workspace user to act as (domain-wide delegation). Empty = the service account itself.",
+					Example:     "ops-bot@example.com",
+					Advanced:    true,
+				},
+				"gdrive_timeout": {
+					Type:        "integer",
+					Description: "API request timeout in seconds",
+					Default:     30,
+					Minimum:     intPtr(5),
+					Maximum:     intPtr(300),
+					Advanced:    true,
+				},
+			},
+		},
+		Functions: []ToolFunction{
+			{Name: "search_files", Description: "Search files shared with the service account", Parameters: "query, type, folder, limit, page_token", Returns: "JSON: files (id, name, type, owner, link), next_page_token"},
+			{Name: "read_file", Description: "Docs/Slides as text, Sheets as CSV per tab, text files", Parameters: "file (required: id or link), max_bytes", Returns: "JSON: file metadata and content, truncated flag"},
+			{Name: "sheets_get_values", Description: "List tabs, or read the values of a range", Parameters: "spreadsheet (required), range, max_rows", Returns: "JSON: tabs, or range and values"},
+			{Name: "sheets_append_rows", Description: "Append rows to a table (write). Requires gdrive_allow_writes=true.", Parameters: "spreadsheet, range, rows (required); value_input", Returns: "JSON: updated_range, updated_rows"},
+			{Name: "sheets_update_values", Description: "Overwrite a range (write). Requires gdrive_allow_writes=true.", Parameters: "spreadsheet, range, values (required); value_input", Returns: "JSON: updated_range, updated_cells"},
+		},
+	}
+}
+
+func getGitHubSchema() ToolTypeSchema {
+	return ToolTypeSchema{
+		Name:        "github",
+		Description: "GitHub pull requests for pre-merge review (github.com, GHE.com or GitHub Enterprise Server): read a pull request, its changed files, diffs (per file, with a byte budget), comments, reviews and inline comments, and repository files at any ref. Commenting is off unless github_allow_comments=true.",
+		Version:     "1.0.0",
+		SettingsSchema: SettingsSchema{
+			Type:     "object",
+			Required: []string{"github_token"},
+			Properties: map[string]PropertySchema{
+				"github_url": {
+					Type:        "string",
+					Description: "GitHub URL: https://github.com (default), https://<name>.ghe.com, or your GitHub Enterprise Server URL (the API path /api/v3 is added)",
+					Default:     "https://github.com",
+					Example:     "https://github.example.com",
+				},
+				"github_token": {
+					Type:        "string",
+					Description: "GitHub personal access token. A fine-grained token with read-only Pull requests and Contents access is enough; add Pull requests: write only to allow comments. A classic token needs repo for private repositories.",
+					Secret:      true,
+				},
+				"github_allowed_repos": {
+					Type:        "string",
+					Description: "Repositories the agent may read, one per line as owner/repo or owner/* (# starts a comment). Empty = every repository the token can read.",
+					Format:      "textarea",
+					Example:     "infra/terraform\ninfra/*",
+				},
+				"github_allow_comments": {
+					Type:        "boolean",
+					Description: "Allow github.create_pull_request_comment. Disabled by default.",
+					Default:     false,
+					Warning:     "Enabling this lets the agent post comments on pull requests with this token.",
+				},
+				"github_verify_ssl": {
+					Type:        "boolean",
+					Description: "Verify SSL certificates",
+					Default:     true,
+					Advanced:    true,
+				},
+				"github_timeout": {
+					Type:        "integer",
+					Description: "API request timeout in seconds",
+					Default:     30,
+					Minimum:     intPtr(5),
+					Maximum:     intPtr(300),
+					Advanced:    true,
+				},
+			},
+		},
+		Functions: []ToolFunction{
+			{Name: "get_pull_request", Description: "Pull request metadata", Parameters: "repo + number, or pr_url", Returns: "JSON: title, body, author, base/head, state, mergeable, labels, line counts"},
+			{Name: "list_pull_request_files", Description: "Changed files with status and line counts", Parameters: "repo + number, or pr_url", Returns: "JSON: files array"},
+			{Name: "get_pull_request_diff", Description: "Unified diff of one file or all files, cut at max_bytes", Parameters: "repo + number, or pr_url; file, max_bytes", Returns: "diff text with a [TRUNCATED] marker when cut"},
+			{Name: "get_file", Description: "A file (or a directory listing) at a branch, tag or commit", Parameters: "repo (required), path (required), ref, max_bytes", Returns: "file text"},
+			{Name: "list_pull_request_comments", Description: "Conversation comments, reviews and inline comments", Parameters: "repo + number, or pr_url", Returns: "JSON: comments, reviews"},
+			{Name: "search_pull_requests", Description: "Search pull requests of a repository", Parameters: "repo (required), state, query, labels, author, limit, page", Returns: "JSON: pull_requests array, total_count"},
+			{Name: "create_pull_request_comment", Description: "Post a comment (write). Requires github_allow_comments=true.", Parameters: "repo + number, or pr_url; body (required)", Returns: "JSON: comment_id, html_url"},
+		},
 	}
 }

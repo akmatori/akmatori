@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,8 +22,9 @@ import (
 // applyResponseFormatter applies the first formatting rule matching the
 // incident's flow to the agent's final response. Skipped on error/empty
 // responses where formatting would be meaningless. FormatForFlow itself is a
-// passthrough when the formatter is unset, no rule matches, the LLM is
-// unavailable, or the call fails — so this helper never blocks finalization.
+// passthrough when the formatter is unset or no rule matches, and returns the
+// raw response after services.FormatterFallbackMarker when the LLM is
+// unavailable or the call fails — so this helper never blocks finalization.
 func applyResponseFormatter(ctx context.Context, formatter *services.ResponseFormatter, hasError bool, response, reasoning string, flow services.FormatFlow) string {
 	if hasError || response == "" {
 		return response
@@ -51,10 +53,17 @@ func appendFinalizeMetrics(response string, executionTimeMs int64, tokensUsed in
 // formats them for Slack, runs the SummarizeForSlack flow when over budget,
 // and the footer (metrics + UI link) is appended. When summarizer is nil
 // (early startup), it falls back to the deterministic byte-truncation path.
+// A leading services.FormatterFallbackMarker is kept out of the compression,
+// which could drop it, and put back at the start of the message.
 func finalizeSlackMessageBody(ctx context.Context, summarizer *services.SlackSummarizer, response, incidentUUID string) string {
 	contentOnly, footer := buildSlackFooter(response, incidentUUID)
 
-	bodyBudget := slackMaxTextBytes - len(footer) - slackSummaryMargin
+	marker := ""
+	if raw, ok := strings.CutPrefix(contentOnly, services.FormatterFallbackMarker); ok {
+		marker, contentOnly = services.FormatterFallbackMarker, raw
+	}
+
+	bodyBudget := slackMaxTextBytes - len(marker) - len(footer) - slackSummaryMargin
 	if bodyBudget < 200 {
 		bodyBudget = 200
 	}
@@ -62,11 +71,11 @@ func finalizeSlackMessageBody(ctx context.Context, summarizer *services.SlackSum
 	if summarizer != nil {
 		summary, err := summarizer.SummarizeForSlack(ctx, contentOnly, bodyBudget)
 		if err == nil && summary != "" {
-			return summary + footer
+			return marker + summary + footer
 		}
 	}
 	formatted := output.FormatForSlack(output.Parse(contentOnly))
-	return truncateWithFooter(formatted, footer, slackMaxTextBytes)
+	return marker + truncateWithFooter(formatted, footer, slackMaxTextBytes-len(marker))
 }
 
 // channelUUIDForExternalID resolves a Slack channel's external ID to the
@@ -127,7 +136,7 @@ func (h *SlackHandler) processMessage(channel, threadTS, messageTS, text, user s
 		}
 	} else {
 		var handled bool
-		eventUUID, handled = h.classifyNewMention(channel, threadID, messageTS, text)
+		eventUUID, handled = h.classifyNewMention(channel, threadID, messageTS, text, user)
 		if handled {
 			return
 		}

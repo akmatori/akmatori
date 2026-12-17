@@ -174,7 +174,14 @@ export interface CreateIncidentResponse {
   event_kind?: EventKind;
 }
 
-export type LLMProvider = 'openai' | 'anthropic' | 'google' | 'openrouter' | 'custom' | 'nvidia' | 'minimax' | 'ant-ling';
+export type LLMProvider = 'openai' | 'openai-codex' | 'anthropic' | 'google' | 'openrouter' | 'custom' | 'nvidia' | 'minimax' | 'ant-ling';
+
+export interface CodexAuthStatus {
+  connected: boolean;
+  pending: boolean;
+  user_code?: string;
+  error?: string;
+}
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface LLMConfig {
@@ -186,6 +193,8 @@ export interface LLMConfig {
   base_url: string;
   api_key: string;  // Masked for display
   is_configured: boolean;
+  /** False: not in pi's catalog, the worker guesses limits and cost. Absent on older APIs. */
+  model_in_catalog?: boolean;
   enabled: boolean;
   active: boolean;
   /** Used when the active config fails with a transient provider error. */
@@ -254,6 +263,7 @@ export interface ProxySettings {
     netbox: ProxyServiceConfig;
     kubernetes: ProxyServiceConfig;
     jira: ProxyServiceConfig;
+    github?: ProxyServiceConfig;
     ssh: ProxyServiceConfig;
   };
 }
@@ -272,6 +282,7 @@ export interface ProxySettingsUpdate {
     netbox: { enabled: boolean };
     kubernetes: { enabled: boolean };
     jira: { enabled: boolean };
+    github: { enabled: boolean };
   };
 }
 

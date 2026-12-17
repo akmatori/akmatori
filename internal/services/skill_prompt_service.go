@@ -820,29 +820,80 @@ gateway_call("jira.transition_issue", {"key": "OPS-1234", "transition_id": "31"}
 gateway_call("jira.create_issue", {"project_key": "OPS", "issue_type": "Incident", "summary": "Disk usage > 90%%", "labels": ["prod", "urgent"]}, "%s")
 `+"```"+`
 `, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName)
+	case "google_drive":
+		return fmt.Sprintf(`
+**Parameters:**
+- a file or spreadsheet is an id or a docs.google.com / drive.google.com link
+- `+"`search_files`"+`: query, type (any, document, spreadsheet, presentation, folder, pdf), folder, limit, page_token
+- `+"`read_file`"+`: file* | max_bytes (default 50000, max 200000). Docs/Slides → text, Sheets → CSV per tab
+- `+"`sheets_get_values`"+`: spreadsheet* | range (a tab name, or tab!A1:D50; omit to list the tabs), max_rows
+- `+"`sheets_append_rows`"+` **(write)**: spreadsheet*, range* (tab name), rows* (array of rows) | value_input (USER_ENTERED, RAW)
+- `+"`sheets_update_values`"+` **(write)**: spreadsheet*, range*, values* | value_input
+(* = required)
+
+Before you append, read the header row (sheets_get_values with range "<tab>!1:1") and give the cells in the same column order. **(write)** is refused unless the connector allows writes. The service account sees only files shared with its email.
+
+Usage (via gateway_call):
+`+"```"+`
+gateway_call("google_drive.search_files", {"query": "daily checks", "type": "spreadsheet"}, "%s")
+gateway_call("google_drive.read_file", {"file": "https://docs.google.com/document/d/<id>/edit"}, "%s")
+gateway_call("google_drive.sheets_get_values", {"spreadsheet": "<id or link>"}, "%s")
+gateway_call("google_drive.sheets_get_values", {"spreadsheet": "<id or link>", "range": "Results!1:1"}, "%s")
+gateway_call("google_drive.sheets_append_rows", {"spreadsheet": "<id or link>", "range": "Results", "rows": [["2026-11-25 10:00", "api", "1234", "Acme", 12, 40, -28]]}, "%s")
+`+"```"+`
+`, logicalName, logicalName, logicalName, logicalName, logicalName)
 	case "gitea":
 		return fmt.Sprintf(`
 **Parameters:**
 - a pull request is `+"`repo`"+` ("owner/repo") + `+"`number`"+`, or `+"`pr_url`"+` (a link from this instance)
 - `+"`get_pull_request`"+`: repo*, number* (or pr_url*)
 - `+"`list_pull_request_files`"+`: repo*, number* (or pr_url*)
+- `+"`list_pull_request_commits`"+`: repo*, number* (or pr_url*) | include_files (file names per commit, default false)
 - `+"`get_pull_request_diff`"+`: repo*, number* (or pr_url*) | file, max_bytes (default 50000, max 200000)
 - `+"`get_file`"+`: repo*, path* | ref (branch, tag or sha), max_bytes
 - `+"`list_pull_request_comments`"+`: repo*, number* (or pr_url*)
 - `+"`search_pull_requests`"+`: repo* | state (open, closed, all), query, labels, author, limit, page
 - `+"`create_pull_request_comment`"+` **(write)**: repo*, number* (or pr_url*), body*
+- `+"`merge_pull_request`"+` **(write)**: repo*, number* (or pr_url*), head_sha*, reason* | style (merge, rebase-merge, squash)
 (* = required)
 
-Review a pull request: get_pull_request → list_pull_request_files → get_pull_request_diff per file (a whole-PR diff is cut at max_bytes and says [TRUNCATED]) → get_file at the head sha for context. **(write)** is refused unless the instance allows comments.
+Review a pull request: get_pull_request → list_pull_request_files → get_pull_request_diff per file (a whole-PR diff is cut at max_bytes and says [TRUNCATED]) → get_file at the head sha for context. Use list_pull_request_commits to check that the pull request brings only the intended commits; `+"`committer_differs`"+` is a hint (for example a rebase), not an error. **(write)** is refused unless the instance allows comments or lists the merge target. Merge only when your instructions say so, and pass the full head sha you reviewed (head.sha, not a short sha): if the pull request changed since, the merge is refused.
 
 Usage (via gateway_call):
 `+"```"+`
 gateway_call("gitea.get_pull_request", {"pr_url": "https://git.example.com/infra/puppet/pulls/42"}, "%s")
 gateway_call("gitea.list_pull_request_files", {"repo": "infra/puppet", "number": 42}, "%s")
+gateway_call("gitea.list_pull_request_commits", {"repo": "infra/puppet", "number": 42}, "%s")
 gateway_call("gitea.get_pull_request_diff", {"repo": "infra/puppet", "number": 42, "file": "hieradata/prod.yaml"}, "%s")
 gateway_call("gitea.get_file", {"repo": "infra/puppet", "path": "manifests/site.pp", "ref": "<head sha>"}, "%s")
 gateway_call("gitea.list_pull_request_comments", {"repo": "infra/puppet", "number": 42}, "%s")
 gateway_call("gitea.search_pull_requests", {"repo": "infra/puppet", "state": "all", "query": "keepalive"}, "%s")
+gateway_call("gitea.merge_pull_request", {"repo": "infra/puppet", "number": 42, "head_sha": "<full head.sha you reviewed>", "reason": "keepalive 60->120 on preprod only, reviewed"}, "%s")
+`+"```"+`
+`, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName)
+	case "github":
+		return fmt.Sprintf(`
+**Parameters:**
+- a pull request is `+"`repo`"+` ("owner/repo") + `+"`number`"+`, or `+"`pr_url`"+` (a link from this instance, e.g. https://github.com/owner/repo/pull/42)
+- `+"`get_pull_request`"+`: repo*, number* (or pr_url*)
+- `+"`list_pull_request_files`"+`: repo*, number* (or pr_url*)
+- `+"`get_pull_request_diff`"+`: repo*, number* (or pr_url*) | file, max_bytes (default 50000, max 200000)
+- `+"`get_file`"+`: repo*, path* | ref (branch, tag or sha), max_bytes. A directory path returns its listing.
+- `+"`list_pull_request_comments`"+`: repo*, number* (or pr_url*)
+- `+"`search_pull_requests`"+`: repo* | state (open, closed, all), query, labels, author, limit, page
+- `+"`create_pull_request_comment`"+` **(write)**: repo*, number* (or pr_url*), body*
+(* = required)
+
+Review a pull request: get_pull_request → list_pull_request_files → get_pull_request_diff per file (a whole-PR diff is cut at max_bytes and says [TRUNCATED]) → get_file at the head sha for context. GitHub allows 5000 API calls per hour per token, so read the files you need, not every file. **(write)** is refused unless the instance allows comments.
+
+Usage (via gateway_call):
+`+"```"+`
+gateway_call("github.get_pull_request", {"pr_url": "https://github.com/infra/terraform/pull/42"}, "%s")
+gateway_call("github.list_pull_request_files", {"repo": "infra/terraform", "number": 42}, "%s")
+gateway_call("github.get_pull_request_diff", {"repo": "infra/terraform", "number": 42, "file": "modules/web/main.tf"}, "%s")
+gateway_call("github.get_file", {"repo": "infra/terraform", "path": "modules/web/variables.tf", "ref": "<head sha>"}, "%s")
+gateway_call("github.list_pull_request_comments", {"repo": "infra/terraform", "number": 42}, "%s")
+gateway_call("github.search_pull_requests", {"repo": "infra/terraform", "state": "all", "query": "instance_type"}, "%s")
 `+"```"+`
 `, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName)
 	case "incidents":
@@ -1003,7 +1054,7 @@ func extractToolDetails(tool database.ToolInstance) string {
 		if u, ok := tool.Settings["gitea_url"].(string); ok && strings.TrimSpace(u) != "" {
 			fmt.Fprintf(&details, "Instance: %s (pr_url links must point here)\n", strings.TrimRight(strings.TrimSpace(u), "/"))
 		}
-		if repos := giteaAllowedRepos(tool.Settings["gitea_allowed_repos"]); len(repos) > 0 {
+		if repos := forgeAllowedRepos(tool.Settings["gitea_allowed_repos"]); len(repos) > 0 {
 			fmt.Fprintf(&details, "Allowed repositories (others are refused): %s\n", quotePatterns(repos))
 		}
 		if allow, ok := tool.Settings["gitea_allow_comments"].(bool); ok && allow {
@@ -1011,16 +1062,92 @@ func extractToolDetails(tool database.ToolInstance) string {
 		} else {
 			details.WriteString("Comments: disabled (read-only; give the review in your answer)\n")
 		}
+		if targets := giteaMergeTargets(tool.Settings["gitea_merge_targets"]); len(targets) > 0 {
+			fmt.Fprintf(&details, "Merge: allowed only into %s (merge_pull_request; every other repository or branch is refused)\n", quotePatterns(targets))
+		} else {
+			details.WriteString("Merge: disabled\n")
+		}
+		return details.String()
+	case "github":
+		var details strings.Builder
+		instance := "https://github.com"
+		if u, ok := tool.Settings["github_url"].(string); ok && strings.TrimSpace(u) != "" {
+			instance = strings.TrimSuffix(strings.TrimRight(strings.TrimSpace(u), "/"), "/api/v3")
+		}
+		fmt.Fprintf(&details, "Instance: %s (pr_url links must point here)\n", instance)
+		if repos := forgeAllowedRepos(tool.Settings["github_allowed_repos"]); len(repos) > 0 {
+			fmt.Fprintf(&details, "Allowed repositories (others are refused): %s\n", quotePatterns(repos))
+		}
+		if allow, ok := tool.Settings["github_allow_comments"].(bool); ok && allow {
+			details.WriteString("Comments: allowed (create_pull_request_comment)\n")
+		} else {
+			details.WriteString("Comments: disabled (read-only; give the review in your answer)\n")
+		}
+		return details.String()
+	case "google_drive":
+		var details strings.Builder
+		if email := googleServiceAccountEmail(tool.Settings["gdrive_service_account_json"]); email != "" {
+			fmt.Fprintf(&details, "Service account: %s (a file must be shared with this email; Editor for writes)\n", email)
+		}
+		if u, ok := tool.Settings["gdrive_impersonate_user"].(string); ok && strings.TrimSpace(u) != "" {
+			fmt.Fprintf(&details, "Acts as: %s (domain-wide delegation)\n", strings.TrimSpace(u))
+		}
+		if allow, ok := tool.Settings["gdrive_allow_writes"].(bool); ok && allow {
+			details.WriteString("Writes: allowed (sheets_append_rows, sheets_update_values)\n")
+		} else {
+			details.WriteString("Writes: disabled (read-only; give the data in your answer)\n")
+		}
 		return details.String()
 	}
 
 	return ""
 }
 
-// giteaAllowedRepos reads gitea_allowed_repos like ParseAllowedRepos in the
-// gateway: one entry per line (or comma/space separated, "#" comments), or a
+// googleServiceAccountEmail returns client_email of a service-account JSON
+// key, or "" (the email is not secret; the private key is never read here).
+func googleServiceAccountEmail(v interface{}) string {
+	s, ok := v.(string)
+	if !ok || strings.TrimSpace(s) == "" {
+		return ""
+	}
+	var key struct {
+		ClientEmail string `json:"client_email"`
+	}
+	if json.Unmarshal([]byte(s), &key) != nil {
+		return ""
+	}
+	return strings.TrimSpace(key.ClientEmail)
+}
+
+// giteaMergeTargets returns the owner/repo:branch part of each
+// gitea_merge_targets line, for the prompt (globs are enforced by the gateway).
+func giteaMergeTargets(v interface{}) []string {
+	var lines []string
+	switch t := v.(type) {
+	case string:
+		lines = strings.Split(t, "\n")
+	case []interface{}:
+		for _, item := range t {
+			if s, ok := item.(string); ok {
+				lines = append(lines, s)
+			}
+		}
+	}
+	var out []string
+	for _, line := range lines {
+		// "#" starts a comment only at the start of a word, like the
+		// gateway's targetFields: Git allows "#" in branch names.
+		if f := strings.Fields(line); len(f) > 0 && !strings.HasPrefix(f[0], "#") && strings.Contains(f[0], ":") {
+			out = append(out, f[0])
+		}
+	}
+	return out
+}
+
+// forgeAllowedRepos reads gitea_allowed_repos / github_allowed_repos like
+// forge.ParseAllowedRepos in the gateway: one entry per line (or comma/space separated, "#" comments), or a
 // JSON array.
-func giteaAllowedRepos(v interface{}) []string {
+func forgeAllowedRepos(v interface{}) []string {
 	var raw []string
 	switch t := v.(type) {
 	case string:

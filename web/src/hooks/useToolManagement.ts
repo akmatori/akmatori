@@ -70,7 +70,8 @@ export function useToolManagement(scope?: PartScope) {
       tool_type_id: tool.tool_type_id,
       name: tool.name,
       logical_name: tool.logical_name || '',
-      settings: tool.settings,
+      // A tool created without settings comes back with null.
+      settings: (tool.settings as Record<string, unknown> | null) ?? {},
       enabled: tool.enabled,
     });
     setIsCreating(false);
@@ -86,12 +87,24 @@ export function useToolManagement(scope?: PartScope) {
       }
 
       if (isCreating) {
+        if (!formData.tool_type_id) {
+          setError('Choose a tool type');
+          return;
+        }
         const created = await toolsApi.create({
           tool_type_id: formData.tool_type_id,
           name: formData.name,
           settings: formData.settings,
           connector_uuid: scope?.connectorUUID || undefined,
         });
+        if (scope && !onCreated) {
+          // Inside an existing connector: open the new tool at once, so a
+          // failed reload does not show "No tool yet" again.
+          handleEdit(created);
+          loadData();
+          onChange?.();
+          return;
+        }
         onCreated?.(created.id);
       } else if (editingTool) {
         const cleanSettings = { ...formData.settings };
@@ -100,12 +113,20 @@ export function useToolManagement(scope?: PartScope) {
         // If the user renamed the tool, send empty logical_name so the backend
         // re-derives it from the new name. Otherwise preserve the existing slug.
         const nameChanged = formData.name !== editingTool.name;
-        await toolsApi.update(editingTool.id, {
+        const updated = await toolsApi.update(editingTool.id, {
           name: formData.name,
           logical_name: nameChanged ? '' : (formData.logical_name || ''),
           settings: cleanSettings,
           enabled: formData.enabled,
         });
+        if (scope) {
+          // A connector holds one tool and shows its form all the time:
+          // keep it open with the stored (masked) values.
+          handleEdit(updated);
+          loadData();
+          onChange?.();
+          return;
+        }
       }
 
       setIsCreating(false);
@@ -116,7 +137,7 @@ export function useToolManagement(scope?: PartScope) {
     } catch (err) {
       setError(getErrorMessage(err, 'Failed to save tool'));
     }
-  }, [formData, isCreating, editingTool, loadData, scope?.connectorUUID, onChange, onCreated]);
+  }, [formData, isCreating, editingTool, loadData, scope, onChange, onCreated, handleEdit]);
 
   const handleDelete = useCallback(async (id: number) => {
     if (!confirm('Are you sure you want to delete this tool instance?')) return;
