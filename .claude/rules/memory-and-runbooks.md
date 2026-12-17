@@ -167,10 +167,11 @@ mirror is removed.
   lists the memories an incident's runs used, newest use first. Corroboration is only a hint:
   `incident_count` (`findWithIncidentCounts`, computed on `GetMemory` / `ListMemories` in the same
   statement as the row, not stored) = distinct incidents with a `get` or `cited` use, a merged
-  incident counted as its final survivor (the whole `merged_into_uuid` chain; retention moves the
-  uses and redirects of a deleted merged incident to its survivor, `handOverToSurvivor`); it never
-  changes `evidence` and is not shown to the agent. Retirement is Dreaming's job
-  (the prompt: unverified agent memories unused for 90 days, not created in the last 90 days,
+  incident counted as its final survivor (the whole `merged_into_uuid` chain; when retention
+  deletes a merged incident, `handOverToSurvivor` moves its redirects to the survivor and sets
+  `memory_uses.survivor_uuid`, read by the count only; `incident_uuid` stays the run's own incident,
+  so `used_in_incident` does not change); it never changes `evidence` and is not shown to the
+  agent. Retirement is Dreaming's job (the prompt: unverified agent memories unused for 90 days, not created in the last 90 days,
   never confirmed/operator); no code deletes for lack of use. UI: `usageLabel` on the list and
   detail, "memories the runs used" on the incident Memory section
 - Dreaming (`dreamingCronPrompt`) carries the evidence rules: a merged memory takes the LOWEST

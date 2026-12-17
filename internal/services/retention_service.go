@@ -197,9 +197,11 @@ func noteSourceIncidentDeleted(tx *gorm.DB, incidentUUID string) error {
 }
 
 // handOverToSurvivor keeps the merge redirect of incidentUUID alive after its
-// row is deleted: its memory uses and the incidents merged into it move to
-// its survivor, so a memory's incident count does not rise. The pointer is
-// read here, not from the caller's list: an earlier delete can have moved it.
+// row is deleted: the incidents merged into it move to its survivor, and the
+// memory uses counted as it get the survivor in survivor_uuid, so a memory's
+// incident count does not rise. incident_uuid of a use stays: it says which
+// incident's runs used the memory. The pointer is read here, not from the
+// caller's list: an earlier delete can have moved it.
 // Not a merged incident: nothing to do.
 func handOverToSurvivor(tx *gorm.DB, incidentUUID string) error {
 	var inc database.Incident
@@ -217,8 +219,8 @@ func handOverToSurvivor(tx *gorm.DB, incidentUUID string) error {
 	if !tx.Migrator().HasTable(&database.MemoryUse{}) {
 		return nil
 	}
-	return tx.Model(&database.MemoryUse{}).Where("incident_uuid = ?", incidentUUID).
-		UpdateColumn("incident_uuid", inc.MergedIntoUUID).Error
+	return tx.Model(&database.MemoryUse{}).Where("incident_uuid = ? OR survivor_uuid = ?", incidentUUID, incidentUUID).
+		UpdateColumn("survivor_uuid", inc.MergedIntoUUID).Error
 }
 
 // clearRunWork empties the payload columns of the runs selected by q. The

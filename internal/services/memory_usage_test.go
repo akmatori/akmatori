@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -234,6 +235,73 @@ func TestMemoryIncidentCount_MergeChain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRetention_KeepsUsedInIncident: deleting merged incidents keeps the
+// incident count and does not list their memories, read or only found by
+// search, as used by the survivor's runs.
+func TestRetention_KeepsUsedInIncident(t *testing.T) {
+	db, mem := usageTestDB(t)
+	if err := db.AutoMigrate(&database.AgentRun{}, &database.Alert{}, &database.Event{}, &database.RetentionSettings{}); err != nil {
+		t.Fatal(err)
+	}
+	db.Create(&database.RetentionSettings{Enabled: true, RetentionDays: 30, CleanupIntervalHours: 6})
+	recent, old := time.Now(), time.Now().AddDate(0, 0, -60)
+	for _, inc := range []database.Incident{
+		{UUID: "inc-c", Status: database.IncidentStatusClosed, ResolvedAt: &recent},
+		{UUID: "inc-b", Status: database.IncidentStatusMerged, MergedIntoUUID: "inc-c", ResolvedAt: &old},
+		{UUID: "inc-a", Status: database.IncidentStatusMerged, MergedIntoUUID: "inc-b", ResolvedAt: &old},
+	} {
+		if err := db.Create(&inc).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, u := range []struct{ name, incident, kind string }{
+		{"shared", "inc-a", database.MemoryUseGet},
+		{"shared", "inc-c", database.MemoryUseGet},
+		{"child-read", "inc-a", database.MemoryUseGet},
+		{"child-read", "inc-b", database.MemoryUseCited},
+		{"child-search", "inc-a", database.MemoryUseSearch},
+	} {
+		m := database.Memory{Scope: "global", Name: u.name, Type: "fact", Description: "d", Body: "b"}
+		if err := db.Where("name = ?", u.name).FirstOrCreate(&m).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := RecordMemoryUses(db, []uint{m.ID}, "run-"+u.incident, u.incident, u.kind, recent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// As the gateway inserts: its model has no survivor_uuid column.
+	db.Exec("UPDATE memory_uses SET survivor_uuid = NULL")
+
+	check := func(when string) {
+		t.Helper()
+		for incident, want := range map[string]string{
+			"":      "child-read=1 child-search=0 shared=1",
+			"inc-a": "child-read=1 child-search=0 shared=1",
+			"inc-b": "child-read=1",
+			"inc-c": "shared=1",
+		} {
+			list, err := mem.ListMemories(MemoryFilter{UsedInIncident: incident})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := make([]string, 0, len(list))
+			for _, m := range list {
+				got = append(got, fmt.Sprintf("%s=%d", m.Name, m.IncidentCount))
+			}
+			sort.Strings(got)
+			if s := strings.Join(got, " "); s != want {
+				t.Errorf("%s: used in %q: %q, want %q", when, incident, s, want)
+			}
+		}
+	}
+	check("before retention")
+	res, err := NewRetentionService(t.TempDir(), db).RunCleanup()
+	if err != nil || len(res.Errors) > 0 || res.ExpiredIncidentsDeleted != 2 {
+		t.Fatalf("cleanup: %+v %v", res, err)
+	}
+	check("after retention")
 }
 
 // TestMemoryIncidentCount_OneSnapshot: a use recorded right after the

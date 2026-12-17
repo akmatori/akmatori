@@ -141,10 +141,11 @@ func RecordMemoryUses(db *gorm.DB, ids []uint, runID, incidentUUID, kind string,
 // incidentCountSQL counts, for the outer memories row, the distinct incidents
 // whose runs read it in full or cited it. A search hit is not a use. Every
 // merged_into_uuid redirect is followed to the final survivor (a survivor can
-// be merged later), so one outage does not count twice; UNION drops
+// be merged later), so one outage does not count twice; survivor_uuid replaces
+// the redirect of a merged incident that retention deleted. UNION drops
 // duplicates, so the recursion also ends on a corrupted, cyclic chain.
 const incidentCountSQL = `WITH RECURSIVE chain(uuid) AS (
-	SELECT mu.incident_uuid FROM memory_uses mu
+	SELECT COALESCE(NULLIF(mu.survivor_uuid, ''), mu.incident_uuid) FROM memory_uses mu
 	WHERE mu.memory_id = memories.id AND mu.kind IN ? AND mu.incident_uuid <> ''
 	UNION
 	SELECT i.merged_into_uuid FROM chain c JOIN incidents i ON i.uuid = c.uuid
