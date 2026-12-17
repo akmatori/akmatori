@@ -40,7 +40,7 @@ func usageTestDB(t *testing.T) (*gorm.DB, *MemoryService) {
 	sqlDB, _ := db.DB()
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = sqlDB.Close() })
-	if err := db.AutoMigrate(&database.Memory{}, &database.MemoryUse{}, &database.GeneralSettings{}); err != nil {
+	if err := db.AutoMigrate(&database.Memory{}, &database.MemoryUse{}, &database.Incident{}, &database.GeneralSettings{}); err != nil {
 		t.Fatal(err)
 	}
 	orig := database.DB
@@ -109,6 +109,66 @@ func TestRecordCitedMemories(t *testing.T) {
 	db.Model(&database.MemoryUse{}).Where("memory_id = ?", port.ID).Count(&left)
 	if left != 0 {
 		t.Errorf("uses left after delete: %d", left)
+	}
+}
+
+// TestMemoryIncidentCount: distinct incidents that read or cited the memory;
+// search hits and request runs do not count, a merged incident counts as its
+// survivor, a deleted incident still counts, and the grade does not move.
+func TestMemoryIncidentCount(t *testing.T) {
+	db, mem := usageTestDB(t)
+	used := database.Memory{Scope: "global", Name: "gap", Type: "fact", Description: "d", Body: "b", Evidence: MemoryEvidenceUnverified, Claim: MemoryClaimCausal}
+	searched := database.Memory{Scope: "global", Name: "port", Type: "fact", Description: "d", Body: "b"}
+	db.Create(&used)
+	db.Create(&searched)
+	for _, inc := range []database.Incident{
+		{UUID: "inc-1", Status: database.IncidentStatusClosed},
+		{UUID: "inc-2", Status: database.IncidentStatusClosed},
+		{UUID: "inc-child", Status: database.IncidentStatusMerged, MergedIntoUUID: "inc-1"},
+	} {
+		if err := db.Create(&inc).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, u := range []struct{ run, incident, kind string }{
+		{"run-1", "inc-1", database.MemoryUseGet},
+		{"run-1", "inc-1", database.MemoryUseCited},
+		{"run-2", "inc-1", database.MemoryUseGet},
+		{"run-3", "inc-child", database.MemoryUseGet},
+		{"run-4", "inc-2", database.MemoryUseCited},
+		{"run-5", "inc-deleted", database.MemoryUseGet},
+		{"run-6", "inc-search", database.MemoryUseSearch},
+		{"run-7", "", database.MemoryUseGet},
+	} {
+		if err := RecordMemoryUses(db, []uint{used.ID}, u.run, u.incident, u.kind, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RecordMemoryUses(db, []uint{searched.ID}, "run-1", "inc-1", database.MemoryUseSearch, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := mem.GetMemory(used.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.IncidentCount != 3 {
+		t.Errorf("get: incident count %d, want 3", got.IncidentCount)
+	}
+	if got.Evidence != MemoryEvidenceUnverified {
+		t.Errorf("repeated use changed the grade to %q", got.Evidence)
+	}
+	want := map[string]int{"gap": 3, "port": 0}
+	for _, f := range []MemoryFilter{{}, {UsedInIncident: "inc-1"}} {
+		list, err := mem.ListMemories(f)
+		if err != nil || len(list) != 2 {
+			t.Fatalf("list %+v: %d %v", f, len(list), err)
+		}
+		for _, m := range list {
+			if m.IncidentCount != want[m.Name] {
+				t.Errorf("list %+v: %s incident count %d, want %d", f, m.Name, m.IncidentCount, want[m.Name])
+			}
+		}
 	}
 }
 

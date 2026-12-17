@@ -87,6 +87,13 @@ components:
           type: string
           format: date-time
           nullable: true
+        incident_count:
+          type: integer
+          readOnly: true
+          description: >-
+            Number of incidents whose runs read the memory in full or cited it; a merged incident
+            counts as its survivor. Only a hint, it never changes evidence. Returned by the list and
+            get endpoints; absent when zero and in create and update responses.
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 

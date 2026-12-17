@@ -96,4 +96,8 @@ describe('usageLabel', () => {
     expect(usageLabel({ use_count: 5, last_used_at: 'x' }, ago)).toBe('used 5×, 2h ago');
     expect(usageLabel({ use_count: 0, last_used_at: 'x' }, ago)).toBe('seen in search, 2h ago');
   });
+  it('says in how many incidents', () => {
+    expect(usageLabel({ use_count: 1, last_used_at: 'x', incident_count: 1 }, ago)).toBe('used once in 1 incident, 2h ago');
+    expect(usageLabel({ use_count: 5, last_used_at: 'x', incident_count: 3 }, ago)).toBe('used 5× in 3 incidents, 2h ago');
+  });
 });

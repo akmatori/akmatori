@@ -138,6 +138,42 @@ func RecordMemoryUses(db *gorm.DB, ids []uint, runID, incidentUUID, kind string,
 	})
 }
 
+// attachIncidentCounts sets IncidentCount on each memory: the distinct
+// incidents whose runs read it in full or cited it. A search hit is not a
+// use, and a merged incident counts as its survivor, so one outage does not
+// count twice. The number is only a hint: a cause that repeats is still
+// unproven, so nothing here touches the evidence grade. Best effort: on a
+// failure the memories are returned without the hint.
+func (s *MemoryService) attachIncidentCounts(memories []database.Memory) {
+	if len(memories) == 0 {
+		return
+	}
+	ids := make([]uint, 0, len(memories))
+	for _, m := range memories {
+		ids = append(ids, m.ID)
+	}
+	var rows []struct {
+		MemoryID  uint
+		Incidents int
+	}
+	if err := s.db.Table("memory_uses AS u").
+		Select("u.memory_id, COUNT(DISTINCT COALESCE(NULLIF(i.merged_into_uuid, ''), u.incident_uuid)) AS incidents").
+		Joins("LEFT JOIN incidents i ON i.uuid = u.incident_uuid").
+		Where("u.memory_id IN ? AND u.kind IN ? AND u.incident_uuid <> ''", ids,
+			[]string{database.MemoryUseGet, database.MemoryUseCited}).
+		Group("u.memory_id").Scan(&rows).Error; err != nil {
+		slog.Warn("memory usage: count incidents", "err", err)
+		return
+	}
+	counts := make(map[uint]int, len(rows))
+	for _, r := range rows {
+		counts[r.MemoryID] = r.Incidents
+	}
+	for i := range memories {
+		memories[i].IncidentCount = counts[memories[i].ID]
+	}
+}
+
 // manifestRank is the manifest order key: the later of the last use and the
 // last update, so a new memory is visible at once and a used memory stays
 // in the cap.

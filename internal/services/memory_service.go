@@ -221,7 +221,9 @@ func (s *MemoryService) GetMemory(id uint) (*database.Memory, error) {
 	if err := s.db.First(&m, id).Error; err != nil {
 		return nil, errMemoryNotFound
 	}
-	return &m, nil
+	one := []database.Memory{m}
+	s.attachIncidentCounts(one)
+	return &one[0], nil
 }
 
 // ListMemoriesByScope returns all memories in a scope ordered by created_at desc.
@@ -282,6 +284,7 @@ func (s *MemoryService) ListMemories(f MemoryFilter) ([]database.Memory, error) 
 	if err := q.Find(&memories).Error; err != nil {
 		return nil, fmt.Errorf("failed to list memories: %w", err)
 	}
+	s.attachIncidentCounts(memories)
 	return memories, nil
 }
 

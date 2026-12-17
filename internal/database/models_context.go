@@ -81,8 +81,12 @@ type Memory struct {
 	// UpdatedAt, so what runs use stays in the cap.
 	UseCount   int        `gorm:"not null;default:0" json:"use_count"`
 	LastUsedAt *time.Time `gorm:"index" json:"last_used_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	// IncidentCount is the number of incidents whose runs read or cited the
+	// memory. Not a column: GetMemory and ListMemories compute it from
+	// memory_uses. A hint for the operator; it never changes Evidence.
+	IncidentCount int       `gorm:"-" json:"incident_count,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 func (Memory) TableName() string {
