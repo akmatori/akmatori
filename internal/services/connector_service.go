@@ -57,7 +57,7 @@ type ConnectorService struct {
 	// delete, prune, reconcile). Without it a move could land between a
 	// delete's snapshot and its part deletes, or a prune could delete the
 	// target of a move in flight. The API runs as one process.
-	mu sync.Mutex
+	mu        sync.Mutex
 	db        *gorm.DB
 	deps      ConnectorDeps
 	mcpStatus MCPStatusFetcher

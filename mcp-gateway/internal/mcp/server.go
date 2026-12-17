@@ -28,6 +28,12 @@ type ToolDiscoverer interface {
 // InstanceLookup provides instance information for tool discovery responses.
 type InstanceLookup func(toolType string) []ToolDetailInstance
 
+// RunAllowlistSource resolves the tool allowlist of an agent run. It must
+// fail closed: any lookup it cannot confirm returns a non-nil empty slice.
+type RunAllowlistSource interface {
+	RunAllowlist(ctx context.Context, runID, scopeID string) []auth.AllowlistEntry
+}
+
 // Server represents an MCP server
 type Server struct {
 	name           string
@@ -39,6 +45,7 @@ type Server struct {
 	discoverer     ToolDiscoverer
 	instanceLookup InstanceLookup
 	authorizer     *auth.Authorizer
+	runAllowlists  RunAllowlistSource
 }
 
 // NewServer creates a new MCP server
@@ -68,6 +75,49 @@ func (s *Server) SetInstanceLookup(fn InstanceLookup) {
 // SetAuthorizer sets the authorizer used to enforce per-incident tool allowlists.
 func (s *Server) SetAuthorizer(a *auth.Authorizer) {
 	s.authorizer = a
+}
+
+// SetRunAllowlists makes every tool request authorize against the allowlist
+// the API stored on the agent run (X-Run-ID), and stops trusting the
+// X-Tool-Allowlist header. A request without a running run of its scope gets
+// no tools.
+func (s *Server) SetRunAllowlists(src RunAllowlistSource) {
+	s.runAllowlists = src
+}
+
+// allowlistFor returns the allowlist that governs a request and whether one
+// is enforced. With a run allowlist source the answer is never nil, so a
+// request with no run, no scope or an unknown run is rejected. Without one
+// (tests, legacy wiring) the per-incident header allowlist applies, and no
+// allowlist means no filtering.
+func (s *Server) allowlistFor(ctx context.Context, incidentID string) ([]auth.AllowlistEntry, bool) {
+	if s.runAllowlists != nil {
+		return s.runAllowlists.RunAllowlist(ctx, RunIDFromContext(ctx), incidentID), true
+	}
+	if s.authorizer != nil && incidentID != "" {
+		return s.authorizer.GetAllowlist(incidentID), true
+	}
+	return nil, false
+}
+
+// registerHeaderAllowlist stores the X-Tool-Allowlist header of the legacy
+// wiring. With a run allowlist source the header is ignored.
+func (s *Server) registerHeaderAllowlist(r *http.Request, incidentID string) {
+	if s.runAllowlists != nil || s.authorizer == nil || incidentID == "" {
+		return
+	}
+	allowlistHeader := r.Header.Get("X-Tool-Allowlist")
+	if allowlistHeader == "" {
+		return
+	}
+	var entries []auth.AllowlistEntry
+	if err := json.Unmarshal([]byte(allowlistHeader), &entries); err != nil {
+		s.logger.Printf("WARN: malformed X-Tool-Allowlist header for incident %s: %v", incidentID, err)
+	} else if entries == nil {
+		s.logger.Printf("WARN: null X-Tool-Allowlist header for incident %s, ignoring", incidentID)
+	} else {
+		s.authorizer.SetAllowlist(incidentID, entries)
+	}
 }
 
 // Tools returns the tools map for external read access.
@@ -112,19 +162,7 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse and register tool allowlist from header (sent per-request by agent worker)
-	if s.authorizer != nil && incidentID != "" {
-		if allowlistHeader := r.Header.Get("X-Tool-Allowlist"); allowlistHeader != "" {
-			var entries []auth.AllowlistEntry
-			if err := json.Unmarshal([]byte(allowlistHeader), &entries); err != nil {
-				s.logger.Printf("WARN: malformed X-Tool-Allowlist header for incident %s: %v", incidentID, err)
-			} else if entries == nil {
-				s.logger.Printf("WARN: null X-Tool-Allowlist header for incident %s, ignoring", incidentID)
-			} else {
-				s.authorizer.SetAllowlist(incidentID, entries)
-			}
-		}
-	}
+	s.registerHeaderAllowlist(r, incidentID)
 
 	// Handle regular HTTP POST for JSON-RPC
 	if r.Method != http.MethodPost {
@@ -152,19 +190,7 @@ func (s *Server) HandleHTTP(w http.ResponseWriter, r *http.Request) {
 
 // handleSSE handles Server-Sent Events connection for MCP
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request, incidentID string) {
-	// Parse and register tool allowlist from header (same as HTTP POST path)
-	if s.authorizer != nil && incidentID != "" {
-		if allowlistHeader := r.Header.Get("X-Tool-Allowlist"); allowlistHeader != "" {
-			var entries []auth.AllowlistEntry
-			if err := json.Unmarshal([]byte(allowlistHeader), &entries); err != nil {
-				s.logger.Printf("WARN: malformed X-Tool-Allowlist header for incident %s: %v", incidentID, err)
-			} else if entries == nil {
-				s.logger.Printf("WARN: null X-Tool-Allowlist header for incident %s, ignoring", incidentID)
-			} else {
-				s.authorizer.SetAllowlist(incidentID, entries)
-			}
-		}
-	}
+	s.registerHeaderAllowlist(r, incidentID)
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -213,15 +239,15 @@ func (s *Server) handleRequest(ctx context.Context, req *Request, incidentID str
 		// Notification, no response needed
 		return Response{}
 	case "tools/list":
-		return s.handleListTools(req, incidentID)
+		return s.handleListTools(ctx, req, incidentID)
 	case "tools/call":
 		return s.handleCallTool(ctx, req, incidentID)
 	case "tools/list_by_type":
-		return s.handleListToolsByType(req, incidentID)
+		return s.handleListToolsByType(ctx, req, incidentID)
 	case "tools/detail":
-		return s.handleGetToolDetail(req, incidentID)
+		return s.handleGetToolDetail(ctx, req, incidentID)
 	case "tools/list_types":
-		return s.handleListToolTypes(req, incidentID)
+		return s.handleListToolTypes(ctx, req, incidentID)
 	case "ping":
 		return NewResponse(req.ID, map[string]interface{}{})
 	default:
@@ -248,12 +274,10 @@ func (s *Server) handleInitialize(req *Request) Response {
 
 // handleListTools handles the tools/list request. When an allowlist is active
 // for the incident, only tools whose type (namespace) appears in it are listed.
-func (s *Server) handleListTools(req *Request, incidentID string) Response {
+func (s *Server) handleListTools(ctx context.Context, req *Request, incidentID string) Response {
 	var authorizedTypes map[string]bool
-	if s.authorizer != nil && incidentID != "" {
-		if allowlist := s.authorizer.GetAllowlist(incidentID); allowlist != nil {
-			authorizedTypes = allowlistTypes(allowlist)
-		}
+	if allowlist, ok := s.allowlistFor(ctx, incidentID); ok && allowlist != nil {
+		authorizedTypes = allowlistTypes(allowlist)
 	}
 
 	s.mu.RLock()
@@ -301,19 +325,17 @@ func (s *Server) handleCallTool(ctx context.Context, req *Request, incidentID st
 	// Enforce tool allowlist authorization. Every tool type is checked,
 	// including MCP proxy tools: their tool type is the server's namespace
 	// prefix, which the API binds to skills through a shadow tool instance.
-	if s.authorizer != nil && incidentID != "" {
+	// Snapshot the allowlist once to avoid TOCTOU races: another request
+	// could replace it between authorization and the logical_name injection
+	// below.
+	if entries, enforced := s.allowlistFor(ctx, incidentID); enforced {
 		toolType, _ := ParseToolName(params.Name)
 		instanceID := extractInstanceIDFromArgs(params.Arguments)
 		logicalName := extractLogicalNameFromArgs(params.Arguments)
 
-		// Snapshot the allowlist once to avoid TOCTOU races: another
-		// request for the same incident could replace the allowlist
-		// between authorization and the logical_name injection below.
-		entries := s.authorizer.GetAllowlist(incidentID)
-
 		if !auth.IsAuthorizedFromEntries(entries, toolType, instanceID, logicalName) {
 			return NewErrorResponse(req.ID, InvalidRequest,
-				fmt.Sprintf("Unauthorized: incident %s is not authorized to use tool %s", incidentID, params.Name),
+				fmt.Sprintf("Unauthorized: this run is not authorized to use tool %s (incident %q)", params.Name, incidentID),
 				nil)
 		}
 
@@ -391,7 +413,7 @@ func (s *Server) handleCallTool(ctx context.Context, req *Request, incidentID st
 }
 
 // handleListToolsByType handles the tools/list_by_type request
-func (s *Server) handleListToolsByType(req *Request, incidentID string) Response {
+func (s *Server) handleListToolsByType(ctx context.Context, req *Request, incidentID string) Response {
 	if s.discoverer == nil {
 		return NewErrorResponse(req.ID, InternalError, "Tool discovery not configured", nil)
 	}
@@ -424,11 +446,9 @@ func (s *Server) handleListToolsByType(req *Request, incidentID string) Response
 	}
 
 	// Filter by allowlist: only include tools with at least one authorized instance
-	if s.authorizer != nil && incidentID != "" {
-		allowlist := s.authorizer.GetAllowlist(incidentID)
-		if allowlist != nil {
-			results = filterToolsByAllowlist(results, allowlist)
-		}
+	allowlist, enforced := s.allowlistFor(ctx, incidentID)
+	if enforced && allowlist != nil {
+		results = filterToolsByAllowlist(results, allowlist)
 	}
 
 	if results == nil {
@@ -440,11 +460,8 @@ func (s *Server) handleListToolsByType(req *Request, incidentID string) Response
 	if len(results) == 0 {
 		availableTypes := s.discoverer.GetAvailableToolTypes()
 		// Filter by allowlist if present
-		if s.authorizer != nil && incidentID != "" {
-			allowlist := s.authorizer.GetAllowlist(incidentID)
-			if allowlist != nil {
-				availableTypes = filterTypesByAllowlist(availableTypes, allowlist)
-			}
+		if enforced && allowlist != nil {
+			availableTypes = filterTypesByAllowlist(availableTypes, allowlist)
 		}
 		if len(availableTypes) > 0 {
 			hint = fmt.Sprintf("No tools found for type '%s'. Available tool types: %s",
@@ -458,7 +475,7 @@ func (s *Server) handleListToolsByType(req *Request, incidentID string) Response
 }
 
 // handleGetToolDetail handles the tools/detail request
-func (s *Server) handleGetToolDetail(req *Request, incidentID string) Response {
+func (s *Server) handleGetToolDetail(ctx context.Context, req *Request, incidentID string) Response {
 	if s.discoverer == nil {
 		return NewErrorResponse(req.ID, InternalError, "Tool discovery not configured", nil)
 	}
@@ -477,36 +494,37 @@ func (s *Server) handleGetToolDetail(req *Request, incidentID string) Response {
 		return NewErrorResponse(req.ID, MethodNotFound, fmt.Sprintf("Tool not found: %s", params.ToolName), nil)
 	}
 
+	// A tool type outside the allowlist answers like an unknown tool, so its
+	// schema is not disclosed.
+	allowlist, enforced := s.allowlistFor(ctx, incidentID)
+	if enforced && allowlist != nil && !allowlistTypes(allowlist)[detail.ToolType] {
+		return NewErrorResponse(req.ID, MethodNotFound, fmt.Sprintf("Tool not found: %s", params.ToolName), nil)
+	}
+
 	// Populate instances if lookup is available
 	if s.instanceLookup != nil {
 		detail.Instances = s.instanceLookup(detail.ToolType)
 	}
 
 	// Filter instances by allowlist
-	if s.authorizer != nil && incidentID != "" {
-		allowlist := s.authorizer.GetAllowlist(incidentID)
-		if allowlist != nil {
-			detail.Instances = filterInstancesByAllowlist(detail.Instances, detail.ToolType, allowlist)
-		}
+	if enforced && allowlist != nil {
+		detail.Instances = filterInstancesByAllowlist(detail.Instances, detail.ToolType, allowlist)
 	}
 
 	return NewResponse(req.ID, detail)
 }
 
 // handleListToolTypes handles the tools/list_types request
-func (s *Server) handleListToolTypes(req *Request, incidentID string) Response {
+func (s *Server) handleListToolTypes(ctx context.Context, req *Request, incidentID string) Response {
 	if s.discoverer == nil {
 		return NewErrorResponse(req.ID, InternalError, "Tool discovery not configured", nil)
 	}
 
 	types := s.discoverer.GetAvailableToolTypes()
 
-	// Filter by allowlist if authorizer and incident ID are present
-	if s.authorizer != nil && incidentID != "" {
-		allowlist := s.authorizer.GetAllowlist(incidentID)
-		if allowlist != nil {
-			types = filterTypesByAllowlist(types, allowlist)
-		}
+	// Filter by allowlist when one is enforced
+	if allowlist, enforced := s.allowlistFor(ctx, incidentID); enforced && allowlist != nil {
+		types = filterTypesByAllowlist(types, allowlist)
 	}
 
 	if types == nil {

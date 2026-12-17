@@ -2,9 +2,11 @@ import { describe, it, expect } from "vitest";
 import {
   PrimaryCircuitBreaker,
   describeLLM,
+  emptyStopFailure,
   isFallbackEligibleError,
   shortError,
 } from "../src/llm-fallback.js";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 
 describe("isFallbackEligibleError", () => {
   it.each([
@@ -33,6 +35,30 @@ describe("isFallbackEligibleError", () => {
     "Execution cancelled",
   ])("rejects %s", (err) => {
     expect(isFallbackEligibleError(err)).toBe(false);
+  });
+});
+
+describe("emptyStopFailure", () => {
+  const msg = (content: unknown[], rawStopReason?: string, stopReason = "stop") =>
+    ({ role: "assistant", content, stopReason, rawStopReason }) as unknown as AssistantMessage;
+  const thinking = [{ type: "thinking", thinking: "…" }];
+
+  it("flags an empty stop with a failure native reason, and the text is fallback-eligible", () => {
+    const err = emptyStopFailure(msg(thinking, "stop.insufficient_system_resource"));
+    expect(err).toBe("OpenRouter returned an empty response (native_finish_reason: insufficient_system_resource)");
+    expect(isFallbackEligibleError(err)).toBe(true);
+    expect(emptyStopFailure(msg([], "stop.OTHER"))).toContain("OTHER");
+  });
+
+  it.each([
+    ["clean native reason", msg(thinking, "stop.end_turn")],
+    ["clean native reason, other case", msg([], "stop.STOP_SEQUENCE")],
+    ["no native reason", msg([], undefined)],
+    ["visible text", msg([{ type: "text", text: "answer" }], "stop.insufficient_system_resource")],
+    ["a tool call", msg([{ type: "toolCall", id: "1", name: "x", arguments: {} }], "stop.OTHER")],
+    ["not a stop", msg([], "length.max_tokens", "length")],
+  ])("ignores %s", (_name, m) => {
+    expect(emptyStopFailure(m)).toBeUndefined();
   });
 });
 

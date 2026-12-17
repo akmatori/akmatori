@@ -32,14 +32,26 @@ func setupOneshotTest(t *testing.T) (*AgentWSHandler, *websocket.Conn, func()) {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&database.ProxySettings{}); err != nil {
-		t.Fatalf("migrate proxy_settings: %v", err)
+	// Each connection has its own in-memory DB: keep exactly one.
+	if sqlDB, err := db.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(1)
+	}
+	// The run table: dispatch stores the run's allowlist before it sends.
+	if err := db.AutoMigrate(&database.ProxySettings{}, &database.Incident{}, &database.AgentRun{}); err != nil {
+		t.Fatalf("migrate: %v", err)
 	}
 	prevDB := database.DB
 	database.DB = db
 
 	handler := NewAgentWSHandler()
-	server := httptest.NewServer(http.HandlerFunc(handler.HandleWebSocket))
+	// server.Close does not wait for a hijacked connection: wait for the
+	// handler itself before database.DB is restored.
+	var serving sync.WaitGroup
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serving.Add(1)
+		defer serving.Done()
+		handler.HandleWebSocket(w, r)
+	}))
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
 	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
@@ -65,6 +77,7 @@ func setupOneshotTest(t *testing.T) (*AgentWSHandler, *websocket.Conn, func()) {
 	cleanup := func() {
 		_ = conn.Close()
 		server.Close()
+		serving.Wait()
 		database.DB = prevDB
 	}
 	return handler, conn, cleanup
