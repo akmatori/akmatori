@@ -567,3 +567,52 @@ func TestHTTPConnector_SSHKeysAsTokenField(t *testing.T) {
 		t.Errorf("clearing stored %v", got.Settings["ssh_keys"])
 	}
 }
+
+// Replay of a startup backfill that overlaps a connector edit in another
+// process: the backfill has read the connector and the tool type when the
+// edit turns the public username field into the token field. The backfill
+// must not write its older schema over that, so the token stays masked.
+func TestEnsureConnectorToolTypes_ConcurrentEditStaysMasked(t *testing.T) {
+	db := setupHTTPConnectorTestDB(t)
+	svc := &HTTPConnectorService{db: db}
+	c := validHTTPConnector()
+	c.AuthConfig = database.JSONB{"method": "basic_auth"}
+	if _, err := svc.CreateHTTPConnector(c); err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	inst := database.ToolInstance{ToolTypeID: findToolType(t, db, c.ToolTypeName).ID, Name: "Billing", LogicalName: "billing",
+		Settings: database.JSONB{"base_url": "https://billing", "username": "tok"}}
+	if err := db.Create(&inst).Error; err != nil {
+		t.Fatalf("create instance: %v", err)
+	}
+
+	// The edit runs right after the backfill's first read of the tool type.
+	armed := false
+	var editErr error
+	const hook = "test:concurrent_connector_edit"
+	if err := db.Callback().Query().After("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if !armed || tx.Statement.Table != "tool_types" {
+			return
+		}
+		armed = false
+		_, editErr = svc.UpdateHTTPConnector(c.ID, map[string]interface{}{"auth_config": bearerAuth("username")})
+	}); err != nil {
+		t.Fatalf("register hook: %v", err)
+	}
+
+	armed = true
+	if err := svc.EnsureConnectorToolTypes(); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	if armed || editErr != nil {
+		t.Fatalf("concurrent edit did not run: armed=%v err=%v", armed, editErr)
+	}
+
+	if v := redactedSetting(t, db, inst.ID, "username"); v != database.ToolSecretMask {
+		t.Errorf("username = %v, want the mask", v)
+	}
+	props, _ := findToolType(t, db, c.ToolTypeName).Schema["properties"].(map[string]interface{})
+	if username, _ := props["username"].(map[string]interface{}); username["secret"] != true {
+		t.Errorf("schema username = %#v, want the newer secret declaration", props["username"])
+	}
+}

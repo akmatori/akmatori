@@ -72,14 +72,39 @@ func connectorToolTypeDescription(c *database.HTTPConnector) string {
 	return "HTTP connector " + c.ToolTypeName
 }
 
+// errToolTypeChanged reports that a tool type row changed between the read
+// and the conditional write of syncConnectorToolType.
+var errToolTypeChanged = errors.New("tool type changed concurrently")
+
+// toolTypeSyncAttempts bounds the retries after errToolTypeChanged.
+const toolTypeSyncAttempts = 5
+
 // ensureConnectorToolType creates or refreshes the tool_types row for a
 // connector. When previousName is set and differs (a rename), the old row is
 // renamed so existing tool instances follow the connector; if a row with the
 // new name already exists, the old row is dropped when no instance uses it.
 // Fields recorded as secret stay secret in the new schema (keepSecretFields);
 // on a rename onto an existing row the secret fields of both rows are kept.
+// A row written by someone else in the meantime is read again and merged.
 func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousName string) error {
+	// The schema is reused across attempts: keepSecretFields only adds
+	// names, so the history merged from a row this transaction already
+	// dropped is not lost.
 	schema := connectorSettingsSchema(c)
+	var err error
+	for attempt := 0; attempt < toolTypeSyncAttempts; attempt++ {
+		if err = syncConnectorToolType(tx, c, previousName, schema); !errors.Is(err, errToolTypeChanged) {
+			return err
+		}
+	}
+	return fmt.Errorf("failed to update tool type %q: %w", c.ToolTypeName, err)
+}
+
+// syncConnectorToolType is one attempt of ensureConnectorToolType. A row is
+// written only if it is still the version that was read (updated_at), so a
+// stale schema never replaces a newer secret declaration; otherwise it
+// returns errToolTypeChanged.
+func syncConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousName string, schema database.JSONB) error {
 	fields := map[string]interface{}{
 		"description": connectorToolTypeDescription(c),
 		"schema":      schema,
@@ -106,8 +131,8 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 			}
 			if !currentExists {
 				fields["name"] = c.ToolTypeName
-				if err := tx.Model(&database.ToolType{}).Where("id = ?", old.ID).Updates(fields).Error; err != nil {
-					return fmt.Errorf("failed to rename tool type %q to %q: %w", previousName, c.ToolTypeName, err)
+				if err := updateToolTypeIfUnchanged(tx, &old, fields); err != nil {
+					return err
 				}
 				return nil
 			}
@@ -121,10 +146,7 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 		if err := keepSecretFields(tx, &current, schema); err != nil {
 			return err
 		}
-		if err := tx.Model(&database.ToolType{}).Where("id = ?", current.ID).Updates(fields).Error; err != nil {
-			return fmt.Errorf("failed to update tool type %q: %w", c.ToolTypeName, err)
-		}
-		return nil
+		return updateToolTypeIfUnchanged(tx, &current, fields)
 	}
 
 	tt := database.ToolType{
@@ -134,6 +156,21 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 	}
 	if err := tx.Create(&tt).Error; err != nil {
 		return fmt.Errorf("failed to create tool type %q: %w", c.ToolTypeName, err)
+	}
+	return nil
+}
+
+// updateToolTypeIfUnchanged writes fields to tt's row only if the row still
+// has the updated_at that was read; else it returns errToolTypeChanged.
+func updateToolTypeIfUnchanged(tx *gorm.DB, tt *database.ToolType, fields map[string]interface{}) error {
+	res := tx.Model(&database.ToolType{}).
+		Where("id = ? AND updated_at = ?", tt.ID, tt.UpdatedAt).
+		Updates(fields)
+	if res.Error != nil {
+		return fmt.Errorf("failed to update tool type %q: %w", tt.Name, res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return errToolTypeChanged
 	}
 	return nil
 }
@@ -219,20 +256,44 @@ func deleteToolTypeIfUnused(tx *gorm.DB, name string) error {
 
 // EnsureConnectorToolTypes backfills tool types for every HTTP connector.
 // Connectors created before tool types were synced have none, so their
-// tools could never resolve credentials. Safe to run on every startup.
+// tools could never resolve credentials. Safe to run on every startup, also
+// while another process edits connectors: when a tool type changes under it,
+// the connector is read again before the next attempt.
 func (s *HTTPConnectorService) EnsureConnectorToolTypes() error {
 	var connectors []database.HTTPConnector
 	if err := s.db.Find(&connectors).Error; err != nil {
 		return fmt.Errorf("failed to list HTTP connectors: %w", err)
 	}
 	for i := range connectors {
-		c := &connectors[i]
-		if isReservedToolNamespace(c.ToolTypeName) {
-			continue
-		}
-		if err := ensureConnectorToolType(s.db, c, ""); err != nil {
+		if err := s.backfillConnectorToolType(&connectors[i]); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// backfillConnectorToolType syncs one connector's tool type for the startup
+// backfill. The connector was read before the tool type; a conflicting write
+// may come from a newer edit of it, so it is read again on conflict.
+func (s *HTTPConnectorService) backfillConnectorToolType(c *database.HTTPConnector) error {
+	for attempt := 0; ; attempt++ {
+		if isReservedToolNamespace(c.ToolTypeName) {
+			return nil
+		}
+		err := syncConnectorToolType(s.db, c, "", connectorSettingsSchema(c))
+		if !errors.Is(err, errToolTypeChanged) {
+			return err
+		}
+		if attempt+1 >= toolTypeSyncAttempts {
+			return fmt.Errorf("failed to update tool type %q: %w", c.ToolTypeName, err)
+		}
+		var fresh database.HTTPConnector
+		if err := s.db.First(&fresh, c.ID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return fmt.Errorf("failed to reload HTTP connector %d: %w", c.ID, err)
+		}
+		*c = fresh
+	}
 }
