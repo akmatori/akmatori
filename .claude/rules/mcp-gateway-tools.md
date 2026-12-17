@@ -167,12 +167,12 @@ instance has an operator policy (`command_policy.go`, `ValidateCommandWithPolicy
 
 ## Pull request review tools: gitea.*, github.*
 
-`tools/gitea` (`registry_gitea.go`) and `tools/github` (`registry_github.go`): the same 7 tools for
-pre-merge review. `tools/forge` holds what does not depend on the forge API: repo / number / pr_url
+`tools/gitea` (`registry_gitea.go`) and `tools/github` (`registry_github.go`): 7 common tools for
+pre-merge review; Gitea also has `list_pull_request_commits` and `merge_pull_request`. `tools/forge` holds what does not depend on the forge API: repo / number / pr_url
 arguments and the allowlist (`forge.Resolver`), `max_bytes`, the per-file diff split (renames match
 the old path too; quoted paths), `RenderDiff` / `RenderFile` (cut at `max_bytes`, default 50000,
-max 200000, with a `[TRUNCATED …]` marker; binary files are not shown). Keep output shapes the same
-in both tools; change shared behaviour in `forge`.
+max 200000, with a `[TRUNCATED …]` marker; binary files are not shown). Keep output shapes of the
+common tools the same; change shared behaviour in `forge`.
 
 - settings `<forge>_url`, `<forge>_token` (secret), `<forge>_allowed_repos` (textarea: `owner/repo`
   or `owner/*` per line; empty = all the token can read), `<forge>_allow_comments` (default off),
@@ -185,6 +185,11 @@ Gitea (Forgejo speaks the same API): `gitea_url` drops a trailing `/api/v1`; `Au
 diff from `pulls/{n}.diff`, files from `/raw/`; listings page by `X-Total-Count` (Gitea may cap the
 page size), at most 20 pages; no proxy and no env proxy; redirects are refused.
 
+- `list_pull_request_commits`: sha, author, committer, first message line; `committer_differs: true`
+  when the accounts (else the emails, else the names) are not the same, a neutral hint (rebase,
+  cherry-pick, web merge). File names only with `include_files` (50 per commit, 1000 per call);
+  a commit has no `files` when the server sends no list (`[]` = an empty commit).
+  `get_pull_request` has `commits` only when the server returns the count (a returned 0 is kept)
 - `merge_pull_request` (`gitea/merge.go`) is off while `gitea_merge_targets` is empty; it re-reads the
   setting from the DB on every call. A target line is `owner/repo:branch [glob ...] [!glob ...]`
   (`**` crosses directories and matches newlines; globs are anchored at the repo root and read as
