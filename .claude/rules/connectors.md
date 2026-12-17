@@ -57,12 +57,17 @@ point at it through a nullable `connector_id`: `tool_instances`, `alert_source_i
 - tool settings in API responses are masked by the tool type (`toolSecretPolicy` in
   `tool_secrets.go`): built-in types store no schema and use the fixed key lists (+ legacy
   `ssh_private_key`); a type with a stored schema (HTTP connectors) shows only the fields its
-  schema declares public, so a field left behind by an auth change stays masked. `ssh_keys` is the
-  managed key list only for types without a schema (`ManagesSSHKeys`); for a connector it is an
-  ordinary field and `AddSSHKey` is refused. Callers preload
-  `ToolType`; without it `redactToolInstance` drops the settings. Create and update restore or
-  drop masked values with the same policy. `ensureConnectorToolType` refuses (409) a schema that
-  makes a masked field public while an instance still holds a value in it
+  schema declares public, so a field left behind by an auth change stays masked. Secret fields are
+  sticky: `keepSecretFields` (called by `ensureConnectorToolType` on create, update, rename and the
+  startup backfill) records in the schema's top-level `secret_fields` list every field that is
+  secret under the old schema or declared secret there; names are never removed, and a listed name
+  stays secret whatever `properties` says. Schema edits are accepted, never refused. In a type with
+  a stored schema a non-secret field shows only scalars: a list or object (e.g. an old SSH key list)
+  is masked as a whole and kept on masked or omitted updates, and a mask in any field restores the
+  stored value (dropped if none). `ssh_keys` is the managed key list only for types without a
+  schema (`ManagesSSHKeys`); for a connector it is an ordinary field and all SSH key endpoints are
+  refused (400). Callers preload `ToolType`; without it `redactToolInstance` drops the settings.
+  Create and update restore or drop masked values with the same policy
 
 # Remote MCP servers (custom connectors)
 

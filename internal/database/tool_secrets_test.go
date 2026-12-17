@@ -218,3 +218,99 @@ func TestRestoreToolSecretSettings_CreateDropsMask(t *testing.T) {
 		t.Errorf("got %v", incoming)
 	}
 }
+
+// A name in secret_fields is secret even when properties declare it public.
+func TestToolSecrets_SecretFieldsListIsSticky(t *testing.T) {
+	schema := JSONB{
+		"properties": map[string]interface{}{
+			"old_token": map[string]interface{}{"type": "string"},
+			"base_url":  map[string]interface{}{"type": "string"},
+		},
+		ToolSchemaSecretFieldsKey: []interface{}{"old_token"},
+	}
+	got := RedactToolSettings(JSONB{"old_token": "tok", "base_url": "https://a"}, schema)
+	if got["old_token"] != ToolSecretMask || got["base_url"] != "https://a" {
+		t.Errorf("got %v", got)
+	}
+}
+
+// In a type with a stored schema a public field shows only scalars: a list
+// or object (such as an old SSH key list) is masked and kept like a secret.
+func TestToolSecrets_NonScalarUnderPublicFieldOfSchemaType(t *testing.T) {
+	schema := JSONB{"properties": map[string]interface{}{
+		"ssh_keys": map[string]interface{}{"type": "string"},
+		"enabled":  map[string]interface{}{"type": "boolean"},
+		"port":     map[string]interface{}{"type": "number"},
+	}}
+	keys := []interface{}{map[string]interface{}{"id": "k1", "private_key": "PEM"}}
+	stored := JSONB{"ssh_keys": keys, "enabled": true, "port": float64(8080)}
+
+	got := RedactToolSettings(stored, schema)
+	if got["ssh_keys"] != ToolSecretMask {
+		t.Errorf("ssh_keys = %v, want the mask", got["ssh_keys"])
+	}
+	if got["enabled"] != true || got["port"] != float64(8080) {
+		t.Errorf("scalars changed: %v", got)
+	}
+
+	for _, incoming := range []JSONB{{"port": float64(1)}, {"ssh_keys": ToolSecretMask}} {
+		RestoreToolSecretSettings(incoming, stored, schema)
+		if _, ok := incoming["ssh_keys"].([]interface{}); !ok {
+			t.Errorf("list not kept: %v", incoming)
+		}
+	}
+	cleared := JSONB{"ssh_keys": ""}
+	RestoreToolSecretSettings(cleared, stored, schema)
+	if cleared["ssh_keys"] != "" {
+		t.Errorf("clearing: %v", cleared)
+	}
+	replaced := JSONB{"ssh_keys": "https://a"}
+	RestoreToolSecretSettings(replaced, stored, schema)
+	if replaced["ssh_keys"] != "https://a" {
+		t.Errorf("new string: %v", replaced)
+	}
+}
+
+// In a type with a stored schema a mask in any field restores the stored
+// value, or is dropped when nothing is stored.
+func TestRestoreToolSecretSettings_MaskInPublicFieldOfSchemaType(t *testing.T) {
+	schema := JSONB{"properties": map[string]interface{}{
+		"base_url": map[string]interface{}{"type": "string"},
+		"region":   map[string]interface{}{"type": "string"},
+	}}
+	incoming := JSONB{"base_url": ToolSecretMask, "region": ToolSecretMask}
+	RestoreToolSecretSettings(incoming, JSONB{"base_url": "https://a"}, schema)
+	if incoming["base_url"] != "https://a" {
+		t.Errorf("base_url = %v", incoming["base_url"])
+	}
+	if _, ok := incoming["region"]; ok {
+		t.Errorf("mask stored: %v", incoming)
+	}
+}
+
+// Built-in types keep their behaviour: lists pass through, ssh_keys entries
+// only lose private_key, and a mask in a public field is not special.
+func TestToolSecrets_BuiltInTypesUnchanged(t *testing.T) {
+	hosts := []interface{}{map[string]interface{}{"hostname": "h1"}}
+	stored := JSONB{
+		"ssh_hosts": hosts,
+		"ssh_keys":  []interface{}{map[string]interface{}{"id": "k1", "private_key": "PEM"}},
+	}
+	got := RedactToolSettings(stored, nil)
+	if h, ok := got["ssh_hosts"].([]interface{}); !ok || len(h) != 1 {
+		t.Errorf("ssh_hosts = %v", got["ssh_hosts"])
+	}
+	keys, _ := got["ssh_keys"].([]interface{})
+	if len(keys) != 1 || keys[0].(map[string]interface{})["private_key"] != nil || keys[0].(map[string]interface{})["id"] != "k1" {
+		t.Errorf("ssh_keys = %v", got["ssh_keys"])
+	}
+
+	incoming := JSONB{"zabbix_url": ToolSecretMask}
+	RestoreToolSecretSettings(incoming, JSONB{"zabbix_url": "https://zbx", "ssh_hosts": hosts}, nil)
+	if incoming["zabbix_url"] != ToolSecretMask {
+		t.Errorf("zabbix_url = %v", incoming["zabbix_url"])
+	}
+	if _, ok := incoming["ssh_hosts"]; ok {
+		t.Errorf("omitted public list restored: %v", incoming)
+	}
+}

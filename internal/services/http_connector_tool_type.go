@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sort"
 
 	"github.com/akmatori/akmatori/internal/database"
 	"gorm.io/gorm"
@@ -75,7 +76,7 @@ func connectorToolTypeDescription(c *database.HTTPConnector) string {
 // connector. When previousName is set and differs (a rename), the old row is
 // renamed so existing tool instances follow the connector; if a row with the
 // new name already exists, the old row is dropped when no instance uses it.
-// A schema that would make a stored secret public is refused.
+// Fields recorded as secret stay secret in the new schema (keepSecretFields).
 func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousName string) error {
 	schema := connectorSettingsSchema(c)
 	fields := map[string]interface{}{
@@ -98,7 +99,7 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 		}
 		if oldErr == nil {
 			if !currentExists {
-				if err := rejectSecretToPublic(tx, &old, schema); err != nil {
+				if err := keepSecretFields(tx, &old, schema); err != nil {
 					return err
 				}
 				fields["name"] = c.ToolTypeName
@@ -114,7 +115,7 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 	}
 
 	if currentExists {
-		if err := rejectSecretToPublic(tx, &current, schema); err != nil {
+		if err := keepSecretFields(tx, &current, schema); err != nil {
 			return err
 		}
 		if err := tx.Model(&database.ToolType{}).Where("id = ?", current.ID).Updates(fields).Error; err != nil {
@@ -134,11 +135,25 @@ func ensureConnectorToolType(tx *gorm.DB, c *database.HTTPConnector, previousNam
 	return nil
 }
 
-// rejectSecretToPublic refuses a new schema for tt when an instance still
-// holds a value in a field that is secret now and public in the new schema:
-// tool settings are masked by the schema, so the value would become readable.
-// The operator clears the field (set it to "") or picks another field name.
-func rejectSecretToPublic(tx *gorm.DB, tt *database.ToolType, schema database.JSONB) error {
+// keepSecretFields records in the new schema's secret_fields list every
+// field that is secret for tt now, so no schema edit can unmask it: the names
+// already listed, every property the current schema marks secret, and every
+// field an instance holds a value in that is secret under the current schema
+// (such as an auth field left behind by an earlier change). Names are never
+// removed; a field listed there stays masked even if the new schema declares
+// it public.
+func keepSecretFields(tx *gorm.DB, tt *database.ToolType, schema database.JSONB) error {
+	keep := map[string]struct{}{}
+	for _, name := range database.ToolSchemaSecretFields(tt.Schema) {
+		keep[name] = struct{}{}
+	}
+	props, _ := tt.Schema["properties"].(map[string]interface{})
+	for name, raw := range props {
+		if prop, ok := raw.(map[string]interface{}); ok && prop["secret"] == true {
+			keep[name] = struct{}{}
+		}
+	}
+
 	var instances []database.ToolInstance
 	if err := tx.Where("tool_type_id = ?", tt.ID).Find(&instances).Error; err != nil {
 		return fmt.Errorf("failed to list instances of tool type %q: %w", tt.Name, err)
@@ -148,11 +163,25 @@ func rejectSecretToPublic(tx *gorm.DB, tt *database.ToolType, schema database.JS
 			if value == nil || value == "" {
 				continue
 			}
-			if database.IsToolSecretSettingFor(tt.Schema, key) && !database.IsToolSecretSettingFor(schema, key) {
-				return fmt.Errorf("public field %q conflicts with a masked value stored in tool instance %d: set it to an empty string there first or use another field name", key, inst.ID)
+			if database.IsToolSecretSettingFor(tt.Schema, key) {
+				keep[key] = struct{}{}
 			}
 		}
 	}
+
+	if len(keep) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(keep))
+	for name := range keep {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	list := make([]interface{}, len(names))
+	for i, name := range names {
+		list[i] = name
+	}
+	schema[database.ToolSchemaSecretFieldsKey] = list
 	return nil
 }
 

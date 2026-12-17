@@ -292,9 +292,23 @@ func (s *ToolService) EnsureToolTypes() error {
 	return nil
 }
 
+// getSSHKeyInstance loads a tool instance for the SSH key endpoints. Only a
+// type without a stored schema (the SSH tool) keeps a key list in ssh_keys;
+// for a connector type the name is an ordinary field, so it is refused.
+func (s *ToolService) getSSHKeyInstance(toolInstanceID uint) (*database.ToolInstance, error) {
+	instance, err := s.GetToolInstance(toolInstanceID)
+	if err != nil {
+		return nil, err
+	}
+	if !database.ManagesSSHKeys(instance.ToolType.Schema) {
+		return nil, fmt.Errorf("validation failed: tool type %q has no SSH keys", instance.ToolType.Name)
+	}
+	return instance, nil
+}
+
 // GetSSHKeys returns all SSH keys for a tool instance (without private key content)
 func (s *ToolService) GetSSHKeys(toolInstanceID uint) ([]SSHKeyEntry, error) {
-	instance, err := s.GetToolInstance(toolInstanceID)
+	instance, err := s.getSSHKeyInstance(toolInstanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -315,13 +329,9 @@ func (s *ToolService) GetSSHKeys(toolInstanceID uint) ([]SSHKeyEntry, error) {
 
 // AddSSHKey adds a new SSH key to a tool instance
 func (s *ToolService) AddSSHKey(toolInstanceID uint, name string, privateKey string, setAsDefault bool) (*SSHKeyEntry, error) {
-	instance, err := s.GetToolInstance(toolInstanceID)
+	instance, err := s.getSSHKeyInstance(toolInstanceID)
 	if err != nil {
 		return nil, err
-	}
-
-	if !database.ManagesSSHKeys(instance.ToolType.Schema) {
-		return nil, fmt.Errorf("validation failed: tool type %q has no SSH keys", instance.ToolType.Name)
 	}
 
 	// Validate that name is unique
@@ -371,7 +381,7 @@ func (s *ToolService) AddSSHKey(toolInstanceID uint, name string, privateKey str
 
 // UpdateSSHKey updates an SSH key's name or default status
 func (s *ToolService) UpdateSSHKey(toolInstanceID uint, keyID string, name *string, setAsDefault *bool) (*SSHKeyEntry, error) {
-	instance, err := s.GetToolInstance(toolInstanceID)
+	instance, err := s.getSSHKeyInstance(toolInstanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -429,7 +439,7 @@ func (s *ToolService) UpdateSSHKey(toolInstanceID uint, keyID string, name *stri
 
 // DeleteSSHKey deletes an SSH key from a tool instance
 func (s *ToolService) DeleteSSHKey(toolInstanceID uint, keyID string) error {
-	instance, err := s.GetToolInstance(toolInstanceID)
+	instance, err := s.getSSHKeyInstance(toolInstanceID)
 	if err != nil {
 		return err
 	}

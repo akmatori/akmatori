@@ -1049,7 +1049,10 @@ paths:
                   description: >-
                     Replaces the stored settings. The ssh_keys of the SSH tool are
                     always kept (use the ssh-keys endpoints). A secret key that is omitted or sent as
-                    "********" keeps its stored value; an empty string clears it.
+                    "********" keeps its stored value; an empty string clears it. For an HTTP
+                    connector tool type a field once recorded as secret stays masked, a list or
+                    object value is masked and kept like a secret, and "********" in any field
+                    keeps the stored value.
                 enabled:
                   type: boolean
       responses:
@@ -1087,6 +1090,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/SSHKey'
+        '400':
+          description: The tool type has no SSH keys
     post:
       summary: Add SSH key
       operationId: createSSHKey

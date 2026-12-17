@@ -100,3 +100,65 @@ func TestRedactToolInstance_FailsClosedWithoutToolType(t *testing.T) {
 		t.Errorf("settings = %v, want nil", ti.Settings)
 	}
 }
+
+// A connector instance can hold a list under a field the schema declares
+// public (such as an old SSH key list under ssh_keys). It is masked as a
+// whole in every response and kept by a masked update.
+func TestToolResponses_MaskListUnderPublicConnectorField(t *testing.T) {
+	const pem = "-----BEGIN OPENSSH PRIVATE KEY-----legacy"
+	db := testhelpers.NewGlobalSQLiteDB(t, &database.ToolType{}, &database.ToolInstance{}, &database.Skill{})
+	tt := database.ToolType{Name: "legacy_api", Schema: database.JSONB{
+		"type": "object",
+		"properties": map[string]interface{}{
+			"ssh_keys": map[string]interface{}{"type": "string", "format": "uri"},
+		},
+	}}
+	if err := db.Create(&tt).Error; err != nil {
+		t.Fatalf("create tool type: %v", err)
+	}
+	tool := testhelpers.NewToolInstanceBuilder().
+		WithToolTypeID(tt.ID).WithName("Legacy").WithLogicalName("legacy").
+		WithSettings(database.JSONB{"ssh_keys": []interface{}{map[string]interface{}{"id": "k1", "name": "old", "private_key": pem}}}).Build()
+	if err := db.Create(&tool).Error; err != nil {
+		t.Fatalf("create tool instance: %v", err)
+	}
+	h := NewAPIHandler(promptOnlySkillService{}, services.NewToolService(), nil, nil, nil, nil, nil, nil, nil, nil, nil)
+
+	do := func(method, path, body string, call func(*APIHandler, http.ResponseWriter, *http.Request), want int) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		call(h, w, httptest.NewRequest(method, path, bytes.NewBufferString(body)))
+		if w.Code != want {
+			t.Fatalf("%s %s = %d, want %d; body=%s", method, path, w.Code, want, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), pem) || strings.Contains(w.Body.String(), `"k1"`) {
+			t.Fatalf("%s %s shows the stored list: %s", method, path, w.Body.String())
+		}
+		return w.Body.String()
+	}
+
+	byID := fmt.Sprintf("/api/tools/%d", tool.ID)
+	do(http.MethodGet, "/api/tools", "", (*APIHandler).handleTools, http.StatusOK)
+	for _, body := range []string{
+		do(http.MethodGet, byID, "", (*APIHandler).handleToolByID, http.StatusOK),
+		do(http.MethodPut, byID, fmt.Sprintf(`{"settings":{"ssh_keys":%q}}`, database.ToolSecretMask), (*APIHandler).handleToolByID, http.StatusOK),
+	} {
+		var got database.ToolInstance
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if got.Settings["ssh_keys"] != database.ToolSecretMask {
+			t.Errorf("ssh_keys = %v, want the mask", got.Settings["ssh_keys"])
+		}
+	}
+	stored, err := services.NewToolService().GetToolInstance(tool.ID)
+	if err != nil {
+		t.Fatalf("GetToolInstance: %v", err)
+	}
+	if _, ok := stored.Settings["ssh_keys"].([]interface{}); !ok {
+		t.Errorf("masked update did not keep the list: %v", stored.Settings["ssh_keys"])
+	}
+	do(http.MethodGet, byID+"/ssh-keys", "", func(h *APIHandler, w http.ResponseWriter, r *http.Request) {
+		h.handleSSHKeys(w, r, tool.ID)
+	}, http.StatusBadRequest)
+}
