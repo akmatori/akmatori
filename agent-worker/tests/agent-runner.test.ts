@@ -514,6 +514,19 @@ describe("resolveModel", () => {
     expect(nemotron.reasoning).toBe(false);
     expect(nemotron.maxTokens).toBe(8192);
 
+    // Dropped in pi 1.8–1.9: pi 1.7.0's limits, image input, prices and cache tiers.
+    const sonnet45 = resolveModel("anthropic", "claude-sonnet-4-5");
+    expect(sonnet45.maxTokens).toBe(64_000);
+    expect(sonnet45.contextWindow).toBe(200_000);
+    expect(sonnet45.input).toContain("image");
+    expect(sonnet45.cost.input).toBe(3);
+    expect(sonnet45.promptCache).toEqual({ short: 300, long: 3600 });
+
+    const gemini25 = resolveModel("openrouter", "google/gemini-2.5-pro");
+    expect(gemini25.contextWindow).toBe(1_048_576);
+    expect(gemini25.maxTokens).toBe(65_536);
+    expect(gemini25.cost.input).toBe(1.25);
+
     const unknown = resolveModel("ant-ling", "Ling-retired-1T");
     expect(unknown.reasoning).toBe(true);
     expect(unknown.maxTokens).toBe(16_384);
@@ -1665,6 +1678,44 @@ describe("AgentRunner", () => {
 
       expect(result.tokens_used).toBe(500);
     });
+
+    it("should count cache-warm usage entries, and no other appended entry", async () => {
+      // pi's cache warmer records its requests as `usage` session entries
+      // (kind "cache_warm"); no assistant message carries them.
+      mockSession.prompt.mockImplementationOnce(async () => {
+        for (const sub of mockSession._subscribers) {
+          sub({
+            type: "turn_end",
+            message: { role: "assistant", usage: { totalTokens: 500, input: 100, cacheRead: 400, cost: { total: 0.01 } } },
+            toolResults: [],
+          });
+          sub({
+            type: "entry_appended",
+            entry: {
+              type: "usage",
+              kind: "cache_warm",
+              provider: "anthropic",
+              model: "claude-sonnet-5",
+              usage: { totalTokens: 40_001, input: 1, output: 0, cacheRead: 40_000, cacheWrite: 0, cost: { total: 0.012 } },
+            },
+          });
+          // Other entries add nothing: a compaction entry carries usage too,
+          // but compaction is counted from compaction_end only.
+          sub({
+            type: "entry_appended",
+            entry: { type: "compaction", summary: "s", firstKeptEntryId: "e1", tokensBefore: 9000, usage: { totalTokens: 999, cost: { total: 1 } } },
+          });
+          sub({ type: "entry_appended", entry: { type: "label", targetId: "e1", label: "x" } });
+          sub({ type: "entry_appended", entry: { type: "message", message: { role: "user", content: "hi" } } });
+        }
+      });
+
+      const result = await runner.execute(makeExecuteParams());
+
+      expect(result.tokens_used).toBe(40_501);
+      expect(result.cache_read_tokens).toBe(40_400);
+      expect(result.cost_usd).toBeCloseTo(0.022, 6);
+    });
   });
 
   // -----------------------------------------------------------------------
@@ -2073,6 +2124,31 @@ describe("AgentRunner fallback LLM", () => {
     expect(createAgentSessionCalls).toHaveLength(1);
     expect(result.llm_fallback_from).toBeUndefined();
     expect(result.llm_model).toBe("deepseek-v4.1-flash");
+  });
+
+  // pi 1.9.0 no longer flags this OpenRouter empty stop; the run must not
+  // end as a silent success, and the fallback answers.
+  it("treats an empty stop with a failure native reason as a fallback-eligible error", async () => {
+    mockSession.prompt.mockImplementationOnce(async () => {
+      mockSession._emitEvent({
+        type: "turn_end",
+        message: {
+          role: "assistant",
+          content: [{ type: "thinking", thinking: "Let me check" }],
+          stopReason: "stop",
+          rawStopReason: "stop.insufficient_system_resource",
+          usage: { totalTokens: 0 },
+        },
+        toolResults: [],
+      });
+    });
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    expect(createAgentSessionCalls).toHaveLength(2);
+    expect(result.llm_fallback_reason).toBe(
+      "OpenRouter returned an empty response (native_finish_reason: insufficient_system_resource)",
+    );
   });
 
   it("uses the fallback when the Codex primary has no usable sign-in", async () => {

@@ -24,7 +24,14 @@ type MCPGatewayClient struct {
 
 // NewMCPGatewayClient creates a client for the gateway at baseURL.
 func NewMCPGatewayClient(baseURL string) *MCPGatewayClient {
-	return &MCPGatewayClient{baseURL: baseURL, http: &http.Client{Timeout: 30 * time.Second}}
+	// No redirects: a test body can carry secrets, and a 307/308 would
+	// send it again to the redirect target.
+	return &MCPGatewayClient{baseURL: baseURL, http: &http.Client{
+		Timeout: 30 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}}
 }
 
 // MCPTestRequest is the body of a connection test. With ID set and URL
