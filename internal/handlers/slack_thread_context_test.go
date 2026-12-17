@@ -118,30 +118,106 @@ func TestFormatThreadRequest_FitsClassifierLimit(t *testing.T) {
 		t.Fatalf("the newest message must be kept, the oldest dropped:\n%s", got)
 	}
 
-	// A single message that is too long is cut to the room that is left.
+	// A single message that is too long is cut at a word boundary to the
+	// room that is left, and the cut is marked.
 	huge := "<@U2>: pulls/7886 " + strings.Repeat("y", extraction.MaxMessageLen)
 	got = formatThreadRequest("alert", []string{huge}, request)
-	if len(got) != extraction.MaxMessageLen {
-		t.Fatalf("cut prompt is %d bytes, want %d", len(got), extraction.MaxMessageLen)
+	if len(got) > extraction.MaxMessageLen {
+		t.Fatalf("cut prompt is %d bytes, limit %d", len(got), extraction.MaxMessageLen)
 	}
-	if !strings.Contains(got, "pulls/7886") || !strings.HasSuffix(got, "User request: "+request) {
-		t.Fatalf("cut prompt must keep the message start and the request:\n%s", got)
+	if !strings.Contains(got, "pulls/7886"+threadContextCutMarker) || !strings.HasSuffix(got, "User request: "+request) {
+		t.Fatalf("cut prompt must keep the message start, the marker and the request:\n%s", got)
+	}
+}
+
+// A long parent (a monitoring alert) must not push the request or the newer
+// messages past the classifier limit: the parent is cut instead.
+func TestFormatThreadRequest_LongParent(t *testing.T) {
+	const request = "please review"
+	parent := strings.Repeat("alert line ", extraction.MaxMessageLen/10)
+	prefix := "Context — original message in this thread:\n---\nalert line "
+
+	t.Run("with newer messages", func(t *testing.T) {
+		got := formatThreadRequest(parent, []string{"<@U2>: please check pulls/7886"}, request)
+		if len(got) > extraction.MaxMessageLen {
+			t.Fatalf("prompt is %d bytes, limit %d", len(got), extraction.MaxMessageLen)
+		}
+		if !strings.HasPrefix(got, prefix) || !strings.Contains(got, threadContextCutMarker) {
+			t.Fatalf("the parent must be kept in part and marked as cut:\n%s", got)
+		}
+		if !strings.Contains(got, "pulls/7886") || !strings.HasSuffix(got, "User request: "+request) {
+			t.Fatalf("the newer message and the request must be kept:\n%s", got)
+		}
+	})
+	t.Run("first mention", func(t *testing.T) {
+		got := formatThreadRequest(parent, nil, request)
+		if len(got) > extraction.MaxMessageLen {
+			t.Fatalf("prompt is %d bytes, limit %d", len(got), extraction.MaxMessageLen)
+		}
+		if !strings.HasPrefix(got, prefix) || !strings.HasSuffix(got, "---\n\nUser request: "+request) {
+			t.Fatalf("historic layout with a cut parent and the request expected:\n%s", got)
+		}
+	})
+	t.Run("newer messages keep their share", func(t *testing.T) {
+		var newer []string
+		for i := 0; i < 10; i++ {
+			newer = append(newer, fmt.Sprintf("<@U2>: m%d %s", i, strings.Repeat("z ", 100)))
+		}
+		got := formatThreadRequest(parent, newer, request)
+		if len(got) > extraction.MaxMessageLen || !strings.HasSuffix(got, "User request: "+request) {
+			t.Fatalf("prompt is %d bytes or misses the request", len(got))
+		}
+		// The newer block (each message is 210 bytes) fills up to
+		// threadContextNewerBytes with the newest messages.
+		if !strings.Contains(got, "<@U2>: m9 ") || !strings.Contains(got, "<@U2>: m4 ") || strings.Contains(got, "<@U2>: m3 ") {
+			t.Fatalf("the newest messages up to %d bytes must be kept:\n%s", threadContextNewerBytes, got)
+		}
+	})
+}
+
+// A cut that lands inside a PR number must not leave a shorter, different PR
+// number in the prompt.
+func TestFormatThreadRequest_CutInsidePRNumber(t *testing.T) {
+	const request = "please review"
+	const link = "https://github.com/o/r/pull/7886"
+	room := extraction.MaxMessageLen - len(buildThreadRequest("alert", []string{""}, request))
+	// Place the link so that the room ends after "/pull/788".
+	pad := room - len(threadContextCutMarker) - len("<@U2>: ") - len(link) + 1
+	msgText := "<@U2>: " + strings.Repeat("a", pad-1) + " " + link + " " + strings.Repeat("b", 100)
+	got := formatThreadRequest("alert", []string{msgText}, request)
+	if len(got) > extraction.MaxMessageLen {
+		t.Fatalf("prompt is %d bytes, limit %d", len(got), extraction.MaxMessageLen)
+	}
+	if strings.Contains(got, "/pull/788") {
+		t.Fatalf("partial PR link kept:\n%s", got[len(got)-200:])
+	}
+	if !strings.Contains(got, threadContextCutMarker) {
+		t.Fatalf("cut not marked:\n%s", got[len(got)-200:])
 	}
 
-	// No room left after the parent and the request: historic format.
-	parent := strings.Repeat("p", extraction.MaxMessageLen)
-	want := formatThreadRequest(parent, nil, request)
-	if got := formatThreadRequest(parent, []string{"<@U2>: pulls/7886"}, request); got != want {
-		t.Fatalf("no room: got %d bytes, want the historic format", len(got))
+	long := "see " + link + " " + strings.Repeat("c", 100)
+	if got := cutAtSpace(long, len("see "+link)-1+len(threadContextCutMarker)); got != "see"+threadContextCutMarker {
+		t.Fatalf("cutAtSpace inside the link: got %q", got)
+	}
+	if got := cutAtSpace(long, len("see "+link)+len(threadContextCutMarker)); got != "see "+link+threadContextCutMarker {
+		t.Fatalf("cutAtSpace right after the link: got %q", got)
+	}
+	if got := cutAtSpace(link, 10); got != "" {
+		t.Fatalf("cutAtSpace with no whole word: got %q", got)
 	}
 }
 
 // fakeThreadReplies serves conversations.replies from pages; failPage
 // (1-based, 0 = never) answers with a Slack error.
+//
+// noCursor sends has_more without a next_cursor; noHasMore sends the
+// next_cursor without has_more.
 type fakeThreadReplies struct {
-	pages    [][]slack.Message
-	failPage int
-	calls    int
+	pages     [][]slack.Message
+	failPage  int
+	noCursor  bool
+	noHasMore bool
+	calls     int
 }
 
 func (f *fakeThreadReplies) handler(w http.ResponseWriter, r *http.Request) {
@@ -162,8 +238,12 @@ func (f *fakeThreadReplies) handler(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := map[string]any{"ok": true, "messages": f.pages[page]}
 	if page+1 < len(f.pages) {
-		resp["has_more"] = true
-		resp["response_metadata"] = map[string]string{"next_cursor": fmt.Sprintf("page%d", page+1)}
+		if !f.noHasMore {
+			resp["has_more"] = true
+		}
+		if !f.noCursor {
+			resp["response_metadata"] = map[string]string{"next_cursor": fmt.Sprintf("page%d", page+1)}
+		}
 	}
 	_ = json.NewEncoder(w).Encode(resp)
 }
@@ -192,6 +272,14 @@ func TestFetchThreadContext_Pages(t *testing.T) {
 	}
 	if f.calls != 2 {
 		t.Fatalf("calls = %d, want 2", f.calls)
+	}
+
+	// A next_cursor without has_more is still followed.
+	f = &fakeThreadReplies{pages: f.pages, noHasMore: true}
+	h = newThreadContextHandler(t, f)
+	_, newer = h.fetchThreadContext("C1", "1794985158.149059", "1794996435.924419")
+	if len(newer) != 1 || newer[0] != "<@UAUTHOR>: please check pulls/7886 (master)" || f.calls != 2 {
+		t.Fatalf("cursor without has_more: newer = %q, calls = %d", newer, f.calls)
 	}
 }
 
@@ -222,6 +310,14 @@ func TestFetchThreadContext_IncompleteReadKeepsOnlyParent(t *testing.T) {
 		}
 		if f.calls != threadContextMaxPages {
 			t.Fatalf("calls = %d, want %d", f.calls, threadContextMaxPages)
+		}
+	})
+	t.Run("has_more without a cursor", func(t *testing.T) {
+		f := &fakeThreadReplies{pages: [][]slack.Message{{msg("1.000000", "U1", "parent"), msg("1.000001", "U2", "old link")}, page(2)}, noCursor: true}
+		h := newThreadContextHandler(t, f)
+		parent, newer := h.fetchThreadContext("C1", "1.000000", "1.000099")
+		if parent != "parent" || newer != nil {
+			t.Fatalf("got parent %q, newer %q; want parent only", parent, newer)
 		}
 	})
 	t.Run("error on the first page", func(t *testing.T) {

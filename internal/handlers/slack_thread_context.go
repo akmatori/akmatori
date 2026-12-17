@@ -16,6 +16,11 @@ const (
 	threadContextMaxMessages = 10
 	threadContextMaxPages    = 5
 	threadContextPageSize    = 200
+	// threadContextNewerBytes is the room the newer messages keep when the
+	// parent is long; they take more when the parent leaves it free.
+	threadContextNewerBytes = 1500
+	// threadContextCutMarker ends a message that was shortened to fit.
+	threadContextCutMarker = " [message cut]"
 )
 
 // fetchThreadContext reads a Slack thread and returns the parent message text
@@ -44,11 +49,13 @@ func (h *SlackHandler) fetchThreadContext(channelID, threadTS, currentTS string)
 			break
 		}
 		msgs = append(msgs, batch...)
-		if !hasMore || next == "" {
-			complete = true
-			break
+		if next != "" {
+			cursor = next
+			continue
 		}
-		cursor = next
+		// has_more without a cursor: the rest cannot be read.
+		complete = !hasMore
+		break
 	}
 	if len(msgs) == 0 {
 		return "", nil
@@ -113,30 +120,66 @@ func selectThreadMessagesSinceBotReply(msgs []slack.Message, botUserID, currentT
 }
 
 // formatThreadRequest builds the agent task text for an @mention in a thread.
-// With no newer messages it keeps the historic format exactly.
+// When it fits, a thread with no newer messages keeps the historic format
+// exactly.
 //
 // The text is also the input of the mention classifier, which cuts it after
 // extraction.MaxMessageLen bytes, and the user request comes last. So the
-// newer messages only take the room that is left: the oldest are dropped
-// first, and a single remaining message is cut. When nothing fits, the
-// historic format is used.
+// request is always kept whole and the context is fitted in front of it: the
+// newer messages get at least threadContextNewerBytes (the oldest are dropped
+// first, a single remaining message is cut), and the parent gets the rest and
+// is cut when it is longer.
 func formatThreadRequest(parent string, newer []string, request string) string {
-	for len(newer) > 0 {
-		text := buildThreadRequest(parent, newer, request)
-		if len(text) <= extraction.MaxMessageLen {
-			return text
-		}
-		if len(newer) > 1 {
-			newer = newer[1:]
-			continue
-		}
-		room := extraction.MaxMessageLen - len(buildThreadRequest(parent, []string{""}, request))
-		if room <= 0 {
-			break
-		}
-		return buildThreadRequest(parent, []string{strings.ToValidUTF8(newer[0][:room], "")}, request)
+	limit := extraction.MaxMessageLen
+	if text := buildThreadRequest(parent, newer, request); len(text) <= limit {
+		return text
 	}
-	return buildThreadRequest(parent, nil, request)
+	// Room for the parent text plus the newer block. A request that leaves
+	// no room is cut by the classifier anyway; keep the historic format.
+	room := limit - len(buildThreadRequest("x", nil, request)) + 1
+	if room <= 0 {
+		return buildThreadRequest(parent, nil, request)
+	}
+	newerCost := func(n []string) int {
+		return len(buildThreadRequest("x", n, request)) - len(buildThreadRequest("x", nil, request))
+	}
+	newerRoom := min(room, max(threadContextNewerBytes, room-len(parent)))
+	for len(newer) > 1 && newerCost(newer) > newerRoom {
+		newer = newer[1:]
+	}
+	if len(newer) == 1 {
+		if over := newerCost(newer) - newerRoom; over > 0 {
+			newer = []string{cutAtSpace(newer[0], len(newer[0])-over)}
+			if newer[0] == "" {
+				newer = nil
+			}
+		}
+	}
+	return buildThreadRequest(cutAtSpace(parent, room-newerCost(newer)), newer, request)
+}
+
+// cutAtSpace shortens s to at most n bytes. It cuts at whitespace so that no
+// partial word, link or PR number is kept, and marks the cut; it returns ""
+// when nothing whole fits.
+func cutAtSpace(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	keep := n - len(threadContextCutMarker)
+	if keep <= 0 {
+		return ""
+	}
+	// s[keep] is the first byte left out: when it is whitespace, the last
+	// kept word is whole.
+	i := strings.LastIndexAny(s[:keep+1], " \t\n")
+	if i <= 0 {
+		return ""
+	}
+	cut := strings.TrimRight(s[:i], " \t\n")
+	if cut == "" {
+		return ""
+	}
+	return cut + threadContextCutMarker
 }
 
 func buildThreadRequest(parent string, newer []string, request string) string {
