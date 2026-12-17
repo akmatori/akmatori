@@ -848,6 +848,7 @@ gateway_call("google_drive.sheets_append_rows", {"spreadsheet": "<id or link>", 
 - a pull request is `+"`repo`"+` ("owner/repo") + `+"`number`"+`, or `+"`pr_url`"+` (a link from this instance)
 - `+"`get_pull_request`"+`: repo*, number* (or pr_url*)
 - `+"`list_pull_request_files`"+`: repo*, number* (or pr_url*)
+- `+"`list_pull_request_commits`"+`: repo*, number* (or pr_url*) | include_files (file names per commit, default false)
 - `+"`get_pull_request_diff`"+`: repo*, number* (or pr_url*) | file, max_bytes (default 50000, max 200000)
 - `+"`get_file`"+`: repo*, path* | ref (branch, tag or sha), max_bytes
 - `+"`list_pull_request_comments`"+`: repo*, number* (or pr_url*)
@@ -856,19 +857,20 @@ gateway_call("google_drive.sheets_append_rows", {"spreadsheet": "<id or link>", 
 - `+"`merge_pull_request`"+` **(write)**: repo*, number* (or pr_url*), head_sha*, reason* | style (merge, rebase-merge, squash)
 (* = required)
 
-Review a pull request: get_pull_request → list_pull_request_files → get_pull_request_diff per file (a whole-PR diff is cut at max_bytes and says [TRUNCATED]) → get_file at the head sha for context. **(write)** is refused unless the instance allows comments or lists the merge target. Merge only when your instructions say so, and pass the full head sha you reviewed (head.sha, not a short sha): if the pull request changed since, the merge is refused.
+Review a pull request: get_pull_request → list_pull_request_files → get_pull_request_diff per file (a whole-PR diff is cut at max_bytes and says [TRUNCATED]) → get_file at the head sha for context. Use list_pull_request_commits to check that the pull request brings only the intended commits; `+"`committer_differs`"+` is a hint (for example a rebase), not an error. **(write)** is refused unless the instance allows comments or lists the merge target. Merge only when your instructions say so, and pass the full head sha you reviewed (head.sha, not a short sha): if the pull request changed since, the merge is refused.
 
 Usage (via gateway_call):
 `+"```"+`
 gateway_call("gitea.get_pull_request", {"pr_url": "https://git.example.com/infra/puppet/pulls/42"}, "%s")
 gateway_call("gitea.list_pull_request_files", {"repo": "infra/puppet", "number": 42}, "%s")
+gateway_call("gitea.list_pull_request_commits", {"repo": "infra/puppet", "number": 42}, "%s")
 gateway_call("gitea.get_pull_request_diff", {"repo": "infra/puppet", "number": 42, "file": "hieradata/prod.yaml"}, "%s")
 gateway_call("gitea.get_file", {"repo": "infra/puppet", "path": "manifests/site.pp", "ref": "<head sha>"}, "%s")
 gateway_call("gitea.list_pull_request_comments", {"repo": "infra/puppet", "number": 42}, "%s")
 gateway_call("gitea.search_pull_requests", {"repo": "infra/puppet", "state": "all", "query": "keepalive"}, "%s")
 gateway_call("gitea.merge_pull_request", {"repo": "infra/puppet", "number": 42, "head_sha": "<full head.sha you reviewed>", "reason": "keepalive 60->120 on preprod only, reviewed"}, "%s")
 `+"```"+`
-`, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName)
+`, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName)
 	case "github":
 		return fmt.Sprintf(`
 **Parameters:**

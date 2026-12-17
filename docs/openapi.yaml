@@ -102,7 +102,12 @@ components:
         description: {type: string}
         body: {type: string}
         incident_uuid: {type: string}
-        created_by: {type: string, enum: [agent, operator]}
+        created_by:
+          type: string
+          enum: [agent, operator]
+          description: >-
+            Omitted or empty on create = operator. Omitted or empty on update = unchanged.
+            Agents cannot change or delete an operator memory.
         evidence:
           type: string
           enum: [confirmed, observed, unverified]
