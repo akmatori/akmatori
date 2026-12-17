@@ -54,7 +54,7 @@ const (
 	LLMProviderAntLing     LLMProvider = "ant-ling"
 )
 
-// ValidLLMProviders returns all valid LLM provider values
+// ValidLLMProviders returns the providers a new LLM config can use.
 func ValidLLMProviders() []LLMProvider {
 	return []LLMProvider{
 		LLMProviderOpenAI,
@@ -63,6 +63,13 @@ func ValidLLMProviders() []LLMProvider {
 		LLMProviderGoogle,
 		LLMProviderOpenRouter,
 		LLMProviderCustom,
+	}
+}
+
+// RetiredLLMProviders are no longer accepted for new configs and are not
+// seeded. Existing configs that use them (with an API key) keep working.
+func RetiredLLMProviders() []LLMProvider {
+	return []LLMProvider{
 		LLMProviderNvidiaNIM,
 		LLMProviderMiniMax,
 		LLMProviderAntLing,
@@ -95,7 +102,7 @@ func ProviderDisplayName(p LLMProvider) string {
 	}
 }
 
-// IsValidLLMProvider checks if a provider string is valid
+// IsValidLLMProvider reports whether a new config can use this provider.
 func IsValidLLMProvider(provider string) bool {
 	for _, p := range ValidLLMProviders() {
 		if string(p) == provider {
@@ -210,18 +217,13 @@ func ValidateSamplingParams(temperature, topP *float64, topK, maxTokens *int) st
 // CodexDefaultModel is the model a new Codex config gets when none is sent.
 const CodexDefaultModel = "gpt-6.1-sol"
 
-// codexModels are the Codex subscription models the worker can resolve: the
-// pi-ai `getBuiltinModels("openai-codex")` catalog, as offered in
-// web/src/components/settings/llmModelSuggestions.ts. Keep all three in sync.
-var codexModels = []string{
-	"gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna",
-	"gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
-}
-
-// IsValidCodexModel reports whether the worker can run this Codex model.
+// IsValidCodexModel reports whether the worker can run this Codex model: it
+// is in pi's `openai-codex` catalog (model_catalog.json). A Codex model needs
+// the catalog spec; there is no synthesized fallback for it.
 func IsValidCodexModel(model string) bool {
-	for _, m := range codexModels {
-		if m == model {
+	loadCatalog()
+	for _, m := range catalog.Providers[string(LLMProviderOpenAICodex)] {
+		if m.ID == model {
 			return true
 		}
 	}
@@ -229,7 +231,7 @@ func IsValidCodexModel(model string) bool {
 }
 
 // CodexModels returns the supported Codex subscription model ids.
-func CodexModels() []string { return append([]string(nil), codexModels...) }
+func CodexModels() []string { return catalogModelIDs(LLMProviderOpenAICodex) }
 
 // codexConnected caches whether the agent worker holds a ChatGPT sign-in.
 // The credentials live only on the worker; the API learns the state from

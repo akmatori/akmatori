@@ -42,7 +42,7 @@ function createMockSession() {
       }
     }),
     abort: vi.fn(),
-    getLastAssistantText: vi.fn(() => "Done."),
+    messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Done." }] }],
     _subscribers: subscribers,
   };
 }

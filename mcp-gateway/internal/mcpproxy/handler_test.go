@@ -636,6 +636,58 @@ func TestSearchAndDetailIncludeProxyTools(t *testing.T) {
 	}
 }
 
+// TestRegister_RichJSONSchemaTools covers issue #116: Sentry MCP 0.38+ sends
+// "type": ["string", "null"]. Every tool of the server must register, and the
+// agent must see the upstream schema unchanged.
+func TestRegister_RichJSONSchemaTools(t *testing.T) {
+	monitorSchema := `{"type":"object","properties":{"projectSlugOrId":{"default":null,"description":"Project slug or numeric ID.","type":["string","null"]},"limit":{"type":"integer","enum":[10,50,100]}},"additionalProperties":false}`
+	listResult := json.RawMessage(`{"tools":[` +
+		`{"name":"get_monitor_details","description":"Monitor details","inputSchema":` + monitorSchema + `},` +
+		`{"name":"whoami","description":"Who am I","inputSchema":{"type":"object","properties":{}}}]}`)
+
+	srv := mockSSEServer(t, func(req mcp.Request) mcp.Response {
+		if req.Method == "tools/list" {
+			return mcp.NewResponse(req.ID, listResult)
+		}
+		return mcp.NewResponse(req.ID, nil)
+	})
+	defer srv.Close()
+
+	pool := newTestPool(func(ctx context.Context, conn *MCPConnection) error {
+		return nil
+	})
+	defer pool.CloseAll()
+
+	handler := NewProxyHandler(pool, nil)
+	defer handler.Stop()
+
+	regs := []ServerRegistration{
+		{InstanceID: 1, NamespacePrefix: "sentry", Config: MCPServerConfig{Transport: TransportSSE, URL: srv.URL}},
+	}
+	handler.LoadAndRegister(context.Background(), mockLoader(regs))
+
+	tools := handler.GetTools()
+	if len(tools) != 2 {
+		t.Fatalf("expected 2 tools, got %d", len(tools))
+	}
+	if tools[0].Name != "sentry.get_monitor_details" {
+		t.Fatalf("expected sentry.get_monitor_details first, got %s", tools[0].Name)
+	}
+
+	out, err := json.Marshal(tools[0].InputSchema)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var got, want interface{}
+	_ = json.Unmarshal(out, &got)
+	_ = json.Unmarshal([]byte(monitorSchema), &want)
+	gotJSON, _ := json.Marshal(got)
+	wantJSON, _ := json.Marshal(want)
+	if string(gotJSON) != string(wantJSON) {
+		t.Errorf("schema changed:\n got  %s\n want %s", gotJSON, wantJSON)
+	}
+}
+
 func TestCallTool_GracefulErrorOnServerCrash(t *testing.T) {
 	callCount := 0
 	srv := mockSSEServer(t, func(req mcp.Request) mcp.Response {

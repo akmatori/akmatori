@@ -1415,7 +1415,7 @@ paths:
                   type: string
                 provider:
                   type: string
-                  enum: [openai, openai-codex, anthropic, google, openrouter, nvidia, minimax, ant-ling, custom]
+                  enum: [openai, openai-codex, anthropic, google, openrouter, custom]
                 api_key:
                   type: string
                   description: Codex subscription uses ChatGPT device sign-in.

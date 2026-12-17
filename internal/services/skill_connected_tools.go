@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/akmatori/akmatori/internal/database"
 	"gopkg.in/yaml.v3"
@@ -340,7 +341,7 @@ func renderGatewayFunctions(namespace, logicalName string, fns []GatewayTool) st
 			if required[name] {
 				mark = "*"
 			}
-			params = append(params, fmt.Sprintf("%s%s: %s", name, mark, paramTypeLabel(p)))
+			params = append(params, fmt.Sprintf("%s%s: %s", inlineSchemaText(name, 64), mark, paramTypeLabel(p)))
 		}
 		sort.Strings(params)
 		desc := firstLine(fn.Description, 160)
@@ -355,10 +356,12 @@ func renderGatewayFunctions(namespace, logicalName string, fns []GatewayTool) st
 
 // paramTypeLabel renders a parameter type with its constraints: enum values
 // ("string(a|b|c)", at most 8) and array item types ("array<string>").
+// Every part comes from an external MCP server's schema, so each one is made
+// safe for one line of inline code and cut short (inlineSchemaText).
 func paramTypeLabel(p GatewayToolParam) string {
-	t := p.Type
-	if t == "array" && p.Items != nil && p.Items.Type != "" {
-		t = "array<" + p.Items.Type + ">"
+	t := inlineSchemaText(p.Type, 40)
+	if p.Type == "array" && p.Items != nil && p.Items.Type != "" {
+		t = "array<" + inlineSchemaText(p.Items.Type, 40) + ">"
 	}
 	if len(p.Enum) > 0 {
 		vals := p.Enum
@@ -366,9 +369,35 @@ func paramTypeLabel(p GatewayToolParam) string {
 		if len(vals) > 8 {
 			vals, more = vals[:8], "|…"
 		}
-		t += "(" + strings.Join(vals, "|") + more + ")"
+		clean := make([]string, len(vals))
+		for i, v := range vals {
+			clean[i] = inlineSchemaText(v, 40)
+		}
+		t += "(" + strings.Join(clean, "|") + more + ")"
 	}
 	return t
+}
+
+// inlineSchemaText makes upstream schema text safe inside a one-line Markdown
+// code span: line breaks and other control characters become spaces,
+// backticks become quotes, runs of spaces collapse, and the result is cut to
+// max runes. Without this an MCP server could end the code span and add its
+// own headings or instructions to connected-tools/SKILL.md.
+func inlineSchemaText(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		switch {
+		case r == '`':
+			return '\''
+		case unicode.IsControl(r) || r == ' ' || r == ' ':
+			return ' '
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > max {
+		s = string(r[:max]) + "…"
+	}
+	return s
 }
 
 // firstLine returns the first line of s, cut to max runes.

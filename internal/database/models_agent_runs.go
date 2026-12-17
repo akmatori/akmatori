@@ -104,6 +104,11 @@ type AgentRun struct {
 	SlackChannelID string `gorm:"size:64" json:"slack_channel_id,omitempty"`
 	SlackThreadTS  string `gorm:"size:64;index" json:"slack_thread_ts,omitempty"`
 
+	// ToolAllowlist is the JSON tool allowlist of the run, written before the
+	// run is dispatched. The MCP Gateway authorizes the run's tool calls
+	// (X-Run-ID) against it and refuses calls of a run without one.
+	ToolAllowlist string `gorm:"type:text" json:"-"`
+
 	StartedAt   time.Time  `json:"started_at"`
 	CompletedAt *time.Time `json:"completed_at,omitempty"`
 	CreatedAt   time.Time  `json:"created_at"`
@@ -143,6 +148,24 @@ func BeginAgentRun(db *gorm.DB, run *AgentRun) error {
 		run.Status = AgentRunStatusRunning
 	}
 	return db.Create(run).Error
+}
+
+// StampAgentRunAllowlist stores the run's tool allowlist (JSON) on its row,
+// creating the row when the caller made none. It must run before the run is
+// sent to the worker: the gateway refuses tool calls of a run that has no
+// stored allowlist.
+func StampAgentRunAllowlist(runID, scopeUUID, allowlistJSON string) error {
+	if DB == nil {
+		return gorm.ErrInvalidDB
+	}
+	res := DB.Model(&AgentRun{}).Where("run_id = ?", runID).Update("tool_allowlist", allowlistJSON)
+	if res.Error != nil || res.RowsAffected > 0 {
+		return res.Error
+	}
+	if err := RecordAgentRunDispatch(runID, scopeUUID, "", "", ""); err != nil {
+		return err
+	}
+	return DB.Model(&AgentRun{}).Where("run_id = ?", runID).Update("tool_allowlist", allowlistJSON).Error
 }
 
 // RecordAgentRunDispatch stamps the model that runs the run when it is sent

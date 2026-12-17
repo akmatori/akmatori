@@ -77,9 +77,12 @@ func main() {
 	server.SetDiscoverer(registry)
 	server.SetInstanceLookup(tools.BuildInstanceLookup())
 
-	// Wire up per-incident tool authorization with 1-hour TTL (matches typical incident lifetime)
+	// Tool authorization: every tool request is checked against the allowlist
+	// the API stored on the agent run (X-Run-ID). A request with no running
+	// run of its scope gets no tools; the X-Tool-Allowlist header is ignored.
 	authorizer := auth.NewAuthorizer(1 * time.Hour)
 	server.SetAuthorizer(authorizer)
+	server.SetRunAllowlists(auth.NewRunAllowlists(database.GetDB()))
 
 	// Setup HTTP handlers
 	mux := http.NewServeMux()

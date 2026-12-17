@@ -8,14 +8,15 @@
     "build": "tsc",
     "dev": "tsc --watch",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "gen:catalog": "UPDATE_MODEL_CATALOG=1 vitest run tests/model-catalog.test.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "^1.4.0",
-    "@earendil-works/pi-ai": "^1.4.0",
-    "@earendil-works/pi-coding-agent": "^1.4.0",
+    "@earendil-works/pi-agent-core": "^1.9.1",
+    "@earendil-works/pi-ai": "^1.9.1",
+    "@earendil-works/pi-coding-agent": "^1.9.1",
     "typebox": "^1.1.24",
-    "undici": "^8.12.3",
+    "undici": "8.12.4",
     "ws": "^8.18.0"
   },
   "devDependencies": {
@@ -27,8 +28,5 @@
   },
   "engines": {
     "node": ">=22.19.0"
-  },
-  "overrides": {
-    "undici": "$undici"
   }
 }

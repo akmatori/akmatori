@@ -453,6 +453,11 @@ func TestHandleMCPServerTest_StoredMergesMaskedSecrets(t *testing.T) {
 	if gw.lastTest.AuthConfig["value"] != "s3cret" || gw.lastTest.AuthConfig["header_name"] != "X-Other" {
 		t.Fatalf("merged auth = %v", gw.lastTest.AuthConfig)
 	}
+	// The stored secret travels with the URL of the same read, so the
+	// gateway cannot pair it with a URL saved in between.
+	if gw.lastTest.URL != newTestMCPServerConfig().URL {
+		t.Fatalf("stored URL not sent with the merged secret: %q", gw.lastTest.URL)
+	}
 	// Unknown stored server.
 	if w := doMCP(t, h, http.MethodPost, "/api/mcp-servers/99/test", ""); w.Code != http.StatusNotFound {
 		t.Errorf("unknown id: %d", w.Code)
@@ -542,5 +547,22 @@ func TestHandleMCPServers_CreateRefusesSecondServerInConnector(t *testing.T) {
 	w := doMCP(t, h, http.MethodPost, "/api/mcp-servers", `{"name":"b","url":"https://b.example.com/mcp","connector_uuid":"has-one"}`)
 	if w.Code != http.StatusBadRequest || mock.lastCreate != nil {
 		t.Fatalf("status = %d, created = %v", w.Code, mock.lastCreate)
+	}
+}
+
+// Auth that was sent but may not be used goes to the gateway as an explicit
+// "none", so the gateway does not fall back to the stored secret.
+func TestHandleMCPServerTest_UnusableAuthIsExplicitNone(t *testing.T) {
+	gw := &fakeMCPGateway{testRes: &services.MCPTestResult{OK: true}}
+	mock := &mockMCPServerService{configs: []database.MCPServerConfig{newTestMCPServerConfig()}}
+	h := newMCPHandler(mock)
+	h.SetMCPGateway(gw)
+
+	w := doMCP(t, h, http.MethodPost, "/api/mcp-servers/1/test", `{"url":"https://mcp.example.com/other","auth_config":{"type":"oauth","access_token":"********"}}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d: %s", w.Code, w.Body.String())
+	}
+	if gw.lastTest.AuthConfig["type"] != "none" || len(gw.lastTest.AuthConfig) != 1 {
+		t.Fatalf("gateway auth = %v, want {type: none}", gw.lastTest.AuthConfig)
 	}
 }

@@ -58,6 +58,12 @@ type Config struct {
 	Timeout       int
 	AllowedRepos  []string // "owner/repo" or "owner/*"; empty = every repo the token can read
 	AllowComments bool
+
+	// Merging (off while MergeTargets is empty).
+	MergeTargets      []MergeTarget
+	MergeTargetErrors []string // bad gitea_merge_targets lines, skipped
+	MergeMaxFiles     int
+	MergeMaxLines     int
 }
 
 // GiteaTool handles Gitea API calls.
@@ -129,6 +135,15 @@ func buildConfig(settings map[string]interface{}) *Config {
 	c.AllowedRepos = forge.ParseAllowedRepos(settings["gitea_allowed_repos"])
 	if v, ok := settings["gitea_allow_comments"].(bool); ok {
 		c.AllowComments = v
+	}
+	c.MergeTargets, c.MergeTargetErrors = ParseMergeTargets(settings["gitea_merge_targets"])
+	c.MergeMaxFiles = DefaultMergeMaxFiles
+	if v, ok := settings["gitea_merge_max_files"].(float64); ok && v >= 1 {
+		c.MergeMaxFiles = int(v)
+	}
+	c.MergeMaxLines = DefaultMergeMaxLines
+	if v, ok := settings["gitea_merge_max_lines"].(float64); ok && v >= 1 {
+		c.MergeMaxLines = int(v)
 	}
 	return c
 }
@@ -318,7 +333,9 @@ func getPaged[T any](ctx context.Context, t *GiteaTool, cfg *Config, path string
 		all = append(all, items...)
 		switch {
 		case len(items) == 0:
-			return all, false, nil
+			// An empty page while X-Total-Count says more remain (Gitea can
+			// filter a page after paging it) means the list is not complete.
+			return all, total >= 0 && len(all) < total, nil
 		case total >= 0 && len(all) >= total:
 			return all, false, nil
 		case total < 0 && len(items) < pageLimit:
@@ -355,6 +372,7 @@ type apiPR struct {
 	Mergeable      bool       `json:"mergeable"`
 	MergedBy       *apiUser   `json:"merged_by"`
 	MergeCommitSha string     `json:"merge_commit_sha"`
+	MergeBase      string     `json:"merge_base"`
 	Labels         []apiLabel `json:"labels"`
 	Assignees      []apiUser  `json:"assignees"`
 	Reviewers      []apiUser  `json:"requested_reviewers"`

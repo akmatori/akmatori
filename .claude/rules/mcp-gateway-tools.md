@@ -29,14 +29,32 @@ gateway resolves routing, enforces allowlists, executes, returns output.
   are refused; private ranges are allowed unless `MCP_BLOCK_PRIVATE_NETWORKS=true`;
   `MCP_ALLOW_LOOPBACK=true` for dev/tests; no redirects; no env proxy (it would hide the
   destination); 10 MiB response cap. Streamable HTTP responses may be JSON or `text/event-stream`
+- protocol (`mcpproxy/stateless.go`, #153): `initialize` with `2025-06-18` first, so older servers
+  see no change. Only an answered rejection (JSON-RPC error, or HTTP 400) or an `initialize` answered
+  with `2026-07-28` switches the connection to the stateless revision: `server/discover` (also used
+  as ping), no session id, `_meta` with version/clientInfo/capabilities on every request,
+  `Mcp-Method`/`Mcp-Name` headers, `Mcp-Param-*` for `x-mcp-header` arguments (tools with an invalid
+  annotation are left out; a `-32020` mismatch re-lists and sends once more), 4xx + JSON-RPC body is
+  an answer, `input_required` results are refused. With `tools.listChanged` a `subscriptions/listen`
+  SSE stream (no client timeout, 1 MiB per event) refreshes the tool list; only the pool's current
+  connection publishes tools (`refreshConn`); the 5-min refresh still runs. `tools/list` follows
+  `nextCursor` (100 pages, 20 MiB, 10000 tools). Network errors, timeouts, 401 and 5xx never trigger
+  discover; a 401 from discover is reported as such (sign-in). A JSON-RPC error answer is `*RPCError`
+  and never transient (no resend of a tool call). Tool-list changes compare names, descriptions and
+  input schemas. Auth headers may not use `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*`
 - reload closes and re-initializes only servers whose url/transport/auth/namespace/disabled_tools
   changed, and closes removed ones. Reload records the wanted config per server (`pool.Expect`);
   a connect that finishes with another config, or for a removed server, is dropped with
   `ErrStaleConfig` instead of replacing the current connection
 - a stored-server test (`/mcp-servers/test` with `id`) starts from the stored config and applies
   each given field (url, auth_config, transport) on its own
+- an external server's input schema is kept as its original JSON (`mcp.InputSchema` raw bytes) and
+  served unchanged by `tools/list`, `tools/detail` and `/registry/tools`; the typed fields are
+  best-effort and a value they cannot hold (type array, anyOf, numeric enum, ...) is never a decode
+  error (#116). Do not add logic that reads the typed fields of a proxied schema
 - `/registry/tools?namespace=<ns>` (internal) lists a namespace's registered tools with input
-  schemas; the API renders them into `connected-tools/SKILL.md`
+  schemas; the API renders them into `connected-tools/SKILL.md` (`GatewayToolParam` accepts any
+  JSON Schema: type arrays and anyOf/oneOf of simple types render as `a|b`)
 - admin endpoints (`/reload/*`, `/mcp-servers/test`, `/mcp-servers/status`, `/registry/tools`) are `internalOnly`:
   requests with forwarding headers are refused. The edge proxy (`proxy/nginx.conf`) exposes only
   `/mcp/tools*` (schemas for the UI); `/mcp/mcp` and the admin paths are internal
@@ -166,6 +184,27 @@ in both tools; change shared behaviour in `forge`.
 Gitea (Forgejo speaks the same API): `gitea_url` drops a trailing `/api/v1`; `Authorization: token …`;
 diff from `pulls/{n}.diff`, files from `/raw/`; listings page by `X-Total-Count` (Gitea may cap the
 page size), at most 20 pages; no proxy and no env proxy; redirects are refused.
+
+- `merge_pull_request` (`gitea/merge.go`) is off while `gitea_merge_targets` is empty; it re-reads the
+  setting from the DB on every call. A target line is `owner/repo:branch [glob ...] [!glob ...]`
+  (`**` crosses directories and matches newlines; globs are anchored at the repo root and read as
+  runes; `#` starts a comment only at the start of a word, so `release#1` is a branch). Hard gates, in order: target
+  listed for the base branch, open, not draft, head equals the full `head_sha` (40/64 hex, no prefix), no hold label
+  (`hold`, `on-hold`, `do-not-merge`, `no-auto-merge`, `wip`), mergeable, author is not the token
+  user (`GET /user`, token needs `read:user`), every changed path passes the globs, checked on
+  both the live `pulls/{n}/files` list (with old paths of renames) and the commits pinned by
+  `compare/{merge_base}...{head_sha}` (a pinned rename not in the live list is refused, compare
+  has no old path; a live path missing from the pinned commits, e.g. a type change, is refused),
+  `gitea_merge_max_files` (10) and `gitea_merge_max_lines` (300; the live counts are checked before
+  the compare call), for a target with globs no base-branch rename since the merge base (any
+  `renamed`, or a `removed` path the PR changes: the merge would move the edit), no reviewer whose latest
+  non-dismissed review is `REQUEST_CHANGES` (an incomplete review list is refused; an empty page before `X-Total-Count` counts as incomplete). State, target,
+  head and labels are checked again just before the POST, and the base branch and merge base (and,
+  for a target with globs, the base tip) must not have changed; the window between that read and
+  the POST needs branch protection on the target branch. The POST sends `head_commit_id`, so Gitea also refuses
+  the merge if the head moves after the check (409; Gitea's 409 body is kept, it is also a
+  conflict). The branch is never deleted. `reason` goes into the merge commit message, so `style`
+  is merge, rebase-merge or squash; a plain `rebase` (fast-forward, no merge commit) is refused
 
 GitHub: `github_url` may be the web or the API URL (`baseURLs`): empty / github.com →
 `api.github.com`, `<x>.ghe.com` → `api.<x>.ghe.com`, other hosts → `<url>/api/v3`;

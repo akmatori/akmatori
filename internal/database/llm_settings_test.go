@@ -1,8 +1,10 @@
 package database
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -439,8 +441,8 @@ func TestSeedLLMProviders_SetsNames(t *testing.T) {
 	var rows []LLMSettings
 	db.Order("provider asc").Find(&rows)
 
-	if len(rows) != 8 {
-		t.Fatalf("expected 8 rows, got %d", len(rows))
+	if len(rows) != 5 {
+		t.Fatalf("expected 5 rows, got %d", len(rows))
 	}
 
 	// Verify each row has a non-empty name matching its provider display name
@@ -462,9 +464,9 @@ func TestSeedLLMProviders_ModelsMatchUIRecommended(t *testing.T) {
 		LLMProviderGoogle:     "gemini-3.1-pro-preview",
 		LLMProviderOpenRouter: "openai/gpt-5.5",
 		LLMProviderCustom:     "",
-		LLMProviderNvidiaNIM:  "meta/llama-3.3-70b-instruct",
-		LLMProviderMiniMax:    "MiniMax-M3",
-		LLMProviderAntLing:    "Ling-2.6-1T",
+	}
+	if len(defaultModelsPerProvider) != len(expected) {
+		t.Errorf("defaultModelsPerProvider has %d entries, want %d", len(defaultModelsPerProvider), len(expected))
 	}
 	for p, want := range expected {
 		if got := defaultModelsPerProvider[p]; got != want {
@@ -569,5 +571,147 @@ func TestPreMigrateLLMSettingsDropSubagent(t *testing.T) {
 		if db.Migrator().HasColumn(&LLMSettings{}, col) {
 			t.Errorf("%s still present", col)
 		}
+	}
+}
+
+func TestMigrateAntLingDefaultModel(t *testing.T) {
+	db := setupLLMTestDB(t)
+	rows := []*LLMSettings{
+		// Seeded and never configured: moves to the new default.
+		{Name: "Seeded", Provider: LLMProviderAntLing, Model: "Ling-2.6-1T"},
+		// Configured by an operator: keeps its model (startup warning only).
+		{Name: "Configured", Provider: LLMProviderAntLing, Model: "Ling-2.6-1T", APIKey: "k"},
+		// Another Ant Ling model: untouched.
+		{Name: "Other", Provider: LLMProviderAntLing, Model: "Ling-3.2-flash"},
+		// Same id on another provider: untouched.
+		{Name: "Custom", Provider: LLMProviderCustom, Model: "Ling-2.6-1T", BaseURL: "https://llm.example/v1"},
+	}
+	for _, row := range rows {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %q: %v", row.Name, err)
+		}
+	}
+	want := map[string]string{
+		"Seeded":     "Ling-3.1-flash",
+		"Configured": "Ling-2.6-1T",
+		"Other":      "Ling-3.2-flash",
+		"Custom":     "Ling-2.6-1T",
+	}
+	for run := 1; run <= 2; run++ { // idempotent
+		if err := migrateAntLingDefaultModel(db); err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		for name, expected := range want {
+			var row LLMSettings
+			if err := db.Where("name = ?", name).First(&row).Error; err != nil {
+				t.Fatalf("lookup %q: %v", name, err)
+			}
+			if row.Model != expected {
+				t.Errorf("run %d, row %q: model %q, want %q", run, name, row.Model, expected)
+			}
+		}
+	}
+}
+
+// On PostgreSQL, runMigrations gets the non-cloning handle of DB.Connection.
+// Two migrations in a row on that handle must not share WHERE clauses.
+func TestDataMigrationsOnPinnedConnection(t *testing.T) {
+	db := setupLLMTestDB(t)
+	// One connection, so the pinned handle sees the same in-memory database.
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	rows := []*LLMSettings{
+		{Name: "OR", Provider: LLMProviderOpenRouter, Model: "anthropic/claude-sonnet-4-6"},
+		{Name: "Ling", Provider: LLMProviderAntLing, Model: antLingRetiredDefault},
+	}
+	for _, row := range rows {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %q: %v", row.Name, err)
+		}
+	}
+	// A statement that leaves the pinned connection waits for the only
+	// pooled one; the deadline turns that hang into a failure.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	err = db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+		conn = pinnedMigrationHandle(conn)
+		if err := migrateOpenRouterDashFormModels(conn); err != nil {
+			return err
+		}
+		return migrateAntLingDefaultModel(conn)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"OR": "anthropic/claude-sonnet-4.6", "Ling": antLingDefault} {
+		var row LLMSettings
+		if err := db.Where("name = ?", name).First(&row).Error; err != nil {
+			t.Fatalf("lookup %q: %v", name, err)
+		}
+		if row.Model != want {
+			t.Errorf("row %q: model %q, want %q", name, row.Model, want)
+		}
+	}
+}
+
+func TestMigrateRemoveRetiredProviderPlaceholders(t *testing.T) {
+	db := setupLLMTestDB(t)
+	rows := []*LLMSettings{
+		// Removed: seeded placeholders, never configured.
+		{Name: "NVIDIA NIM", Provider: LLMProviderNvidiaNIM, Model: "meta/llama-3.3-70b-instruct"},
+		{Name: "MiniMax", Provider: LLMProviderMiniMax, Model: "MiniMax-M3"},
+		{Name: "Ant Ling", Provider: LLMProviderAntLing, Model: "Ling-3.1-flash"},
+		// Kept: configured, active or fallback.
+		{Name: "Ling prod", Provider: LLMProviderAntLing, Model: "Ling-3.1-flash", APIKey: "k"},
+		{Name: "MiniMax active", Provider: LLMProviderMiniMax, Model: "MiniMax-M3", Active: true},
+		{Name: "NIM fallback", Provider: LLMProviderNvidiaNIM, Model: "x", Fallback: true},
+		// Kept: operator configs whose key was cleared (e.g. mid-rotation).
+		{Name: "NIM staging", Provider: LLMProviderNvidiaNIM, Model: "x"},
+		// Kept: other providers without a key.
+		{Name: "OpenAI", Provider: LLMProviderOpenAI, Model: "gpt-5.5"},
+	}
+	for _, row := range rows {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatalf("seed %q: %v", row.Name, err)
+		}
+	}
+	for run := 1; run <= 2; run++ { // idempotent
+		if err := migrateRemoveRetiredProviderPlaceholders(db); err != nil {
+			t.Fatalf("run %d: %v", run, err)
+		}
+		var names []string
+		db.Model(&LLMSettings{}).Order("name").Pluck("name", &names)
+		want := []string{"Ling prod", "MiniMax active", "NIM fallback", "NIM staging", "OpenAI"}
+		if strings.Join(names, ",") != strings.Join(want, ",") {
+			t.Errorf("run %d: rows %v, want %v", run, names, want)
+		}
+	}
+}
+
+// A row that still has its seeded name but was pointed at an endpoint or
+// tuned is an operator config, not a placeholder.
+func TestMigrateRemoveRetiredProviderPlaceholders_KeepsTouchedSeedRows(t *testing.T) {
+	temp := 0.2
+	for name, row := range map[string]*LLMSettings{
+		"base_url":    {Name: "NVIDIA NIM", Provider: LLMProviderNvidiaNIM, BaseURL: "https://nim.internal/v1"},
+		"temperature": {Name: "NVIDIA NIM", Provider: LLMProviderNvidiaNIM, Temperature: &temp},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := setupLLMTestDB(t)
+			if err := db.Create(row).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := migrateRemoveRetiredProviderPlaceholders(db); err != nil {
+				t.Fatal(err)
+			}
+			var count int64
+			db.Model(&LLMSettings{}).Count(&count)
+			if count != 1 {
+				t.Errorf("row deleted; want it kept")
+			}
+		})
 	}
 }

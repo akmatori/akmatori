@@ -33,12 +33,11 @@ type incidentAllowlist struct {
 	expiresAt time.Time
 }
 
-// Authorizer enforces per-incident tool instance authorization.
-// It stores allowlists keyed by incident ID with TTL-based expiry.
-// When no allowlist is set for an incident, all tool calls are allowed.
-// This is intentional: the gateway is a standalone service that may receive
-// requests without an allowlist header (e.g., direct API calls, debugging,
-// or the first request before the agent-worker sends allowlist data).
+// Authorizer stores per-incident allowlists from the X-Tool-Allowlist header,
+// keyed by incident ID with TTL-based expiry. It is the legacy path: the
+// gateway binary wires RunAllowlists (see run_allowlist.go), which ignores the
+// header and fails closed. Without RunAllowlists (tests), an incident with no
+// allowlist allows all tool calls.
 type Authorizer struct {
 	mu         sync.RWMutex
 	allowlists map[string]*incidentAllowlist
