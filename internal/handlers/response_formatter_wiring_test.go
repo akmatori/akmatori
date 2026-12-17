@@ -202,7 +202,7 @@ func TestApplyResponseFormatter_FallbackOnCallerError(t *testing.T) {
 	formatter := services.NewResponseFormatter(caller)
 
 	got := applyResponseFormatter(context.Background(), formatter, false, "Investigation completed.", "reasoning", services.FormatFlow{})
-	if got != "Investigation completed." {
+	if got != services.FormatterFallbackMarker+"Investigation completed." {
 		t.Errorf("expected raw response on caller error, got %q", got)
 	}
 	if caller.calls != 1 {
@@ -230,7 +230,7 @@ func TestApplyResponseFormatter_WorkerNotConnectedFallback(t *testing.T) {
 	formatter := services.NewResponseFormatter(caller)
 
 	got := applyResponseFormatter(context.Background(), formatter, false, "Done.", "reasoning", services.FormatFlow{})
-	if got != "Done." {
+	if got != services.FormatterFallbackMarker+"Done." {
 		t.Errorf("expected raw response when worker disconnected, got %q", got)
 	}
 }
