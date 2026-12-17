@@ -529,14 +529,15 @@ func (r *CronRunner) execute(job *database.CronJob) {
 	// Apply the first matching formatting rule before persistence and the
 	// channel post. Passthrough when no rule matches (crons historically
 	// post raw output) or the formatter is unwired; full_log keeps the raw
-	// response either way.
+	// response either way. The reasoning log is not passed: for a cron report
+	// it is mostly tool output, which only makes the formatter call slower.
 	formattedResponse := response
 	if !hasError && response != "" && r.formatter != nil {
 		var channelUUID string
 		if channel != nil {
 			channelUUID = channel.UUID
 		}
-		formattedResponse = r.formatter.FormatForFlow(context.Background(), response, taskHeader+lastStreamedLog,
+		formattedResponse = r.formatter.FormatForFlow(context.Background(), response, "",
 			BuildFormatFlow(runID, channelUUID))
 	}
 
