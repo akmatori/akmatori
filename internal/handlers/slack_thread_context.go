@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/akmatori/akmatori/internal/alerts/extraction"
 	"github.com/slack-go/slack"
@@ -16,10 +17,11 @@ const (
 	threadContextMaxMessages = 10
 	threadContextMaxPages    = 5
 	threadContextPageSize    = 200
-	// threadContextTaskNewerBytes caps the newer messages in the agent task.
-	threadContextTaskNewerBytes = 4000
-	// threadContextNewerBytes is the room the newer messages keep in the
-	// classifier input when the parent is long; they take more when the
+	// threadContextTaskNewerChars caps the newer messages in the agent task,
+	// in characters (Unicode code points).
+	threadContextTaskNewerChars = 4000
+	// threadContextNewerBytes is the room in bytes the newer messages keep in
+	// the classifier input when the parent is long; they take more when the
 	// parent leaves it free.
 	threadContextNewerBytes = 1500
 	// threadContextCutMarker ends a message that was shortened to fit.
@@ -132,10 +134,10 @@ func (h *SlackHandler) threadRequest(channelID, threadTS, messageTS, request str
 
 // formatThreadRequest builds the agent task text for an @mention in a thread:
 // the whole parent, the newer messages (the newest that fit
-// threadContextTaskNewerBytes) and the request. A thread with no newer
+// threadContextTaskNewerChars) and the request. A thread with no newer
 // messages keeps the historic format exactly.
 func formatThreadRequest(parent string, newer []string, request string) string {
-	return buildThreadRequest(parent, fitNewer(newer, threadContextTaskNewerBytes), request)
+	return buildThreadRequest(parent, fitNewer(newer, threadContextTaskNewerChars, utf8.RuneCountInString), request)
 }
 
 // formatThreadClassifierText builds the mention classifier input for the
@@ -156,19 +158,23 @@ func formatThreadClassifierText(parent string, newer []string, request string) s
 	if room <= 0 {
 		return request
 	}
-	newer = fitNewer(newer, min(room, max(threadContextNewerBytes, room-len(parent))))
-	return buildThreadRequest(cutAtSpace(parent, room-newerBlockLen(newer)), newer, request)
+	newer = fitNewer(newer, min(room, max(threadContextNewerBytes, room-len(parent))), byteLen)
+	return buildThreadRequest(cutAtSpace(parent, room-newerBlockLen(newer, byteLen), byteLen), newer, request)
 }
 
+// byteLen measures a text in bytes, the unit of the classifier limit. The
+// agent task cap uses utf8.RuneCountInString instead.
+func byteLen(s string) int { return len(s) }
+
 // fitNewer keeps the newest messages whose block (see newerBlockLen) fits in
-// room bytes; a single message that is still too long is cut.
-func fitNewer(newer []string, room int) []string {
-	for len(newer) > 1 && newerBlockLen(newer) > room {
+// room, measured with size; a single message that is still too long is cut.
+func fitNewer(newer []string, room int, size func(string) int) []string {
+	for len(newer) > 1 && newerBlockLen(newer, size) > room {
 		newer = newer[1:]
 	}
 	if len(newer) == 1 {
-		if over := newerBlockLen(newer) - room; over > 0 {
-			cut := cutAtSpace(newer[0], len(newer[0])-over)
+		if over := newerBlockLen(newer, size) - room; over > 0 {
+			cut := cutAtSpace(newer[0], size(newer[0])-over, size)
 			if cut == "" {
 				return nil
 			}
@@ -178,25 +184,34 @@ func fitNewer(newer []string, room int) []string {
 	return newer
 }
 
-// newerBlockLen is the number of bytes the newer block adds to the text.
-func newerBlockLen(newer []string) int {
-	return len(buildThreadRequest("x", newer, "")) - len(buildThreadRequest("x", nil, ""))
+// newerBlockLen is the length, measured with size, that the newer block adds
+// to the text.
+func newerBlockLen(newer []string, size func(string) int) int {
+	return size(buildThreadRequest("x", newer, "")) - size(buildThreadRequest("x", nil, ""))
 }
 
-// cutAtSpace shortens s to at most n bytes. It cuts at whitespace so that no
-// partial word, link or PR number is kept, and marks the cut; it returns ""
-// when nothing whole fits.
-func cutAtSpace(s string, n int) string {
-	if len(s) <= n {
+// cutAtSpace shortens s to at most n, measured with size. It cuts at
+// whitespace so that no partial word, link or PR number is kept, and marks
+// the cut; it returns "" when nothing whole fits.
+func cutAtSpace(s string, n int, size func(string) int) string {
+	if size(s) <= n {
 		return s
 	}
-	keep := n - len(threadContextCutMarker)
+	keep := n - size(threadContextCutMarker)
 	if keep <= 0 {
 		return ""
 	}
-	// s[keep] is the first byte left out: when it is whitespace, the last
+	end := 0
+	for {
+		_, width := utf8.DecodeRuneInString(s[end:])
+		if keep -= size(s[end : end+width]); keep < 0 {
+			break
+		}
+		end += width
+	}
+	// s[end] is the first byte left out: when it is whitespace, the last
 	// kept word is whole.
-	i := strings.LastIndexAny(s[:keep+1], " \t\n")
+	i := strings.LastIndexAny(s[:end+1], " \t\n")
 	if i <= 0 {
 		return ""
 	}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/akmatori/akmatori/internal/alerts/extraction"
 	"github.com/akmatori/akmatori/internal/database"
@@ -213,8 +214,39 @@ func TestFormatThreadRequest_KeepsWholeParent(t *testing.T) {
 	if !strings.Contains(got, "<@U2>: m9 ") || strings.Contains(got, "<@U2>: m0 ") {
 		t.Fatalf("the newest messages must be kept, the oldest dropped")
 	}
-	if n := newerBlockLen(fitNewer(newer, threadContextTaskNewerBytes)); n > threadContextTaskNewerBytes {
-		t.Fatalf("newer block is %d bytes, cap %d", n, threadContextTaskNewerBytes)
+	if n := newerBlockLen(fitNewer(newer, threadContextTaskNewerChars, utf8.RuneCountInString), utf8.RuneCountInString); n > threadContextTaskNewerChars {
+		t.Fatalf("newer block is %d characters, cap %d", n, threadContextTaskNewerChars)
+	}
+}
+
+// The agent task cap counts characters, not bytes: a multibyte reply under
+// the cap keeps the link at its end. The classifier limit stays in bytes.
+func TestFormatThreadRequest_MultibyteNewerMessage(t *testing.T) {
+	const request = "please review"
+	const link = "https://github.com/o/r/pull/7886"
+
+	reply := "<@U2>: " + strings.Repeat("请", 1400) + " " + link
+	if len(reply) <= threadContextTaskNewerChars {
+		t.Fatalf("setup: reply is %d bytes, want more than %d", len(reply), threadContextTaskNewerChars)
+	}
+	got := formatThreadRequest("pull/7878", []string{reply}, request)
+	if want := buildThreadRequest("pull/7878", []string{reply}, request); got != want {
+		t.Fatalf("the whole reply with its link must be kept, got %d of %d bytes", len(got), len(want))
+	}
+	got = formatThreadClassifierText("pull/7878", []string{reply}, request)
+	if len(got) > extraction.MaxMessageLen || !strings.HasSuffix(got, "User request: "+request) {
+		t.Fatalf("classifier input is %d bytes or misses the request", len(got))
+	}
+
+	// A multibyte reply over the cap is cut to fill the cap in characters.
+	long := "<@U2>: " + strings.Repeat("请 ", threadContextTaskNewerChars)
+	fitted := fitNewer([]string{long}, threadContextTaskNewerChars, utf8.RuneCountInString)
+	n := newerBlockLen(fitted, utf8.RuneCountInString)
+	if n > threadContextTaskNewerChars || n < threadContextTaskNewerChars-2 {
+		t.Fatalf("cut block is %d characters, cap %d", n, threadContextTaskNewerChars)
+	}
+	if !utf8.ValidString(fitted[0]) || !strings.HasSuffix(fitted[0], "请"+threadContextCutMarker) {
+		t.Fatalf("the cut must keep whole characters and be marked")
 	}
 }
 
@@ -239,13 +271,13 @@ func TestFormatThreadClassifierText_CutInsidePRNumber(t *testing.T) {
 	}
 
 	long := "see " + link + " " + strings.Repeat("c", 100)
-	if got := cutAtSpace(long, len("see "+link)-1+len(threadContextCutMarker)); got != "see"+threadContextCutMarker {
+	if got := cutAtSpace(long, len("see "+link)-1+len(threadContextCutMarker), byteLen); got != "see"+threadContextCutMarker {
 		t.Fatalf("cutAtSpace inside the link: got %q", got)
 	}
-	if got := cutAtSpace(long, len("see "+link)+len(threadContextCutMarker)); got != "see "+link+threadContextCutMarker {
+	if got := cutAtSpace(long, len("see "+link)+len(threadContextCutMarker), byteLen); got != "see "+link+threadContextCutMarker {
 		t.Fatalf("cutAtSpace right after the link: got %q", got)
 	}
-	if got := cutAtSpace(link, 10); got != "" {
+	if got := cutAtSpace(link, 10, byteLen); got != "" {
 		t.Fatalf("cutAtSpace with no whole word: got %q", got)
 	}
 }
