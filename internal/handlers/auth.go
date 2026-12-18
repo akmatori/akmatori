@@ -3,6 +3,7 @@ package handlers
 import (
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/akmatori/akmatori/internal/api"
 	"github.com/akmatori/akmatori/internal/middleware"
@@ -90,7 +91,7 @@ func (h *AuthHandler) handleLogin(w http.ResponseWriter, r *http.Request) {
 	api.RespondJSON(w, http.StatusOK, LoginResponse{
 		Token:     token,
 		Username:  req.Username,
-		ExpiresIn: 24 * 60 * 60,
+		ExpiresIn: int(h.jwtAuth.TokenLifetime() / time.Second),
 	})
 }
 
@@ -185,6 +186,6 @@ func (h *AuthHandler) handleSetup(w http.ResponseWriter, r *http.Request) {
 	api.RespondJSON(w, http.StatusOK, LoginResponse{
 		Token:     token,
 		Username:  username,
-		ExpiresIn: 24 * 60 * 60,
+		ExpiresIn: int(h.jwtAuth.TokenLifetime() / time.Second),
 	})
 }

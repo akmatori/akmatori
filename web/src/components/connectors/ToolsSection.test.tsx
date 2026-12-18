@@ -82,6 +82,34 @@ describe('connector Configuration tab', () => {
     expect(screen.queryByText('No tool yet')).toBeNull();
   });
 
+  it('does not save a schema default the operator did not enter', async () => {
+    // The gateway picks the ClickHouse port from ch_ssl_enabled when ch_port is not saved.
+    const type = { id: 6, name: 'clickhouse', description: 'ClickHouse', kind: '' } as ToolType;
+    const schema = {
+      name: 'clickhouse',
+      settings_schema: {
+        type: 'object',
+        properties: {
+          ch_port: { type: 'integer', description: 'Port', default: 9000 },
+          ch_ssl_enabled: { type: 'boolean', description: 'Enable SSL', default: false, advanced: true },
+        },
+      },
+    };
+    toolTypesApi.list.mockResolvedValue([type]);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json: () => Promise.resolve({ clickhouse: schema }) }));
+    toolsApi.list.mockResolvedValue([]);
+    toolsApi.create.mockResolvedValue(jiraTool({ tool_type_id: 6, tool_type: type, name: 'CH' }));
+    render(<ToolsSection scope={{ ...scope, allowedTypes: ['clickhouse'] }} />);
+    fireEvent.click(await screen.findByText('Add tool'));
+    expect(screen.getByText('(default: 9000)')).toBeTruthy();
+    fireEvent.change(screen.getByPlaceholderText(/Production Zabbix/), { target: { value: 'CH' } });
+    fireEvent.click(screen.getByText(/Advanced Settings/));
+    fireEvent.click(screen.getByLabelText('Enable SSL'));
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() => expect(toolsApi.create).toHaveBeenCalledTimes(1));
+    expect(toolsApi.create.mock.calls[0][0].settings).toEqual({ ch_ssl_enabled: true });
+  });
+
   it('offers Add tool when the connector has no tool', async () => {
     toolsApi.list.mockResolvedValue([]);
     render(<ToolsSection scope={scope} />);

@@ -167,6 +167,10 @@ describe('FormattingSettings helpers', () => {
       expect(DEFAULT_FORMATTING_PROMPT_PLACEHOLDER).not.toContain('Actions taken');
       expect(DEFAULT_FORMATTING_PROMPT_PLACEHOLDER).not.toContain('Recommendations');
     });
+
+    it('describes the reasoning trace as optional (cron runs do not send it)', () => {
+      expect(DEFAULT_FORMATTING_PROMPT_PLACEHOLDER).toContain('If a reasoning trace is provided');
+    });
   });
 
   describe('SYSTEM_PROMPT_MAX_BYTES', () => {

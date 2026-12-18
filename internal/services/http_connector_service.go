@@ -101,13 +101,32 @@ func (s *HTTPConnectorService) GetHTTPConnector(id uint) (*database.HTTPConnecto
 	return &connector, nil
 }
 
-// UpdateHTTPConnector updates an HTTP connector by ID
+// UpdateHTTPConnector updates an HTTP connector by ID. The row is saved only
+// if it is still the version that was read (updated_at); when another update
+// committed in between, the connector is read again and the updates are
+// applied to it, so a concurrent rename moves the tool type from the name the
+// connector has now and its secret history follows.
 func (s *HTTPConnectorService) UpdateHTTPConnector(id uint, updates map[string]interface{}) (*database.HTTPConnector, error) {
+	var err error
+	for attempt := 0; attempt < toolTypeSyncAttempts; attempt++ {
+		var connector *database.HTTPConnector
+		connector, err = s.updateHTTPConnectorOnce(id, updates)
+		if !errors.Is(err, errConnectorChanged) {
+			return connector, err
+		}
+	}
+	return nil, fmt.Errorf("failed to update HTTP connector: %w", err)
+}
+
+// updateHTTPConnectorOnce is one attempt of UpdateHTTPConnector; it returns
+// errConnectorChanged if the row changed after it was read.
+func (s *HTTPConnectorService) updateHTTPConnectorOnce(id uint, updates map[string]interface{}) (*database.HTTPConnector, error) {
 	var connector database.HTTPConnector
 	if err := s.db.First(&connector, id).Error; err != nil {
 		return nil, fmt.Errorf("HTTP connector not found: %w", err)
 	}
 	previousName := connector.ToolTypeName
+	readAt := connector.UpdatedAt
 
 	// Apply updates to a copy for validation
 	if v, ok := updates["tool_type_name"]; ok {
@@ -163,8 +182,13 @@ func (s *HTTPConnectorService) UpdateHTTPConnector(id uint, updates map[string]i
 	}
 
 	err := s.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(&connector).Error; err != nil {
-			return fmt.Errorf("failed to update HTTP connector: %w", err)
+		// Select("*") makes Save a plain UPDATE (no insert when no row matches).
+		res := tx.Select("*").Where("updated_at = ?", readAt).Save(&connector)
+		if res.Error != nil {
+			return fmt.Errorf("failed to update HTTP connector: %w", res.Error)
+		}
+		if res.RowsAffected == 0 {
+			return errConnectorChanged
 		}
 		return ensureConnectorToolType(tx, &connector, previousName)
 	})

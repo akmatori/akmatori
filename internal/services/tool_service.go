@@ -61,6 +61,10 @@ func (s *ToolService) CreateToolInstance(toolTypeID uint, name string, logicalNa
 		return nil, fmt.Errorf("validation failed: logical name resolves to empty after sanitization")
 	}
 
+	// A settings object copied from an API response carries masks: with
+	// nothing stored they would become the credential itself.
+	database.RestoreToolSecretSettings(settings, nil, toolType.Schema)
+
 	instance := &database.ToolInstance{
 		ToolTypeID:  toolTypeID,
 		Name:        name,
@@ -73,6 +77,8 @@ func (s *ToolService) CreateToolInstance(toolTypeID uint, name string, logicalNa
 		return nil, fmt.Errorf("failed to create tool instance: %w", err)
 	}
 
+	// The caller redacts by the tool type: attach the one already loaded.
+	instance.ToolType = toolType
 	return instance, nil
 }
 
@@ -92,9 +98,9 @@ type ToolInstanceUpdate struct {
 	// LogicalName: nil = unchanged; "" = re-derive from the (new or stored)
 	// name; anything else is sanitized via SlugifyLogicalName.
 	LogicalName *string
-	// Settings replaces the stored settings object when non-nil. ssh_keys are
-	// always kept from the stored row (managed via the SSH key endpoints), and
-	// secret keys that are omitted or sent as database.ToolSecretMask keep
+	// Settings replaces the stored settings object when non-nil. The ssh_keys
+	// of a built-in type are always kept from the stored row (managed via the
+	// SSH key endpoints), and secret keys that are omitted or sent as database.ToolSecretMask keep
 	// their stored value.
 	Settings *database.JSONB
 	Enabled  *bool
@@ -103,7 +109,7 @@ type ToolInstanceUpdate struct {
 // UpdateToolInstance applies a partial update to a tool instance.
 func (s *ToolService) UpdateToolInstance(id uint, upd ToolInstanceUpdate) error {
 	var existing database.ToolInstance
-	if err := s.db.First(&existing, id).Error; err != nil {
+	if err := s.db.Preload("ToolType").First(&existing, id).Error; err != nil {
 		return fmt.Errorf("failed to find tool instance: %w", err)
 	}
 
@@ -136,13 +142,15 @@ func (s *ToolService) UpdateToolInstance(id uint, upd ToolInstanceUpdate) error 
 		for k, v := range *upd.Settings {
 			settings[k] = v
 		}
-		// Always preserve ssh_keys from existing settings - they are managed via dedicated SSH key endpoints
-		if existingKeys, ok := existing.Settings["ssh_keys"]; ok {
-			settings["ssh_keys"] = existingKeys
-		} else {
-			delete(settings, "ssh_keys")
+		// Always preserve managed ssh_keys from existing settings - they change only via the SSH key endpoints
+		if database.ManagesSSHKeys(existing.ToolType.Schema) {
+			if existingKeys, ok := existing.Settings["ssh_keys"]; ok {
+				settings["ssh_keys"] = existingKeys
+			} else {
+				delete(settings, "ssh_keys")
+			}
 		}
-		database.RestoreToolSecretSettings(settings, existing.Settings)
+		database.RestoreToolSecretSettings(settings, existing.Settings, existing.ToolType.Schema)
 		updates["settings"] = settings
 	}
 
@@ -284,9 +292,23 @@ func (s *ToolService) EnsureToolTypes() error {
 	return nil
 }
 
+// getSSHKeyInstance loads a tool instance for the SSH key endpoints. Only a
+// type without a stored schema (the SSH tool) keeps a key list in ssh_keys;
+// for a connector type the name is an ordinary field, so it is refused.
+func (s *ToolService) getSSHKeyInstance(toolInstanceID uint) (*database.ToolInstance, error) {
+	instance, err := s.GetToolInstance(toolInstanceID)
+	if err != nil {
+		return nil, err
+	}
+	if !database.ManagesSSHKeys(instance.ToolType.Schema) {
+		return nil, fmt.Errorf("validation failed: tool type %q has no SSH keys", instance.ToolType.Name)
+	}
+	return instance, nil
+}
+
 // GetSSHKeys returns all SSH keys for a tool instance (without private key content)
 func (s *ToolService) GetSSHKeys(toolInstanceID uint) ([]SSHKeyEntry, error) {
-	instance, err := s.GetToolInstance(toolInstanceID)
+	instance, err := s.getSSHKeyInstance(toolInstanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +329,7 @@ func (s *ToolService) GetSSHKeys(toolInstanceID uint) ([]SSHKeyEntry, error) {
 
 // AddSSHKey adds a new SSH key to a tool instance
 func (s *ToolService) AddSSHKey(toolInstanceID uint, name string, privateKey string, setAsDefault bool) (*SSHKeyEntry, error) {
-	instance, err := s.GetToolInstance(toolInstanceID)
+	instance, err := s.getSSHKeyInstance(toolInstanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +381,7 @@ func (s *ToolService) AddSSHKey(toolInstanceID uint, name string, privateKey str
 
 // UpdateSSHKey updates an SSH key's name or default status
 func (s *ToolService) UpdateSSHKey(toolInstanceID uint, keyID string, name *string, setAsDefault *bool) (*SSHKeyEntry, error) {
-	instance, err := s.GetToolInstance(toolInstanceID)
+	instance, err := s.getSSHKeyInstance(toolInstanceID)
 	if err != nil {
 		return nil, err
 	}
@@ -417,7 +439,7 @@ func (s *ToolService) UpdateSSHKey(toolInstanceID uint, keyID string, name *stri
 
 // DeleteSSHKey deletes an SSH key from a tool instance
 func (s *ToolService) DeleteSSHKey(toolInstanceID uint, keyID string) error {
-	instance, err := s.GetToolInstance(toolInstanceID)
+	instance, err := s.getSSHKeyInstance(toolInstanceID)
 	if err != nil {
 		return err
 	}

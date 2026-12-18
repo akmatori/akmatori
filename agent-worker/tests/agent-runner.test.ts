@@ -155,18 +155,20 @@ vi.mock("@earendil-works/pi-coding-agent", () => {
       inMemory: vi.fn(() => ({})),
       create: vi.fn(() => ({})),
     },
-    DefaultResourceLoader: vi.fn().mockImplementation(() => ({
-      reload: vi.fn(async () => {}),
-      getSkills: vi.fn(() => ({ skills: [], diagnostics: [] })),
-      getPrompts: vi.fn(() => ({ prompts: [], diagnostics: [] })),
-      getThemes: vi.fn(() => ({ themes: [], diagnostics: [] })),
-      getExtensions: vi.fn(() => ({})),
-      getAgentsFiles: vi.fn(() => ({ agentsFiles: [] })),
-      getSystemPrompt: vi.fn(() => undefined),
-      getAppendSystemPrompt: vi.fn(() => []),
-      getPathMetadata: vi.fn(() => new Map()),
-      extendResources: vi.fn(),
-    })),
+    DefaultResourceLoader: vi.fn().mockImplementation(function () {
+      return {
+        reload: vi.fn(async () => {}),
+        getSkills: vi.fn(() => ({ skills: [], diagnostics: [] })),
+        getPrompts: vi.fn(() => ({ prompts: [], diagnostics: [] })),
+        getThemes: vi.fn(() => ({ themes: [], diagnostics: [] })),
+        getExtensions: vi.fn(() => ({})),
+        getAgentsFiles: vi.fn(() => ({ agentsFiles: [] })),
+        getSystemPrompt: vi.fn(() => undefined),
+        getAppendSystemPrompt: vi.fn(() => []),
+        getPathMetadata: vi.fn(() => new Map()),
+        extendResources: vi.fn(),
+      };
+    }),
     createCodemodeExtension: vi.fn((opts: any) => ({ __codemodeFactory: true, opts })),
     createBashToolDefinition: vi.fn((_cwd: string, _opts?: any) => ({
       name: "bash",
@@ -588,8 +590,12 @@ describe("AgentRunner", () => {
   });
 
   afterEach(() => {
-    // Restore env
-    process.env = { ...originalEnv };
+    // Restore env in place: vi.unstubAllEnvs() deletes from the original process.env object,
+    // so replacing that object would leak stubbed variables into later tests.
+    for (const key of Object.keys(process.env)) {
+      if (!(key in originalEnv)) delete process.env[key];
+    }
+    Object.assign(process.env, originalEnv);
   });
 
   // -----------------------------------------------------------------------
