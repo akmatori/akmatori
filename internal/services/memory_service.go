@@ -217,11 +217,11 @@ func (s *MemoryService) DeleteMemory(id uint) error {
 
 // GetMemory retrieves a single memory by ID.
 func (s *MemoryService) GetMemory(id uint) (*database.Memory, error) {
-	var m database.Memory
-	if err := s.db.First(&m, id).Error; err != nil {
+	found, err := findWithIncidentCounts(s.db.Where("memories.id = ?", id))
+	if err != nil || len(found) == 0 {
 		return nil, errMemoryNotFound
 	}
-	return &m, nil
+	return &found[0], nil
 }
 
 // ListMemoriesByScope returns all memories in a scope ordered by created_at desc.
@@ -252,7 +252,6 @@ type MemoryFilter struct {
 // ListMemories applies optional scope, type and incident filters. Empty
 // filters mean "no filter on that field". Used by the REST API filter endpoint.
 func (s *MemoryService) ListMemories(f MemoryFilter) ([]database.Memory, error) {
-	var memories []database.Memory
 	q := s.db.Order("created_at desc")
 	if f.Scope != "" {
 		q = q.Where("scope = ?", f.Scope)
@@ -279,7 +278,8 @@ func (s *MemoryService) ListMemories(f MemoryFilter) ([]database.Memory, error) 
 			q = q.Where("memories.evidence = ?", f.Evidence)
 		}
 	}
-	if err := q.Find(&memories).Error; err != nil {
+	memories, err := findWithIncidentCounts(q)
+	if err != nil {
 		return nil, fmt.Errorf("failed to list memories: %w", err)
 	}
 	return memories, nil

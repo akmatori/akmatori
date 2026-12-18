@@ -138,6 +138,50 @@ func RecordMemoryUses(db *gorm.DB, ids []uint, runID, incidentUUID, kind string,
 	})
 }
 
+// incidentCountSQL counts, for the outer memories row, the distinct incidents
+// whose runs read it in full or cited it. A search hit is not a use. Every
+// merged_into_uuid redirect is followed to the final survivor (a survivor can
+// be merged later), so one outage does not count twice; survivor_uuid replaces
+// the redirect of a merged incident that retention deleted. UNION drops
+// duplicates, so the recursion also ends on a corrupted, cyclic chain.
+const incidentCountSQL = `WITH RECURSIVE chain(uuid) AS (
+	SELECT COALESCE(NULLIF(mu.survivor_uuid, ''), mu.incident_uuid) FROM memory_uses mu
+	WHERE mu.memory_id = memories.id AND mu.kind IN ? AND mu.incident_uuid <> ''
+	UNION
+	SELECT i.merged_into_uuid FROM chain c JOIN incidents i ON i.uuid = c.uuid
+	WHERE i.merged_into_uuid <> ''
+) SELECT COUNT(*) FROM chain c
+WHERE NOT EXISTS (SELECT 1 FROM incidents i WHERE i.uuid = c.uuid AND i.merged_into_uuid <> '')`
+
+// memoryWithIncidents is a memories row plus its computed incident count.
+type memoryWithIncidents struct {
+	database.Memory
+	Incidents int
+}
+
+// findWithIncidentCounts runs the memories query q and sets IncidentCount.
+// Row and count come from one statement, so use_count and incident_count are
+// of the same snapshot. The number is only a hint: a cause that repeats is
+// still unproven, so nothing here touches the evidence grade. Best effort:
+// when the count fails, the memories are returned without the hint.
+func findWithIncidentCounts(q *gorm.DB) ([]database.Memory, error) {
+	q = q.Session(&gorm.Session{}) // q runs twice on the fallback path
+	var rows []memoryWithIncidents
+	if err := q.Select("memories.*, ("+incidentCountSQL+") AS incidents",
+		[]string{database.MemoryUseGet, database.MemoryUseCited}).Find(&rows).Error; err != nil {
+		slog.Warn("memory usage: count incidents", "err", err)
+		var memories []database.Memory
+		err := q.Find(&memories).Error
+		return memories, err
+	}
+	memories := make([]database.Memory, 0, len(rows))
+	for _, r := range rows {
+		r.IncidentCount = r.Incidents
+		memories = append(memories, r.Memory)
+	}
+	return memories, nil
+}
+
 // manifestRank is the manifest order key: the later of the last use and the
 // last update, so a new memory is visible at once and a used memory stays
 // in the cap.
