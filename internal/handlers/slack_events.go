@@ -58,7 +58,10 @@ func (h *SlackHandler) recordMentionFollowUp(channelID, messageTS, text string, 
 // A request returns handled=false: the caller starts the agent run as before
 // and links eventUUID. Every failure is a request, the behaviour from before
 // events.
-func (h *SlackHandler) classifyNewMention(channelID, threadID, messageTS, text, user string) (eventUUID string, handled bool) {
+//
+// text is stored and matched; classifyText goes to the classifier, which
+// cuts its input after extraction.MaxMessageLen bytes.
+func (h *SlackHandler) classifyNewMention(channelID, threadID, messageTS, text, classifyText, user string) (eventUUID string, handled bool) {
 	if h.eventService == nil {
 		return "", false
 	}
@@ -82,7 +85,17 @@ func (h *SlackHandler) classifyNewMention(channelID, threadID, messageTS, text, 
 	if h.alertHandler != nil {
 		allowed = append(allowed, database.EventKindAlert)
 	}
-	normalized, verdict := h.alertExtractor.ExtractAndClassify(ctx, text, "", allowed, database.EventKindRequest)
+	normalized, verdict := h.alertExtractor.ExtractAndClassify(ctx, classifyText, "", allowed, database.EventKindRequest)
+	// The extractor stores its input as the original message (and as the
+	// description when it has none). Its input is the bounded classifyText;
+	// the event and the alert keep the full text.
+	if normalized.RawPayload == nil {
+		normalized.RawPayload = map[string]interface{}{}
+	}
+	normalized.RawPayload["original_message"] = text
+	if normalized.Description == classifyText {
+		normalized.Description = text
+	}
 
 	ev := h.eventService.Record(ctx, services.EventInput{
 		SourceKind:  database.EventSourceSlackMention,
@@ -123,9 +136,6 @@ func (h *SlackHandler) classifyNewMention(channelID, threadID, messageTS, text, 
 	normalized.SourceFingerprint = fmt.Sprintf("slack:%s:%s", channelID, messageTS)
 	normalized.SourceAlertID = messageTS
 	normalized.EventUUID = ev.UUID
-	if normalized.RawPayload == nil {
-		normalized.RawPayload = map[string]interface{}{}
-	}
 	normalized.RawPayload["slack_channel_id"] = channelID
 	normalized.RawPayload["slack_message_ts"] = threadID
 
