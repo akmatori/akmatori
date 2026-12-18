@@ -332,6 +332,8 @@ export interface Memory {
   // Full reads and citations by runs; a search hit moves last_used_at only.
   use_count?: number;
   last_used_at?: string;
+  // Incidents whose runs read or cited it. A hint, not proof; absent when none.
+  incident_count?: number;
   created_at: string;
   updated_at: string;
 }

@@ -87,6 +87,13 @@ components:
           type: string
           format: date-time
           nullable: true
+        incident_count:
+          type: integer
+          readOnly: true
+          description: >-
+            Number of incidents whose runs read the memory in full or cited it; a merged incident
+            counts as its survivor. Only a hint, it never changes evidence. Returned by the list and
+            get endpoints; absent when zero and in create and update responses.
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
@@ -1052,9 +1059,12 @@ paths:
                 settings:
                   type: object
                   description: >-
-                    Replaces the stored settings. ssh_keys are always kept (use the
-                    ssh-keys endpoints). A secret key that is omitted or sent as
-                    "********" keeps its stored value; an empty string clears it.
+                    Replaces the stored settings. The ssh_keys of the SSH tool are
+                    always kept (use the ssh-keys endpoints). A secret key that is omitted or sent as
+                    "********" keeps its stored value; an empty string clears it. For an HTTP
+                    connector tool type a field once recorded as secret stays masked, a list or
+                    object value is masked and kept like a secret, and "********" in any field
+                    keeps the stored value.
                 enabled:
                   type: boolean
       responses:
@@ -1092,6 +1102,8 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/SSHKey'
+        '400':
+          description: The tool type has no SSH keys
     post:
       summary: Add SSH key
       operationId: createSSHKey
@@ -1117,6 +1129,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/SSHKey'
+        '400':
+          description: Invalid request, or the tool type has no SSH keys
         '409':
           description: Key name already exists
 

@@ -246,6 +246,8 @@ func TestSplitPath_EdgeCases(t *testing.T) {
 
 // TestAPIHandler_MaskSSHKeys tests SSH key masking
 func TestRedactToolInstance(t *testing.T) {
+	// Redaction reads the secret keys from the preloaded tool type.
+	sshToolType := database.ToolType{ID: 1, Name: "ssh"}
 	tests := []struct {
 		name   string
 		input  *database.ToolInstance
@@ -270,6 +272,7 @@ func TestRedactToolInstance(t *testing.T) {
 		{
 			name: "empty settings",
 			input: &database.ToolInstance{
+				ToolType: sshToolType,
 				Settings: database.JSONB{},
 			},
 			verify: func(ti *database.ToolInstance) bool {
@@ -279,6 +282,7 @@ func TestRedactToolInstance(t *testing.T) {
 		{
 			name: "settings without ssh_keys",
 			input: &database.ToolInstance{
+				ToolType: sshToolType,
 				Settings: database.JSONB{
 					"host": "example.com",
 					"port": 22,
@@ -291,6 +295,7 @@ func TestRedactToolInstance(t *testing.T) {
 		{
 			name: "settings with ssh_keys",
 			input: &database.ToolInstance{
+				ToolType: sshToolType,
 				Settings: database.JSONB{
 					"ssh_keys": []interface{}{
 						map[string]interface{}{

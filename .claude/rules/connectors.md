@@ -54,6 +54,25 @@ point at it through a nullable `connector_id`: `tool_instances`, `alert_source_i
   `EnsureConnectorToolTypes` at start (upgrade backfill). The gateway resolves the base URL and
   credentials from a tool instance of that type, so without the row the connector's tools cannot
   run. The worked example is `docs/examples/cve-watch/`
+- tool settings in API responses are masked by the tool type (`toolSecretPolicy` in
+  `tool_secrets.go`): built-in types store no schema and use the fixed key lists (+ legacy
+  `ssh_private_key`); a type with a stored schema (HTTP connectors) shows only the fields its
+  schema declares public, so a field left behind by an auth change stays masked. Secret fields are
+  sticky: `keepSecretFields` (called by `ensureConnectorToolType` on create, update, rename and the
+  startup backfill) records in the schema's top-level `secret_fields` list every field that is
+  secret under the old schema or declared secret there; names are never removed, and a listed name
+  stays secret whatever `properties` says. Schema edits are accepted, never refused. The row is
+  written only if its `updated_at` is still the one read (else read again and merged, at most 5
+  tries), so an older schema never replaces a newer one. The connector row is saved the same way
+  (`UpdateHTTPConnector`: else read again and the edit reapplied, so a concurrent rename moves the
+  tool type from the connector's current name); the backfill checks after reading the tool type
+  that the connector is unchanged, else reads both again. In a type with
+  a stored schema a non-secret field shows only scalars: a list or object (e.g. an old SSH key list)
+  is masked as a whole and kept on masked or omitted updates, and a mask in any field restores the
+  stored value (dropped if none). `ssh_keys` is the managed key list only for types without a
+  schema (`ManagesSSHKeys`); for a connector it is an ordinary field and all SSH key endpoints are
+  refused (400). Callers preload `ToolType`; without it `redactToolInstance` drops the settings.
+  Create and update restore or drop masked values with the same policy
 
 # Remote MCP servers (custom connectors)
 

@@ -146,6 +146,9 @@ func (s *RetentionService) cleanupExpiredIncidents(retentionDays int, result *Cl
 			if err := noteSourceIncidentDeleted(tx, incident.UUID); err != nil {
 				return fmt.Errorf("note memories: %w", err)
 			}
+			if err := handOverToSurvivor(tx, incident.UUID); err != nil {
+				return fmt.Errorf("hand over to survivor: %w", err)
+			}
 			return tx.Delete(&incident).Error
 		}); err != nil {
 			slog.Error("failed to delete incident record", "uuid", incident.UUID, "error", err)
@@ -176,8 +179,6 @@ func (s *RetentionService) cleanupExpiredEvents(retentionDays int, result *Clean
 	result.ExpiredEventsDeleted = int(del.RowsAffected)
 }
 
-// clearRunWork empties the payload columns of the runs selected by q. The
-// rows and their metric columns stay: they feed per-model statistics.
 // sourceIncidentDeletedNote is appended to the evidence note of the agent
 // memories of a deleted incident: their support is gone, and Dreaming
 // reviews them. Operator rows and confirmed memories are left alone.
@@ -195,6 +196,35 @@ func noteSourceIncidentDeleted(tx *gorm.DB, incidentUUID string) error {
 		sourceIncidentDeletedNote, sourceIncidentDeletedNote, incidentUUID, "%"+sourceIncidentDeletedNote+"%").Error
 }
 
+// handOverToSurvivor keeps the merge redirect of incidentUUID alive after its
+// row is deleted: the incidents merged into it move to its survivor, and the
+// memory uses counted as it get the survivor in survivor_uuid, so a memory's
+// incident count does not rise. incident_uuid of a use stays: it says which
+// incident's runs used the memory. The pointer is read here, not from the
+// caller's list: an earlier delete can have moved it.
+// Not a merged incident: nothing to do.
+func handOverToSurvivor(tx *gorm.DB, incidentUUID string) error {
+	var inc database.Incident
+	if err := tx.Select("merged_into_uuid").Where("uuid = ?", incidentUUID).Limit(1).Find(&inc).Error; err != nil {
+		return err
+	}
+	if inc.MergedIntoUUID == "" {
+		return nil
+	}
+	// UpdateColumn: updated_at can be the expiry clock of a merged incident.
+	if err := tx.Model(&database.Incident{}).Where("merged_into_uuid = ?", incidentUUID).
+		UpdateColumn("merged_into_uuid", inc.MergedIntoUUID).Error; err != nil {
+		return err
+	}
+	if !tx.Migrator().HasTable(&database.MemoryUse{}) {
+		return nil
+	}
+	return tx.Model(&database.MemoryUse{}).Where("incident_uuid = ? OR survivor_uuid = ?", incidentUUID, incidentUUID).
+		UpdateColumn("survivor_uuid", inc.MergedIntoUUID).Error
+}
+
+// clearRunWork empties the payload columns of the runs selected by q. The
+// rows and their metric columns stay: they feed per-model statistics.
 func clearRunWork(q *gorm.DB) error {
 	return q.Model(&database.AgentRun{}).Updates(map[string]interface{}{
 		"full_log":   "",

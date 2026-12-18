@@ -4,6 +4,7 @@ import SSHKeysSection from './SSHKeysSection';
 import SSHHostsSection from './SSHHostsSection';
 import { useState } from 'react';
 import {
+  hasOwnSSHSection,
   inputValue,
   type ToolFormData,
   type ToolSchema,
@@ -44,16 +45,13 @@ interface ToolFormSectionProps {
 
 type SchemaEntry = [string, ToolSchemaProperty];
 
-// SSH keys/hosts have dedicated sections; never render them as generic inputs.
-const SPECIAL_PROPERTIES = new Set(['ssh_hosts', 'ssh_keys', 'ssh_private_key']);
-
-function getSchemaProperties(schema: ToolSettingsSchema | undefined) {
+function getSchemaProperties(typeName: string | undefined, schema: ToolSettingsSchema | undefined) {
   const properties = schema?.properties || {};
   const basicProps: SchemaEntry[] = [];
   const advancedProps: SchemaEntry[] = [];
 
   Object.entries(properties).forEach(([key, prop]) => {
-    if (SPECIAL_PROPERTIES.has(key)) return;
+    if (hasOwnSSHSection(typeName, key)) return;
 
     if (prop.advanced) {
       advancedProps.push([key, prop]);
@@ -225,7 +223,7 @@ export default function ToolFormSection({
   };
 
   const schema = selectedSchema?.settings_schema;
-  const { basicProps, advancedProps } = getSchemaProperties(schema);
+  const { basicProps, advancedProps } = getSchemaProperties(selectedType?.name, schema);
   const isRequired = (key: string) => schema?.required?.includes(key) || false;
 
   return (
