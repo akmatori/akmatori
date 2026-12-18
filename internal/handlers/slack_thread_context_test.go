@@ -427,6 +427,28 @@ func TestFetchThreadContext_IncompleteReadKeepsOnlyParent(t *testing.T) {
 	})
 }
 
+// Without the bot user ID (auth.test failed at startup) the bot's last reply
+// cannot be found: an immediate follow-up keeps the historic format instead of
+// showing the bot's review and older links as newer messages.
+func TestThreadRequest_UnknownBotUserIDKeepsOnlyParent(t *testing.T) {
+	f := &fakeThreadReplies{pages: [][]slack.Message{{
+		msg("1.000000", "UAUTHOR", "please check this change"),
+		msg("1.000001", "UAUTHOR", "pulls/7878 (canary)"),
+		msg("1.000002", "BOT", "review of 7878: APPROVED"),
+		msg("1.000003", "UHUMAN", "<@BOT> please explain"),
+	}}}
+	h := newThreadContextHandler(t, f)
+	h.botUserID = ""
+	task, classifyText := h.threadRequest("C1", "1.000000", "1.000003", "<@BOT> please explain")
+	want := "Context — original message in this thread:\n---\nplease check this change\n---\n\nUser request: <@BOT> please explain"
+	if task != want {
+		t.Errorf("task = %q, want %q", task, want)
+	}
+	if classifyText != want {
+		t.Errorf("classifier input = %q, want %q", classifyText, want)
+	}
+}
+
 func TestSlackTSAtOrAfter(t *testing.T) {
 	cases := []struct {
 		a, b string

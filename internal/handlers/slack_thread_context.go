@@ -76,9 +76,11 @@ func (h *SlackHandler) fetchThreadContext(channelID, threadTS, currentTS string)
 // selectThreadMessagesSinceBotReply returns the text of the replies after the
 // bot's last reply and before currentTS, oldest first, capped to the newest
 // threadContextMaxMessages. msgs[0] is the thread parent and is never
-// returned.
+// returned. Without a botUserID (the startup auth.test failed) the bot's last
+// reply cannot be found, so nothing is returned: its own review and the
+// messages before it would be shown as "newer".
 func selectThreadMessagesSinceBotReply(msgs []slack.Message, botUserID, currentTS string) []string {
-	if len(msgs) < 2 {
+	if botUserID == "" || len(msgs) < 2 {
 		return nil
 	}
 	replies := msgs[1:]
@@ -95,12 +97,10 @@ func selectThreadMessagesSinceBotReply(msgs []slack.Message, botUserID, currentT
 
 	// Start after the bot's last reply.
 	start := 0
-	if botUserID != "" {
-		for i := len(replies) - 1; i >= 0; i-- {
-			if replies[i].User == botUserID {
-				start = i + 1
-				break
-			}
+	for i := len(replies) - 1; i >= 0; i-- {
+		if replies[i].User == botUserID {
+			start = i + 1
+			break
 		}
 	}
 	replies = replies[start:]
