@@ -227,7 +227,7 @@ export const toolsApi = {
 
   // Partial update: omitted fields keep their stored value. Secret settings
   // come back masked from the API; sending the mask (or omitting the key)
-  // keeps the stored secret, and ssh_keys are always preserved server-side.
+  // keeps the stored secret. The SSH tool's ssh_keys are preserved server-side.
   update: (id: number, tool: { name?: string; logical_name?: string; settings?: Record<string, unknown>; enabled?: boolean }) =>
     fetchApi<ToolInstance>(`/api/tools/${id}`, {
       method: 'PUT',

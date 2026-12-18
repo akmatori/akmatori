@@ -196,11 +196,18 @@ func (h *APIHandler) rejectManagedTool(w http.ResponseWriter, id uint) bool {
 // redactToolInstance replaces instance.Settings with a copy safe for API
 // responses: SSH private keys stripped, secret settings masked. Every handler
 // that returns a ToolInstance (directly or nested) must call this first.
+// The secret keys come from the preloaded tool type's schema; without it the
+// settings are dropped (fail closed), because a connector type can name its
+// own secret fields.
 func redactToolInstance(instance *database.ToolInstance) {
 	if instance == nil {
 		return
 	}
-	instance.Settings = database.RedactToolSettings(instance.Settings)
+	if instance.ToolType.ID == 0 {
+		instance.Settings = nil
+		return
+	}
+	instance.Settings = database.RedactToolSettings(instance.Settings, instance.ToolType.Schema)
 }
 
 // redactToolInstances applies redactToolInstance to every element in place.
@@ -216,7 +223,11 @@ func (h *APIHandler) handleSSHKeys(w http.ResponseWriter, r *http.Request, toolI
 	case http.MethodGet:
 		keys, err := h.toolService.GetSSHKeys(toolID)
 		if err != nil {
-			api.RespondError(w, http.StatusInternalServerError, "Failed to get SSH keys")
+			if containsString(err.Error(), "validation failed") {
+				api.RespondError(w, http.StatusBadRequest, err.Error())
+			} else {
+				api.RespondError(w, http.StatusInternalServerError, "Failed to get SSH keys")
+			}
 			return
 		}
 		api.RespondJSON(w, http.StatusOK, keys)
@@ -241,6 +252,8 @@ func (h *APIHandler) handleSSHKeys(w http.ResponseWriter, r *http.Request, toolI
 		if err != nil {
 			if containsString(err.Error(), "already exists") {
 				api.RespondError(w, http.StatusConflict, err.Error())
+			} else if containsString(err.Error(), "validation failed") {
+				api.RespondError(w, http.StatusBadRequest, err.Error())
 			} else {
 				api.RespondError(w, http.StatusInternalServerError, "Failed to add SSH key")
 			}
@@ -266,7 +279,9 @@ func (h *APIHandler) handleSSHKeyByID(w http.ResponseWriter, r *http.Request, to
 
 		key, err := h.toolService.UpdateSSHKey(toolID, keyID, req.Name, req.IsDefault)
 		if err != nil {
-			if containsString(err.Error(), "not found") {
+			if containsString(err.Error(), "validation failed") {
+				api.RespondError(w, http.StatusBadRequest, err.Error())
+			} else if containsString(err.Error(), "not found") {
 				api.RespondError(w, http.StatusNotFound, err.Error())
 			} else if containsString(err.Error(), "already exists") {
 				api.RespondError(w, http.StatusConflict, err.Error())
@@ -280,7 +295,9 @@ func (h *APIHandler) handleSSHKeyByID(w http.ResponseWriter, r *http.Request, to
 
 	case http.MethodDelete:
 		if err := h.toolService.DeleteSSHKey(toolID, keyID); err != nil {
-			if containsString(err.Error(), "not found") {
+			if containsString(err.Error(), "validation failed") {
+				api.RespondError(w, http.StatusBadRequest, err.Error())
+			} else if containsString(err.Error(), "not found") {
 				api.RespondError(w, http.StatusNotFound, err.Error())
 			} else if containsString(err.Error(), "cannot delete") {
 				api.RespondError(w, http.StatusConflict, err.Error())
