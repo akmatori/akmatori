@@ -103,8 +103,12 @@ func (h *SlackHandler) postThreadError(channel, threadID, text string) {
 	}
 }
 
-// processMessage is the core message processing logic
-func (h *SlackHandler) processMessage(channel, threadTS, messageTS, text, user string) {
+// processMessage is the core message processing logic.
+//
+// text is the agent task; classifyText is the input of the new-mention
+// classifier (text kept within extraction.MaxMessageLen with the request
+// last, see formatThreadClassifierText).
+func (h *SlackHandler) processMessage(channel, threadTS, messageTS, text, classifyText, user string) {
 	// Check if Slack is still enabled before processing
 	// This catches messages queued before Slack was disabled
 	settings, err := database.GetSlackSettings()
@@ -136,7 +140,7 @@ func (h *SlackHandler) processMessage(channel, threadTS, messageTS, text, user s
 		}
 	} else {
 		var handled bool
-		eventUUID, handled = h.classifyNewMention(channel, threadID, messageTS, text, user)
+		eventUUID, handled = h.classifyNewMention(channel, threadID, messageTS, text, classifyText, user)
 		if handled {
 			return
 		}

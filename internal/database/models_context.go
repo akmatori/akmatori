@@ -81,8 +81,12 @@ type Memory struct {
 	// UpdatedAt, so what runs use stays in the cap.
 	UseCount   int        `gorm:"not null;default:0" json:"use_count"`
 	LastUsedAt *time.Time `gorm:"index" json:"last_used_at,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	UpdatedAt  time.Time  `json:"updated_at"`
+	// IncidentCount is the number of incidents whose runs read or cited the
+	// memory. Not a column: GetMemory and ListMemories compute it from
+	// memory_uses. A hint for the operator; it never changes Evidence.
+	IncidentCount int       `gorm:"-" json:"incident_count,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 func (Memory) TableName() string {
@@ -105,11 +109,15 @@ const (
 // search and get rows, FinishRun inserts cited rows. Rows follow the memory
 // (ON DELETE CASCADE). The gateway mirrors the model.
 type MemoryUse struct {
-	ID           uint      `gorm:"primaryKey" json:"id"`
-	MemoryID     uint      `gorm:"not null;index" json:"memory_id"`
-	Memory       Memory    `gorm:"foreignKey:MemoryID;constraint:OnDelete:CASCADE" json:"-"`
-	RunID        string    `gorm:"size:36;index" json:"run_id,omitempty"`
-	IncidentUUID string    `gorm:"size:36;index" json:"incident_uuid,omitempty"`
+	ID           uint   `gorm:"primaryKey" json:"id"`
+	MemoryID     uint   `gorm:"not null;index" json:"memory_id"`
+	Memory       Memory `gorm:"foreignKey:MemoryID;constraint:OnDelete:CASCADE" json:"-"`
+	RunID        string `gorm:"size:36;index" json:"run_id,omitempty"`
+	IncidentUUID string `gorm:"size:36;index" json:"incident_uuid,omitempty"`
+	// SurvivorUUID is set by retention when it deletes the merged incident of
+	// the use: the incident to count it as. IncidentUUID stays the run's own
+	// incident. Empty or NULL (gateway rows) otherwise.
+	SurvivorUUID string    `gorm:"size:36;index" json:"survivor_uuid,omitempty"`
 	Kind         string    `gorm:"size:8;not null" json:"kind"`
 	At           time.Time `gorm:"index" json:"at"`
 }

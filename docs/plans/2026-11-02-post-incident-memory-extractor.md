@@ -11,7 +11,8 @@ GitHub issue #65, implemented 2026-11-03 on branch `feat/memory-usage-tracking` 
 ranks by the later of `last_used_at` and `updated_at`, not by `last_used_at` alone, so a new memory is
 visible at once; retirement stays Dreaming's job). The "Not in scope" follow-ups are #67, of which the
 remember command, the spill-file reads, the backfill endpoint and the retention of closed incidents
-shipped on 2026-11-03; corroboration and automatic `verified` stay open. Revision 3 (2026-11-03) adds secret redaction, retry/lease
+shipped on 2026-11-03; corroboration is a UI hint only ("used in 3 incidents", it never changes a
+grade); automatic `verified` stays open. Revision 3 (2026-11-03) adds secret redaction, retry/lease
 job mechanics and the PR 4 design, marked **(rev 3)**. Prepared 2026-11-02 against branch `feat/gateway-knowledge-tools` at bf60ffc
 (B1 of the 2026-11-01 plan: gateway knowledge tools, no subagents). B2 of that plan (remove the disk
 mirrors) is independent of this one.
@@ -429,7 +430,7 @@ needs `memory_uses` before any decay rule can be honest.
   fix can land while the agent still runs). Revisit with an action log (which tool call changed
   what, when) and the operator thumbs-up.
 - Corroboration across incidents (the same claim from several incidents raises nothing by itself;
-  D8 gives the data, the rule is a later decision).
+  D8 gives the data). Decided later: show the number of incidents as a hint, never change the grade.
 - A dependable `/remember` for incident threads.
 - Bounded reads of `tool_outputs/` spill files by the extractor.
 - SRE Bench scenario "effect before cause" (`akmatori-bench`): the first metric the agent sees is the

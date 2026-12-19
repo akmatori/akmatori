@@ -50,12 +50,17 @@ export function memoryEvidence(m: Pick<Memory, 'evidence'>): MemoryEvidence {
 export type EvidenceFilter = 'all' | MemoryEvidence;
 
 // usageLabel says how often and when runs used a memory: "never used",
-// "used once, 2h ago", "used 5×, 3d ago".
-export function usageLabel(m: Pick<Memory, 'use_count' | 'last_used_at'>, ago: (iso: string) => string): string {
+// "used once, 2h ago", "used 5×, 3d ago · used in 3 incidents". The incident
+// count stands apart: use_count also has the uses by runs without an incident.
+// It is a hint; it does not make an unverified memory a fact.
+export function usageLabel(m: Pick<Memory, 'use_count' | 'last_used_at' | 'incident_count'>, ago: (iso: string) => string): string {
   const n = m.use_count ?? 0;
   if (n === 0 && !m.last_used_at) return 'never used';
   const times = n === 0 ? 'seen in search' : n === 1 ? 'used once' : `used ${n}×`;
-  return m.last_used_at ? `${times}, ${ago(m.last_used_at)}` : times;
+  const usage = m.last_used_at ? `${times}, ${ago(m.last_used_at)}` : times;
+  const incidents = m.incident_count ?? 0;
+  if (incidents === 0) return usage;
+  return `${usage} · used in ${incidents} ${incidents === 1 ? 'incident' : 'incidents'}`;
 }
 
 // filterByEvidence keeps the memories of one grade ('all' keeps everything).
