@@ -113,7 +113,7 @@ type MemoryManager interface {
 	CreateWithUniqueName(m *database.Memory) (*database.Memory, error)
 	UpdateMemory(id uint, m *database.Memory, set MemoryUpdateSet) (*database.Memory, error)
 	UpsertByName(m *database.Memory) (*database.Memory, error)
-	UpdateAgentMemory(m *database.Memory) (*database.Memory, error)
+	UpdateAgentMemory(m, read *database.Memory) (*database.Memory, error)
 	DeleteMemory(id uint) error
 	GetMemory(id uint) (*database.Memory, error)
 	ListMemories(f MemoryFilter) ([]database.Memory, error)

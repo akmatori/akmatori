@@ -134,8 +134,7 @@ func TestAutoApprove_TamperedPolicyIgnoresHighRiskKinds(t *testing.T) {
 	}
 
 	// The check inside the approve step holds on its own.
-	settings := &database.GeneralSettings{ProposalAutoApproveKinds: database.ValidProposalKinds()}
-	if svc.autoApprove(context.Background(), "cron-new", settings) {
+	if svc.autoApprove(context.Background(), "cron-new") {
 		t.Error("autoApprove must refuse a high-risk kind")
 	}
 	if name := svc.crons.(*fakeCrons).createdName; name != "" {
@@ -170,6 +169,21 @@ func TestAutoApprove_LeavesForOperator(t *testing.T) {
 		"context file summary": {change: update, memory: &database.Memory{CreatedBy: "agent", SourceFileID: &fileID}},
 		"unreadable snapshot": {
 			change: func(p *database.Proposal) { update(p); p.CurrentSnapshot = "" },
+			memory: &database.Memory{CreatedBy: "agent"},
+		},
+		"null snapshot": {
+			change: func(p *database.Proposal) { update(p); p.CurrentSnapshot = "null" },
+			memory: &database.Memory{CreatedBy: "agent"},
+		},
+		"empty snapshot": {
+			change: func(p *database.Proposal) { update(p); p.CurrentSnapshot = "{}" },
+			memory: &database.Memory{CreatedBy: "agent"},
+		},
+		"incomplete snapshot": {
+			change: func(p *database.Proposal) {
+				update(p)
+				p.CurrentSnapshot = `{"scope":"global","type":"fact","name":"taken","description":"d"}`
+			},
 			memory: &database.Memory{CreatedBy: "agent"},
 		},
 	}
@@ -377,8 +391,10 @@ func TestApprove_ClaimsRowBeforeApply(t *testing.T) {
 func TestUpdateAgentMemory_Protection(t *testing.T) {
 	svc, db := newAutoApproveTest(t)
 	db.Create(&database.Memory{Scope: "global", Type: "fact", Name: "web-1", Description: "d", Body: "b", CreatedBy: "operator"})
+	var read database.Memory
+	db.Where("name = ?", "web-1").Take(&read)
 	for _, name := range []string{"web-1", "gone"} {
-		_, err := svc.memories.UpdateAgentMemory(&database.Memory{Scope: "global", Type: "fact", Name: name, Description: "d", Body: "new"})
+		_, err := svc.memories.UpdateAgentMemory(&database.Memory{Scope: "global", Type: "fact", Name: name, Description: "d", Body: "new"}, &read)
 		if !errors.Is(err, ErrMemoryProtected) {
 			t.Errorf("%s: err = %v, want ErrMemoryProtected", name, err)
 		}
@@ -388,6 +404,205 @@ func TestUpdateAgentMemory_Protection(t *testing.T) {
 	if m.Body != "b" {
 		t.Errorf("operator memory changed: %+v", m)
 	}
+}
+
+// racingMemories runs a concurrent write right before the UPDATE.
+type racingMemories struct {
+	MemoryManager
+	write func()
+}
+
+func (r *racingMemories) UpdateAgentMemory(m, read *database.Memory) (*database.Memory, error) {
+	r.write()
+	return r.MemoryManager.UpdateAgentMemory(m, read)
+}
+
+// A memory that another writer changes after the staleness check keeps the
+// newer contents, and the proposal is superseded.
+func TestAutoApprove_MemoryChangedAfterStaleCheck(t *testing.T) {
+	writes := map[string]func(*gorm.DB) error{
+		"edited": func(db *gorm.DB) error {
+			return db.Model(&database.Memory{}).Where("name = ?", "web-1").Update("body", "newer").Error
+		},
+		"note without updated_at": func(db *gorm.DB) error {
+			return db.Model(&database.Memory{}).Where("name = ?", "web-1").UpdateColumn("evidence_note", "newer").Error
+		},
+		"deleted": func(db *gorm.DB) error {
+			return db.Where("name = ?", "web-1").Delete(&database.Memory{}).Error
+		},
+	}
+	setup := func(t *testing.T) (*ProposalService, *gorm.DB) {
+		svc, db := newAutoApproveTest(t, "memory_update")
+		if err := db.Create(&database.Memory{Scope: "global", Type: "fact", Name: "web-1", Description: "d", Body: "b", CreatedBy: "agent"}).Error; err != nil {
+			t.Fatal(err)
+		}
+		p := evaluatorProposal("p1", "memory_update", memoryContent("web-1", "proposed"))
+		p.TargetRef = "global/web-1"
+		p.CurrentSnapshot = `{"scope":"global","type":"fact","name":"web-1","description":"d","body":"b","evidence_note":""}`
+		seedProposal(t, db, p)
+		return svc, db
+	}
+	wantKept := func(t *testing.T, db *gorm.DB) {
+		t.Helper()
+		var n int64
+		db.Model(&database.Memory{}).Where("body = ?", "proposed").Count(&n)
+		if n != 0 {
+			t.Error("the newer memory was overwritten")
+		}
+	}
+	for name, write := range writes {
+		t.Run(name+" before the update", func(t *testing.T) {
+			svc, db := setup(t)
+			svc.memories = &racingMemories{MemoryManager: svc.memories, write: func() {
+				if err := write(db); err != nil {
+					t.Error(err)
+				}
+			}}
+			runAutoApprove(t, svc, autoRun)
+			if p := wantProposal(t, db, "p1", database.ProposalStatusSuperseded, "auto"); p.ApplyError != "" {
+				t.Errorf("apply_error = %q", p.ApplyError)
+			}
+			wantKept(t, db)
+		})
+		t.Run(name+" before the apply", func(t *testing.T) {
+			svc, db := setup(t)
+			p, err := svc.GetProposal("p1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := write(db); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.apply(context.Background(), p, database.ProposalApprovedByAuto); !errors.Is(err, ErrProposalStale) {
+				t.Errorf("err = %v, want ErrProposalStale", err)
+			}
+			wantKept(t, db)
+		})
+	}
+}
+
+// The first operator message blocks the auto-approve before a chat scope is
+// linked, and makes an approve that already read the row lose.
+func TestAutoApprove_OperatorMessageWins(t *testing.T) {
+	svc, db := newAutoApproveTest(t, "runbook_new")
+	seedProposal(t, db, evaluatorProposal("p1", "runbook_new", `{"title":"T","content":"C"}`))
+	read, err := svc.getApprovable("p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.AppendChatMessage("p1", "operator", "make it shorter"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.approveLocked(context.Background(), read, database.ProposalApprovedByAuto); !errors.Is(err, ErrProposalNotApprovable) {
+		t.Errorf("err = %v, want ErrProposalNotApprovable", err)
+	}
+	runAutoApprove(t, svc, autoRun)
+	wantProposal(t, db, "p1", database.ProposalStatusPending, "")
+
+	// A stored message blocks on its own, without the timestamp.
+	if err := db.Model(&database.Proposal{}).Where("uuid = ?", "p1").UpdateColumn("updated_at", gorm.Expr("created_at")).Error; err != nil {
+		t.Fatal(err)
+	}
+	runAutoApprove(t, svc, autoRun)
+	wantProposal(t, db, "p1", database.ProposalStatusPending, "")
+}
+
+// A message that arrives during the apply waits, and is refused when the
+// proposal was approved.
+func TestAppendChatMessage_DuringApply(t *testing.T) {
+	svc, db := newAutoApproveTest(t, "runbook_new")
+	sent := make(chan error, 1)
+	svc.runbooks = &fakeRunbooks{createFn: func(string, string) (*database.Runbook, error) {
+		go func() { sent <- svc.AppendChatMessage("p1", "operator", "wait") }()
+		select {
+		case err := <-sent:
+			t.Errorf("the message did not wait for the running apply (err %v)", err)
+			sent <- err
+		case <-time.After(50 * time.Millisecond):
+		}
+		return &database.Runbook{}, nil
+	}}
+	seedProposal(t, db, evaluatorProposal("p1", "runbook_new", `{"title":"T","content":"C"}`))
+	runAutoApprove(t, svc, autoRun)
+	if err := <-sent; !errors.Is(err, ErrProposalNotApprovable) {
+		t.Errorf("err = %v, want ErrProposalNotApprovable", err)
+	}
+	wantProposal(t, db, "p1", database.ProposalStatusApproved, "auto")
+	if msgs, err := svc.ListChatMessages("p1"); err != nil || len(msgs) != 0 {
+		t.Errorf("messages = %v (%v), want none", msgs, err)
+	}
+}
+
+// A settings change while an earlier proposal is applied holds for the rest
+// of the run.
+func TestAutoApprove_PolicyChangedDuringRun(t *testing.T) {
+	cases := map[string]func(*gorm.DB) error{
+		"kind removed": func(db *gorm.DB) error {
+			return db.Model(&database.GeneralSettings{}).Where("1 = 1").
+				Update("proposal_auto_approve_kinds", database.StringList{"runbook_new"}).Error
+		},
+		"memory generation off": func(db *gorm.DB) error {
+			return db.Model(&database.GeneralSettings{}).Where("1 = 1").Update("memory_generation_enabled", false).Error
+		},
+		"settings unreadable": func(db *gorm.DB) error {
+			return db.Migrator().DropTable(&database.GeneralSettings{})
+		},
+	}
+	for name, change := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc, db := newAutoApproveTest(t, "runbook_new", "memory_new")
+			svc.runbooks = &fakeRunbooks{createFn: func(string, string) (*database.Runbook, error) {
+				return &database.Runbook{}, change(db)
+			}}
+			seedProposal(t, db, evaluatorProposal("first", "runbook_new", `{"title":"T","content":"C"}`))
+			seedProposal(t, db, evaluatorProposal("second", "memory_new", memoryContent("a", "b")))
+			runAutoApprove(t, svc, autoRun)
+			wantProposal(t, db, "first", database.ProposalStatusApproved, "auto")
+			wantProposal(t, db, "second", database.ProposalStatusPending, "")
+		})
+	}
+}
+
+func TestAutoApprove_RunbookLeftForOperator(t *testing.T) {
+	const snapshot = `{"title":"Old","content":"old"}`
+	cases := map[string]struct{ kind, content, snapshot string }{
+		"new with a taken title":     {"runbook_new", `{"title":" dns ","content":"new"}`, ""},
+		"rename to a taken title":    {"runbook_update", `{"title":"Dns\n","content":"new"}`, snapshot},
+		"null snapshot":              {"runbook_update", `{"title":"New","content":"new"}`, `null`},
+		"empty snapshot":             {"runbook_update", `{"title":"New","content":"new"}`, `{}`},
+		"snapshot without content":   {"runbook_update", `{"title":"New","content":"new"}`, `{"title":"Old"}`},
+		"snapshot with a null title": {"runbook_update", `{"title":"New","content":"new"}`, `{"title":null,"content":"old"}`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc, db := newAutoApproveTest(t, "runbook_new", "runbook_update")
+			db.Create(&database.Runbook{ID: 7, Title: "Old", Content: "old"})
+			db.Create(&database.Runbook{ID: 8, Title: "DNS", Content: "steps"})
+			p := evaluatorProposal("p1", c.kind, c.content)
+			if c.kind == "runbook_update" {
+				p.TargetRef, p.CurrentSnapshot = "7", c.snapshot
+			}
+			seedProposal(t, db, p)
+			runAutoApprove(t, svc, autoRun)
+			wantProposal(t, db, "p1", database.ProposalStatusPending, "")
+			var changed int64
+			db.Model(&database.Runbook{}).Where("content = ?", "new").Count(&changed)
+			if changed != 0 {
+				t.Error("a runbook was written")
+			}
+		})
+	}
+}
+
+// An update that keeps its own title does not collide with itself.
+func TestAutoApprove_RunbookUpdateKeepsTitle(t *testing.T) {
+	svc, db := newAutoApproveTest(t, "runbook_update")
+	db.Create(&database.Runbook{ID: 7, Title: "DNS", Content: "old"})
+	p := evaluatorProposal("p1", "runbook_update", `{"title":"DNS","content":"new"}`)
+	p.TargetRef, p.CurrentSnapshot = "7", `{"title":"DNS","content":"old"}`
+	seedProposal(t, db, p)
+	runAutoApprove(t, svc, autoRun)
+	wantProposal(t, db, "p1", database.ProposalStatusApproved, "auto")
 }
 
 type recordingAutoApprover struct {

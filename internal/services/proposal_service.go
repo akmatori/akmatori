@@ -279,9 +279,13 @@ func (s *ProposalService) approveLocked(ctx context.Context, p *database.Proposa
 	applyErr := s.apply(ctx, p, approvedBy)
 
 	updates := map[string]interface{}{}
-	if applyErr != nil {
+	switch {
+	case errors.Is(applyErr, ErrProposalStale): // the target changed after checkStale
+		updates["status"] = database.ProposalStatusSuperseded
+		updates["apply_error"] = ""
+	case applyErr != nil:
 		updates["apply_error"] = applyErr.Error()
-	} else {
+	default:
 		now := time.Now()
 		updates["status"] = database.ProposalStatusApproved
 		updates["applied_at"] = &now
@@ -342,20 +346,7 @@ func (s *ProposalService) checkStale(p *database.Proposal) (bool, string) {
 		if err := s.db.Where("scope = ? AND name = ?", scope, name).First(&mem).Error; err != nil {
 			return true, fmt.Sprintf("memory %s no longer exists", p.TargetRef)
 		}
-		var snap proposalMemoryContent
-		if json.Unmarshal([]byte(p.CurrentSnapshot), &snap) != nil {
-			return false, ""
-		}
-		// The snapshot may predate the fact/feedback types; compare the
-		// normalized type so the migration alone does not mark it stale.
-		if mem.Body != snap.Body || mem.Description != snap.Description || NormalizeMemoryType(mem.Type) != NormalizeMemoryType(snap.Type) {
-			return true, "memory content changed since the proposal was created"
-		}
-		if (snap.Evidence != nil && *snap.Evidence != mem.Evidence) ||
-			(snap.Claim != nil && *snap.Claim != mem.Claim) ||
-			(snap.EvidenceNote != nil && *snap.EvidenceNote != mem.EvidenceNote) {
-			return true, "memory evidence changed since the proposal was created"
-		}
+		return memoryChangedSince(&mem, p.CurrentSnapshot)
 	case database.ProposalKindCronUpdate:
 		job, err := s.crons.GetJobByUUID(p.TargetRef)
 		if err != nil {
@@ -399,6 +390,26 @@ func (s *ProposalService) checkStale(p *database.Proposal) (bool, string) {
 		if livePrompt != snap.Prompt {
 			return true, "skill prompt changed since the proposal was created"
 		}
+	}
+	return false, ""
+}
+
+// memoryChangedSince compares a live memory with a proposal's snapshot of it.
+// An unreadable snapshot counts as unchanged.
+func memoryChangedSince(mem *database.Memory, snapshot string) (bool, string) {
+	var snap proposalMemoryContent
+	if json.Unmarshal([]byte(snapshot), &snap) != nil {
+		return false, ""
+	}
+	// The snapshot may predate the fact/feedback types; compare the
+	// normalized type so the migration alone does not mark it stale.
+	if mem.Body != snap.Body || mem.Description != snap.Description || NormalizeMemoryType(mem.Type) != NormalizeMemoryType(snap.Type) {
+		return true, "memory content changed since the proposal was created"
+	}
+	if (snap.Evidence != nil && *snap.Evidence != mem.Evidence) ||
+		(snap.Claim != nil && *snap.Claim != mem.Claim) ||
+		(snap.EvidenceNote != nil && *snap.EvidenceNote != mem.EvidenceNote) {
+		return true, "memory evidence changed since the proposal was created"
 	}
 	return false, ""
 }
@@ -473,16 +484,30 @@ func (s *ProposalService) apply(ctx context.Context, p *database.Proposal, appro
 		// A rewrite is not a check: the stored grade rules the merge
 		// (MergeStoredMemoryEvidence).
 		var stored database.Memory
-		if err := s.db.Where("scope = ? AND name = ?", mem.Scope, mem.Name).Take(&stored).Error; err == nil {
+		readErr := s.db.Where("scope = ? AND name = ?", mem.Scope, mem.Name).Take(&stored).Error
+		if readErr == nil {
 			MergeStoredMemoryEvidence(mem, &stored, content.Evidence == nil)
 		}
 		if approvedBy == database.ProposalApprovedByAuto {
 			mem.CreatedBy = MemoryCreatedByAgent
-			var err error
 			if p.Kind == database.ProposalKindMemoryNew {
-				_, err = s.memories.CreateMemory(mem) // a taken name is an error
-			} else {
-				_, err = s.memories.UpdateAgentMemory(mem)
+				_, err := s.memories.CreateMemory(mem) // a taken name is an error
+				return err
+			}
+			// decideMu does not stop other memory writers. Check the row that
+			// was just read again; the UPDATE holds only for that row.
+			if errors.Is(readErr, gorm.ErrRecordNotFound) {
+				return fmt.Errorf("%w: memory %s no longer exists", ErrProposalStale, p.TargetRef)
+			}
+			if readErr != nil {
+				return fmt.Errorf("read memory: %w", readErr)
+			}
+			if changed, reason := memoryChangedSince(&stored, p.CurrentSnapshot); changed {
+				return fmt.Errorf("%w: %s", ErrProposalStale, reason)
+			}
+			_, err := s.memories.UpdateAgentMemory(mem, &stored)
+			if errors.Is(err, ErrMemoryProtected) {
+				return fmt.Errorf("%w: %w", ErrProposalStale, err)
 			}
 			return err
 		}
@@ -651,12 +676,37 @@ func (s *ProposalService) SetChatIncident(uuid, incidentUUID string) error {
 }
 
 // AppendChatMessage persists one chat turn (role "operator" or "assistant").
+//
+// An operator message also moves the proposal's updated_at, in the same
+// transaction: an approve that read the row before then loses its claim
+// (transition), and auto-approve sees a discussed draft. When the proposal was
+// decided first, nothing is stored and the error is ErrProposalNotApprovable.
+// decideMu makes the message wait for a running apply, whose claim looks like
+// apply_failed.
 func (s *ProposalService) AppendChatMessage(proposalUUID, role, content string) error {
-	return s.db.Create(&database.ProposalChatMessage{
+	msg := &database.ProposalChatMessage{
 		ProposalUUID: proposalUUID,
 		Role:         role,
 		Content:      content,
-	}).Error
+	}
+	if role != database.ProposalChatRoleOperator {
+		return s.db.Create(msg).Error
+	}
+	s.decideMu.Lock()
+	defer s.decideMu.Unlock()
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&database.Proposal{}).
+			Where("uuid = ? AND status IN ?", proposalUUID,
+				[]database.ProposalStatus{database.ProposalStatusPending, database.ProposalStatusApplyFailed}).
+			Update("updated_at", time.Now())
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return fmt.Errorf("%w: it was decided at the same time", ErrProposalNotApprovable)
+		}
+		return tx.Create(msg).Error
+	})
 }
 
 // ListChatMessages returns the proposal's chat transcript, oldest first.

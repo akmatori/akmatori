@@ -20,6 +20,7 @@ type mockProposalManager struct {
 
 	approveErr error
 	rejectErr  error
+	appendErr  error
 
 	approvedUUID string
 	rejectedUUID string
@@ -102,6 +103,9 @@ func (m *mockProposalManager) SetChatIncident(uuid, incidentUUID string) error {
 }
 
 func (m *mockProposalManager) AppendChatMessage(proposalUUID, role, content string) error {
+	if m.appendErr != nil {
+		return m.appendErr
+	}
 	m.messages[proposalUUID] = append(m.messages[proposalUUID], database.ProposalChatMessage{
 		ProposalUUID: proposalUUID, Role: role, Content: content,
 	})
@@ -302,5 +306,22 @@ func TestHandleProposalChatPost_Validation(t *testing.T) {
 	w = doJSON(t, h, http.MethodPost, "/api/proposals/missing/chat", proposalChatRequest{Message: "hi"})
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d", w.Code)
+	}
+}
+
+// The proposal was pending when the handler read it and decided before the
+// message was stored.
+func TestHandleProposalChatPost_DecidedMeanwhile(t *testing.T) {
+	ws, _, cleanup := setupOneshotTest(t)
+	defer cleanup()
+	mgr := newMockProposalManager()
+	mgr.proposals["p1"] = &database.Proposal{UUID: "p1", Kind: database.ProposalKindRunbookNew, Status: database.ProposalStatusPending, Title: "One"}
+	mgr.appendErr = fmt.Errorf("%w: it was decided at the same time", services.ErrProposalNotApprovable)
+	h := newProposalAPIHandler(mgr)
+	h.agentWSHandler = ws
+
+	w := doJSON(t, h, http.MethodPost, "/api/proposals/p1/chat", proposalChatRequest{Message: "hi"})
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409, got %d: %s", w.Code, w.Body.String())
 	}
 }

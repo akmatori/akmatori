@@ -236,7 +236,11 @@ func (h *APIHandler) handleProposalChatPost(w http.ResponseWriter, r *http.Reque
 
 	// Persist the operator message FIRST so the transcript survives any agent
 	// failure downstream.
-	if err := h.proposalService.AppendChatMessage(p.UUID, "operator", message); err != nil {
+	if err := h.proposalService.AppendChatMessage(p.UUID, database.ProposalChatRoleOperator, message); err != nil {
+		if errors.Is(err, services.ErrProposalNotApprovable) {
+			api.RespondError(w, http.StatusConflict, err.Error())
+			return
+		}
 		api.RespondError(w, http.StatusInternalServerError, "failed to store chat message")
 		return
 	}

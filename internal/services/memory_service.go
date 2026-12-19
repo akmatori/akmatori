@@ -190,19 +190,22 @@ func (s *MemoryService) UpsertByName(m *database.Memory) (*database.Memory, erro
 }
 
 // ErrMemoryProtected is returned when an agent write targets a memory that an
-// operator owns, that summarizes a context file, or that is gone.
-var ErrMemoryProtected = errors.New("memory is protected from agent writes or no longer exists")
+// operator owns, that summarizes a context file, that changed since it was
+// read, or that is gone.
+var ErrMemoryProtected = errors.New("memory is protected from agent writes, was changed, or no longer exists")
 
-// UpdateAgentMemory rewrites the agent memory (scope, name) with agent rights:
-// the protection is in the UPDATE (memoryWritableWhere), as in the gateway's
-// memory.write, so an operator who takes the memory over in the meantime
-// wins. The authorship and the source incident stay as stored.
-func (s *MemoryService) UpdateAgentMemory(m *database.Memory) (*database.Memory, error) {
+// UpdateAgentMemory rewrites the agent memory (scope, name) with agent rights,
+// only while it is still the row the caller read. Both conditions are in the
+// UPDATE, so any write in the meantime wins. evidence_note is compared too:
+// the retention cleanup changes it without a new updated_at. The authorship
+// and the source incident stay as stored.
+func (s *MemoryService) UpdateAgentMemory(m, read *database.Memory) (*database.Memory, error) {
 	if err := s.validate(m); err != nil {
 		return nil, err
 	}
 	scope, name := strings.TrimSpace(m.Scope), strings.TrimSpace(m.Name)
 	res := s.db.Model(&database.Memory{}).Where(memoryWritableWhere, scope, name).
+		Where("id = ? AND updated_at = ? AND COALESCE(evidence_note, '') = ?", read.ID, read.UpdatedAt, read.EvidenceNote).
 		Updates(map[string]interface{}{
 			"type": m.Type, "description": m.Description, "body": m.Body,
 			"evidence": m.Evidence, "claim": m.Claim, "evidence_note": m.EvidenceNote,

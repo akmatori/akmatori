@@ -33,9 +33,12 @@ in to are auto-approved (below).
   successful run of the system `improvement-evaluator` job (`is_system` + name), for proposals with
   that run's `evaluation_run_uuid`; no sweep. `created_by=evaluator` is no proof of origin: the gateway
   stamps it on every `proposals.create`. At most 5 attempts per run, oldest first; `apply_failed` is
-  never retried
+  never retried. The settings are read again under `decideMu` before each attempt
+- an operator chat message moves the proposal's `updated_at` in the transaction that stores it, so a
+  concurrent approve loses its claim; on a decided proposal it is refused (409)
 - auto-approve leaves a proposal `pending` when it cites no incident, was edited or discussed
-  (`updated_at` after `created_at`, or a chat exists), or its snapshot is unreadable. Memory kinds also
+  (`updated_at` after `created_at`, or a chat or chat message exists), its snapshot is unreadable or
+  misses a field, or another runbook has the title (trimmed, any case). Memory kinds also
   when `MemoryGenerationEnabled` is off, the target is protected, a `memory_new` name is taken, the
   scope is not global or a non-system skill, or the name starts with `file-`
 - staleness: gateway captures `current_snapshot` at create (runbook/memory/cron); skill prompts
@@ -58,7 +61,8 @@ in to are auto-approved (below).
 - an operator who approves a `memory_*` proposal takes ownership (`UpsertByName` with
   `created_by=operator`): the memory becomes protected from agent writes. An auto-approve has agent
   rights only: `CreateMemory` with `created_by=agent`, or `UpdateAgentMemory`, which has the protection
-  in its WHERE. Proposal chat gets the
+  and the row version that was read in its WHERE; a memory that changed after the staleness check makes
+  the proposal `superseded`. Proposal chat gets the
   runbooks/memory built-ins for reading; the gateway refuses `memory.write`/`memory.delete` from
   proposal runs
 - incident feedback UI posts to `POST /api/incidents/{uuid}/feedback`; feedback memories feed the
