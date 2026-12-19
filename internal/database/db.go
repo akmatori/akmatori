@@ -1328,9 +1328,10 @@ func refreshSystemCronPrompt(job *CronJob, current string) {
 	slog.Warn("system cron prompt was edited by an operator and is kept; compare it with the current default", "name", job.Name)
 }
 
-// improvementEvaluatorCronName is the canonical name of the seeded
-// improvement-evaluator system cron. Hoisted so tests can pin idempotency.
-const improvementEvaluatorCronName = "improvement-evaluator"
+// ImprovementEvaluatorCronName is the canonical name of the seeded
+// improvement-evaluator system cron. Exported because the cron runner
+// auto-approves proposals only after a run of this job.
+const ImprovementEvaluatorCronName = "improvement-evaluator"
 
 // improvementEvaluatorCronSchedule runs the self-improvement review daily at
 // 05:00 UTC, after the 02:00 Dreaming pass has consolidated memory.
@@ -1362,7 +1363,7 @@ const improvementEvaluatorCronPrompt = `You are running the periodic self-improv
 // rows refuse the seed).
 func SeedImprovementEvaluatorCron() error {
 	var existing CronJob
-	err := DB.Where("name = ? AND is_system = ?", improvementEvaluatorCronName, true).First(&existing).Error
+	err := DB.Where("name = ? AND is_system = ?", ImprovementEvaluatorCronName, true).First(&existing).Error
 	if err == nil {
 		// Row exists — preserve operator edits to schedule/prompt/tools/enabled,
 		// but move a never-edited prompt to the current default.
@@ -1370,24 +1371,24 @@ func SeedImprovementEvaluatorCron() error {
 		return nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return fmt.Errorf("lookup system cron %s: %w", improvementEvaluatorCronName, err)
+		return fmt.Errorf("lookup system cron %s: %w", ImprovementEvaluatorCronName, err)
 	}
 
 	// Refuse to create when a non-system row shadows the slot (same recovery
 	// semantics as SeedSystemCronJobs).
 	var shadow int64
-	if err := DB.Model(&CronJob{}).Where("name = ?", improvementEvaluatorCronName).Count(&shadow).Error; err != nil {
-		return fmt.Errorf("shadow check for system cron %s: %w", improvementEvaluatorCronName, err)
+	if err := DB.Model(&CronJob{}).Where("name = ?", ImprovementEvaluatorCronName).Count(&shadow).Error; err != nil {
+		return fmt.Errorf("shadow check for system cron %s: %w", ImprovementEvaluatorCronName, err)
 	}
 	if shadow > 0 {
 		slog.Warn("system cron seed skipped: non-system row shadows the name",
-			"name", improvementEvaluatorCronName)
+			"name", ImprovementEvaluatorCronName)
 		return nil
 	}
 
 	row := &CronJob{
 		UUID:         uuid.New().String(),
-		Name:         improvementEvaluatorCronName,
+		Name:         ImprovementEvaluatorCronName,
 		Schedule:     improvementEvaluatorCronSchedule,
 		Prompt:       improvementEvaluatorCronPrompt,
 		IsSystem:     true,
@@ -1399,19 +1400,19 @@ func SeedImprovementEvaluatorCron() error {
 	// enabled to true without the explicit pin.
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(row).Error; err != nil {
-			return fmt.Errorf("seed system cron %s: %w", improvementEvaluatorCronName, err)
+			return fmt.Errorf("seed system cron %s: %w", ImprovementEvaluatorCronName, err)
 		}
 		if err := tx.Model(row).Update("enabled", false).Error; err != nil {
-			return fmt.Errorf("pin seeded system cron %s to disabled: %w", improvementEvaluatorCronName, err)
+			return fmt.Errorf("pin seeded system cron %s to disabled: %w", ImprovementEvaluatorCronName, err)
 		}
 		if err := tx.Model(row).Update("tools_enabled", false).Error; err != nil {
-			return fmt.Errorf("pin seeded system cron %s tools_enabled: %w", improvementEvaluatorCronName, err)
+			return fmt.Errorf("pin seeded system cron %s tools_enabled: %w", ImprovementEvaluatorCronName, err)
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
-	slog.Info("seeded system cron job", "name", improvementEvaluatorCronName, "enabled", false)
+	slog.Info("seeded system cron job", "name", ImprovementEvaluatorCronName, "enabled", false)
 	return nil
 }
 

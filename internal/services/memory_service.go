@@ -189,6 +189,40 @@ func (s *MemoryService) UpsertByName(m *database.Memory) (*database.Memory, erro
 	return saved, nil
 }
 
+// ErrMemoryProtected is returned when an agent write targets a memory that an
+// operator owns, that summarizes a context file, or that is gone.
+var ErrMemoryProtected = errors.New("memory is protected from agent writes or no longer exists")
+
+// UpdateAgentMemory rewrites the agent memory (scope, name) with agent rights:
+// the protection is in the UPDATE (memoryWritableWhere), as in the gateway's
+// memory.write, so an operator who takes the memory over in the meantime
+// wins. The authorship and the source incident stay as stored.
+func (s *MemoryService) UpdateAgentMemory(m *database.Memory) (*database.Memory, error) {
+	if err := s.validate(m); err != nil {
+		return nil, err
+	}
+	scope, name := strings.TrimSpace(m.Scope), strings.TrimSpace(m.Name)
+	res := s.db.Model(&database.Memory{}).Where(memoryWritableWhere, scope, name).
+		Updates(map[string]interface{}{
+			"type": m.Type, "description": m.Description, "body": m.Body,
+			"evidence": m.Evidence, "claim": m.Claim, "evidence_note": m.EvidenceNote,
+		})
+	if res.Error != nil {
+		return nil, fmt.Errorf("failed to update memory: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return nil, fmt.Errorf("%w: %s/%s", ErrMemoryProtected, scope, name)
+	}
+	if err := s.SyncMemoryFiles(); err != nil {
+		return nil, fmt.Errorf("memory updated but file sync failed: %w", err)
+	}
+	var saved database.Memory
+	if err := s.db.Where("scope = ? AND name = ?", scope, name).First(&saved).Error; err != nil {
+		return nil, fmt.Errorf("failed to read updated memory: %w", err)
+	}
+	return &saved, nil
+}
+
 // DeleteMemory removes a memory by ID and re-syncs files.
 func (s *MemoryService) DeleteMemory(id uint) error {
 	// The uses follow the memory (ON DELETE CASCADE in PostgreSQL); the

@@ -289,6 +289,36 @@ components:
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
+    Proposal:
+      type: object
+      description: A self-improvement proposal from the improvement-evaluator cron job.
+      properties:
+        id: {type: integer}
+        uuid: {type: string, format: uuid}
+        kind: {type: string, enum: [runbook_new, runbook_update, memory_new, memory_update, cron_new, cron_update, skill_prompt_update]}
+        status: {type: string, enum: [pending, approved, rejected, apply_failed, superseded]}
+        title: {type: string}
+        reasoning: {type: string}
+        target_ref: {type: string, description: 'Runbook id, memory "scope/name", cron job UUID or skill name. Empty for the *_new kinds.'}
+        current_snapshot: {type: string, description: JSON document of the target when the proposal was created}
+        proposed_content: {type: string, description: JSON document with the proposed content}
+        source_incident_uuids:
+          type: object
+          nullable: true
+          properties:
+            uuids: {type: array, items: {type: string}}
+        evaluation_run_uuid: {type: string}
+        chat_incident_uuid: {type: string}
+        created_by: {type: string, enum: [evaluator, operator]}
+        approved_by:
+          type: string
+          enum: [operator, auto, ""]
+          description: Who made the last approve attempt, also when it ended as apply_failed or superseded. Empty when nobody tried, and for proposals decided before this field existed.
+        apply_error: {type: string}
+        applied_at: {type: string, format: date-time}
+        created_at: {type: string, format: date-time}
+        updated_at: {type: string, format: date-time}
+
     PaginationMeta:
       type: object
       properties:
@@ -1557,6 +1587,50 @@ paths:
         '404':
           description: Configuration not found
 
+  /settings/general:
+    get:
+      summary: Get general settings
+      description: Returns every general setting with its effective value. Only the proposal policy is described here.
+      operationId: getGeneralSettings
+      tags: [Settings]
+      responses:
+        '200':
+          description: General settings
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  proposal_auto_approve_kinds:
+                    type: array
+                    description: Proposal kinds that are applied without an operator. Empty by default.
+                    items: {type: string, enum: [memory_new, memory_update, runbook_new, runbook_update]}
+    put:
+      summary: Update general settings
+      description: Partial update; an omitted field keeps its value.
+      operationId: updateGeneralSettings
+      tags: [Settings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                proposal_auto_approve_kinds:
+                  type: array
+                  description: |
+                    Replaces the list; `[]` turns auto-approve off. After a successful run of the
+                    improvement-evaluator system cron job, its pending proposals of these kinds are applied,
+                    at most 5 per run. cron_new, cron_update and skill_prompt_update always need an operator
+                    and are refused with 400.
+                  items: {type: string, enum: [memory_new, memory_update, runbook_new, runbook_update]}
+      responses:
+        '200':
+          description: Updated general settings
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
   /settings/proxy:
     get:
       summary: Get proxy settings
@@ -2024,6 +2098,45 @@ paths:
       responses:
         '204':
           description: Channel deleted
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /proposals:
+    get:
+      summary: List self-improvement proposals, newest first
+      operationId: listProposals
+      tags: [Proposals]
+      parameters:
+        - {in: query, name: status, schema: {type: string}}
+        - {in: query, name: kind, schema: {type: string}}
+        - {in: query, name: page, schema: {type: integer}}
+        - {in: query, name: per_page, schema: {type: integer}}
+      responses:
+        '200':
+          description: One page of proposals
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: array
+                    items: {$ref: '#/components/schemas/Proposal'}
+                  pagination: {$ref: '#/components/schemas/PaginationMeta'}
+
+  /proposals/{uuid}:
+    parameters:
+      - {in: path, name: uuid, required: true, schema: {type: string}}
+    get:
+      summary: Get a proposal
+      operationId: getProposal
+      tags: [Proposals]
+      responses:
+        '200':
+          description: The proposal
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Proposal'}
         '404':
           $ref: '#/components/responses/NotFound'
 

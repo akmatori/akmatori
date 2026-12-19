@@ -39,6 +39,8 @@ Cron jobs run on a per-job schedule and always execute as a full agent investiga
   update one firing alert; the incident it opens is posted to the job's result channel
   (`ReportChannel`, same resolution as the tick, nothing when `post_results` is off)
 - the seeded `Dreaming` cron dedupes `/akmatori/memory/global/` via memory-writer tombstones
+- after a successful `improvement-evaluator` system run, `execute` auto-approves that run's proposals of
+  the kinds the operator opted in to (none by default; see the `proposals` rule)
 - cron expressions are validated at write time (invalid → 400); `CronRunner` survives tick failures,
   recording `LastRunStatus=error` + `LastRunError`
 - manual fire is `POST /api/cron-jobs/{uuid}/run`; CRUD reloads the runner without restart

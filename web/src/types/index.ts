@@ -409,6 +409,8 @@ export interface Proposal {
   evaluation_run_uuid: string;
   chat_incident_uuid: string;
   created_by: string;
+  // Who made the last approve attempt; "" on undecided and older rows.
+  approved_by: 'operator' | 'auto' | '';
   apply_error: string;
   applied_at?: string;
   created_at: string;
@@ -797,6 +799,8 @@ export interface GeneralSettings {
   // Agent-written memory. Defaults ON; off, agents stop writing memory and
   // their memory files are discarded. Operator memory edits still work.
   memory_generation_enabled: boolean;
+  // Proposal kinds applied without an operator; [] (the default) = none.
+  proposal_auto_approve_kinds: ProposalKind[];
 }
 
 export interface GeneralSettingsUpdate {
@@ -812,6 +816,7 @@ export interface GeneralSettingsUpdate {
   incident_auto_close_enabled?: boolean;
   incident_auto_close_minutes?: number;
   memory_generation_enabled?: boolean;
+  proposal_auto_approve_kinds?: ProposalKind[];
 }
 
 // Pagination

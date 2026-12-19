@@ -43,6 +43,26 @@ func ValidProposalKinds() []string {
 	}
 }
 
+// AutoApprovableProposalKinds returns the kinds an operator may opt in to
+// auto-approve. cron_* and skill_prompt_update change what the agent does on
+// its own, so they always need an operator. The list is checked when the
+// setting is saved and again before each auto-approve, so an edited settings
+// row cannot widen it.
+func AutoApprovableProposalKinds() []string {
+	return []string{
+		ProposalKindMemoryNew,
+		ProposalKindMemoryUpdate,
+		ProposalKindRunbookNew,
+		ProposalKindRunbookUpdate,
+	}
+}
+
+// Who made the last approve attempt on a proposal (Proposal.ApprovedBy).
+const (
+	ProposalApprovedByOperator = "operator"
+	ProposalApprovedByAuto     = "auto"
+)
+
 // Proposal creator kinds.
 const (
 	ProposalCreatedByEvaluator = "evaluator"
@@ -93,7 +113,11 @@ type Proposal struct {
 	// empty until the operator sends the first chat message.
 	ChatIncidentUUID string `gorm:"size:36" json:"chat_incident_uuid"`
 
-	CreatedBy  string     `gorm:"size:32" json:"created_by"`
+	CreatedBy string `gorm:"size:32" json:"created_by"`
+	// ApprovedBy is who made the last approve attempt: "operator" or "auto",
+	// also when it ended in apply_failed or superseded. Empty when nobody
+	// tried, and on rows decided before the column existed.
+	ApprovedBy string     `gorm:"size:16" json:"approved_by"`
 	ApplyError string     `gorm:"type:text" json:"apply_error"`
 	AppliedAt  *time.Time `json:"applied_at,omitempty"`
 	CreatedAt  time.Time  `json:"created_at"`

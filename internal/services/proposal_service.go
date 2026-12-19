@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akmatori/akmatori/internal/database"
@@ -86,6 +87,10 @@ type ProposalService struct {
 	memories MemoryManager
 	crons    CronJobManager
 	skills   SkillManager
+
+	// decideMu serializes approve, reject and auto-approve, so a click during
+	// an auto-approve waits and then sees the final status.
+	decideMu sync.Mutex
 }
 
 // NewProposalService constructs a ProposalService bound to the global DB.
@@ -164,14 +169,32 @@ func (s *ProposalService) backfillSkillSnapshot(p *database.Proposal) {
 		return
 	}
 	p.CurrentSnapshot = string(b)
+	// UpdateColumn: the backfill is not an edit, updated_at stays.
 	if err := s.db.Model(&database.Proposal{}).Where("uuid = ?", p.UUID).
-		Update("current_snapshot", p.CurrentSnapshot).Error; err != nil {
+		UpdateColumn("current_snapshot", p.CurrentSnapshot).Error; err != nil {
 		slog.Warn("failed to persist skill snapshot backfill", "proposal", p.UUID, "err", err)
 	}
 }
 
 // Reject marks a pending (or apply_failed) proposal rejected.
 func (s *ProposalService) Reject(uuid string) (*database.Proposal, error) {
+	s.decideMu.Lock()
+	defer s.decideMu.Unlock()
+
+	p, err := s.getApprovable(uuid)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.transition(p, map[string]interface{}{"status": database.ProposalStatusRejected}); err != nil {
+		return nil, err
+	}
+	p.Status = database.ProposalStatusRejected
+	return p, nil
+}
+
+// getApprovable loads a proposal that can be approved or rejected: pending or
+// apply_failed, else ErrProposalNotApprovable.
+func (s *ProposalService) getApprovable(uuid string) (*database.Proposal, error) {
 	p, err := s.GetProposal(uuid)
 	if err != nil {
 		return nil, err
@@ -179,16 +202,27 @@ func (s *ProposalService) Reject(uuid string) (*database.Proposal, error) {
 	if p.Status != database.ProposalStatusPending && p.Status != database.ProposalStatusApplyFailed {
 		return nil, fmt.Errorf("%w: status is %s", ErrProposalNotApprovable, p.Status)
 	}
-	if err := s.db.Model(&database.Proposal{}).Where("uuid = ?", uuid).
-		Update("status", database.ProposalStatusRejected).Error; err != nil {
-		return nil, err
-	}
-	p.Status = database.ProposalStatusRejected
 	return p, nil
 }
 
-// Approve applies the proposal through the existing managers and transitions
-// its status. Semantics:
+// transition updates the proposal only while the row is still the one that was
+// read: same status, not edited since. Otherwise it changes nothing and
+// returns ErrProposalNotApprovable.
+func (s *ProposalService) transition(p *database.Proposal, updates map[string]interface{}) error {
+	res := s.db.Model(&database.Proposal{}).
+		Where("uuid = ? AND status = ? AND updated_at = ?", p.UUID, p.Status, p.UpdatedAt).
+		Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: it was changed at the same time", ErrProposalNotApprovable)
+	}
+	return nil
+}
+
+// Approve applies the proposal for an operator through the existing managers
+// and transitions its status. Semantics:
 //
 //  1. Only pending or apply_failed proposals can be approved (409 otherwise);
 //     re-approving an apply_failed proposal retries the apply.
@@ -199,31 +233,53 @@ func (s *ProposalService) Reject(uuid string) (*database.Proposal, error) {
 //     sync, cron runner reload, and SKILL.md regeneration all behave exactly
 //     as an operator-driven edit would.
 //  4. Success → approved + applied_at; failure → apply_failed + apply_error.
-//     The status write happens last so a failed apply never leaves an
+//     The approved status is written last so a failed apply never leaves an
 //     approved row without its side effects.
 func (s *ProposalService) Approve(ctx context.Context, uuid string) (*database.Proposal, error) {
-	p, err := s.GetProposal(uuid)
+	s.decideMu.Lock()
+	defer s.decideMu.Unlock()
+
+	p, err := s.getApprovable(uuid)
 	if err != nil {
 		return nil, err
 	}
-	if p.Status != database.ProposalStatusPending && p.Status != database.ProposalStatusApplyFailed {
-		return nil, fmt.Errorf("%w: status is %s", ErrProposalNotApprovable, p.Status)
-	}
+	return s.approveLocked(ctx, p, database.ProposalApprovedByOperator)
+}
 
+// proposalApplyInterrupted is the apply_error of a proposal whose apply
+// started and did not report back (the API stopped in the middle).
+const proposalApplyInterrupted = "the apply did not finish; check the target before you retry"
+
+// approveLocked runs steps 2-4 of Approve on a row the caller read under
+// decideMu. The row is claimed before the apply: it goes to apply_failed with
+// a conditional UPDATE, so the gateway no longer accepts draft edits, a second
+// approver that read the same row loses, and a crash leaves a row that only an
+// operator retries.
+func (s *ProposalService) approveLocked(ctx context.Context, p *database.Proposal, approvedBy string) (*database.Proposal, error) {
 	if stale, reason := s.checkStale(p); stale {
-		if err := s.db.Model(&database.Proposal{}).Where("uuid = ?", uuid).
-			Update("status", database.ProposalStatusSuperseded).Error; err != nil {
+		if err := s.transition(p, map[string]interface{}{
+			"status":      database.ProposalStatusSuperseded,
+			"approved_by": approvedBy,
+		}); err != nil {
 			return nil, err
 		}
 		p.Status = database.ProposalStatusSuperseded
+		p.ApprovedBy = approvedBy
 		return p, fmt.Errorf("%w: %s", ErrProposalStale, reason)
 	}
 
-	applyErr := s.apply(ctx, p)
+	if err := s.transition(p, map[string]interface{}{
+		"status":      database.ProposalStatusApplyFailed,
+		"approved_by": approvedBy,
+		"apply_error": proposalApplyInterrupted,
+	}); err != nil {
+		return nil, err
+	}
+
+	applyErr := s.apply(ctx, p, approvedBy)
 
 	updates := map[string]interface{}{}
 	if applyErr != nil {
-		updates["status"] = database.ProposalStatusApplyFailed
 		updates["apply_error"] = applyErr.Error()
 	} else {
 		now := time.Now()
@@ -231,11 +287,11 @@ func (s *ProposalService) Approve(ctx context.Context, uuid string) (*database.P
 		updates["applied_at"] = &now
 		updates["apply_error"] = ""
 	}
-	if err := s.db.Model(&database.Proposal{}).Where("uuid = ?", uuid).Updates(updates).Error; err != nil {
+	if err := s.db.Model(&database.Proposal{}).Where("uuid = ?", p.UUID).Updates(updates).Error; err != nil {
 		return nil, fmt.Errorf("proposal applied (%v) but status update failed: %w", applyErr == nil, err)
 	}
 
-	refreshed, err := s.GetProposal(uuid)
+	refreshed, err := s.GetProposal(p.UUID)
 	if err != nil {
 		return nil, err
 	}
@@ -348,7 +404,9 @@ func (s *ProposalService) checkStale(p *database.Proposal) (bool, string) {
 }
 
 // apply executes the per-kind mutation through the existing managers.
-func (s *ProposalService) apply(ctx context.Context, p *database.Proposal) error {
+// approvedBy matters for memories only: an operator approval takes ownership
+// of the memory, an auto-approve writes with the rights of an agent.
+func (s *ProposalService) apply(ctx context.Context, p *database.Proposal, approvedBy string) error {
 	switch p.Kind {
 	case database.ProposalKindRunbookNew, database.ProposalKindRunbookUpdate:
 		var content proposalRunbookContent
@@ -417,6 +475,16 @@ func (s *ProposalService) apply(ctx context.Context, p *database.Proposal) error
 		var stored database.Memory
 		if err := s.db.Where("scope = ? AND name = ?", mem.Scope, mem.Name).Take(&stored).Error; err == nil {
 			MergeStoredMemoryEvidence(mem, &stored, content.Evidence == nil)
+		}
+		if approvedBy == database.ProposalApprovedByAuto {
+			mem.CreatedBy = MemoryCreatedByAgent
+			var err error
+			if p.Kind == database.ProposalKindMemoryNew {
+				_, err = s.memories.CreateMemory(mem) // a taken name is an error
+			} else {
+				_, err = s.memories.UpdateAgentMemory(mem)
+			}
+			return err
 		}
 		// UpsertByName is idempotent by (scope, name) and syncs files itself.
 		_, err := s.memories.UpsertByName(mem)

@@ -113,6 +113,7 @@ type MemoryManager interface {
 	CreateWithUniqueName(m *database.Memory) (*database.Memory, error)
 	UpdateMemory(id uint, m *database.Memory, set MemoryUpdateSet) (*database.Memory, error)
 	UpsertByName(m *database.Memory) (*database.Memory, error)
+	UpdateAgentMemory(m *database.Memory) (*database.Memory, error)
 	DeleteMemory(id uint) error
 	GetMemory(id uint) (*database.Memory, error)
 	ListMemories(f MemoryFilter) ([]database.Memory, error)
@@ -226,6 +227,13 @@ type ProposalManager interface {
 	AppendChatMessage(proposalUUID, role, content string) error
 	ListChatMessages(proposalUUID string) ([]database.ProposalChatMessage, error)
 	ChatToolAllowlist() []ToolAllowlistEntry
+}
+
+// ProposalAutoApprover applies the proposals of a finished
+// improvement-evaluator run that the operator's policy allows. Satisfied by
+// *ProposalService; the cron runner depends on this interface.
+type ProposalAutoApprover interface {
+	AutoApproveRun(ctx context.Context, evaluationRunUUID string) error
 }
 
 // MCPServerManager defines the interface for MCP server configuration CRUD operations.

@@ -1,0 +1,70 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import type { Proposal } from '../types';
+
+const proposalsApi = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
+
+vi.mock('../api/client', () => ({ proposalsApi }));
+vi.mock('../components/proposals/ProposalChatPanel', () => ({ default: () => null }));
+
+import Proposals from './Proposals';
+import ProposalDetail from './ProposalDetail';
+
+const proposal = (over: Partial<Proposal>): Proposal => ({
+  id: 1,
+  uuid: 'p1',
+  kind: 'runbook_update',
+  status: 'approved',
+  title: 'Refresh the DNS runbook',
+  reasoning: '',
+  target_ref: '7',
+  current_snapshot: '{"title":"DNS","content":"old steps"}',
+  proposed_content: '{"title":"DNS","content":"new steps"}',
+  evaluation_run_uuid: '',
+  chat_incident_uuid: '',
+  created_by: 'evaluator',
+  approved_by: 'auto',
+  apply_error: '',
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
+  ...over,
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe('auto-approved badge', () => {
+  it('marks only automatic decisions in the list', async () => {
+    proposalsApi.list.mockResolvedValue({
+      data: [
+        proposal({}),
+        proposal({ uuid: 'p2', title: 'By hand', approved_by: 'operator' }),
+        proposal({ uuid: 'p3', title: 'Before the upgrade', approved_by: '' }),
+        proposal({ uuid: 'p4', title: 'Broken', status: 'apply_failed' }),
+      ],
+      pagination: { total: 4 },
+    });
+    render(<MemoryRouter><Proposals /></MemoryRouter>);
+
+    const row = (title: string) => screen.getByText(title).closest('tr')?.textContent;
+    await screen.findByText('By hand');
+    expect(row('Refresh the DNS runbook')).toContain('Auto-approved');
+    expect(row('By hand')).not.toContain('Auto-approve');
+    expect(row('Before the upgrade')).not.toContain('Auto-approve');
+    expect(row('Broken')).toContain('Auto-approve tried');
+  });
+
+  it('shows the badge and the diff on the detail page', async () => {
+    proposalsApi.get.mockResolvedValue(proposal({}));
+    render(
+      <MemoryRouter initialEntries={['/proposals/p1']}>
+        <Routes><Route path="/proposals/:uuid" element={<ProposalDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('Auto-approved')).toBeTruthy();
+    expect(screen.getByText('old steps')).toBeTruthy();
+    expect(screen.getByText('new steps')).toBeTruthy();
+  });
+});

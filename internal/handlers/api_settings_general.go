@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/akmatori/akmatori/internal/api"
@@ -76,6 +77,9 @@ func applyGeneralSettingsDefaults(s *database.GeneralSettings) {
 	if s.MemoryGenerationEnabled == nil {
 		v := true
 		s.MemoryGenerationEnabled = &v
+	}
+	if s.ProposalAutoApproveKinds == nil {
+		s.ProposalAutoApproveKinds = database.StringList{}
 	}
 }
 
@@ -174,6 +178,19 @@ func (h *APIHandler) handleGeneralSettings(w http.ResponseWriter, r *http.Reques
 		if req.MemoryGenerationEnabled != nil {
 			memoryGenerationChanged = *req.MemoryGenerationEnabled != settings.GetMemoryGenerationEnabled()
 			settings.MemoryGenerationEnabled = req.MemoryGenerationEnabled
+		}
+		if req.ProposalAutoApproveKinds != nil {
+			allowed := database.AutoApprovableProposalKinds()
+			for _, kind := range *req.ProposalAutoApproveKinds {
+				if !slices.Contains(allowed, kind) {
+					api.RespondError(w, http.StatusBadRequest,
+						fmt.Sprintf("proposal_auto_approve_kinds: %q cannot be auto-approved (allowed: %s)", kind, strings.Join(allowed, ", ")))
+					return
+				}
+			}
+			// Stored without duplicates, in the canonical order; none is nil.
+			settings.ProposalAutoApproveKinds = *req.ProposalAutoApproveKinds
+			settings.ProposalAutoApproveKinds = settings.GetProposalAutoApproveKinds()
 		}
 
 		if err := database.UpdateGeneralSettings(settings); err != nil {

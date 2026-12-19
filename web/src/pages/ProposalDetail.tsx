@@ -5,6 +5,7 @@ import LoadingSpinner from '../components/LoadingSpinner';
 import ErrorMessage from '../components/ErrorMessage';
 import ProposalDiff from '../components/proposals/ProposalDiff';
 import ProposalChatPanel from '../components/proposals/ProposalChatPanel';
+import AutoApprovalBadge from '../components/proposals/AutoApprovalBadge';
 import { proposalsApi } from '../api/client';
 import type { Proposal } from '../types';
 import {
@@ -94,6 +95,7 @@ export default function ProposalDetail() {
             <div className="flex items-center gap-2 mb-2">
               <span className="badge badge-primary">{kc.label}</span>
               <span className={`badge ${sc.badgeClass}`}>{sc.label}</span>
+              <AutoApprovalBadge proposal={proposal} />
             </div>
             <h1 className="text-xl font-semibold text-fg">
               {proposal.title}

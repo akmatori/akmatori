@@ -25,9 +25,9 @@ func withSeedDB(t *testing.T) *gorm.DB {
 func TestSeedSystemCrons_ReplaceUneditedLegacyPrompt(t *testing.T) {
 	db := withSeedDB(t)
 	legacyDreaming := legacySystemCronPrompts[dreamingCronName][0]
-	legacyEval := legacySystemCronPrompts[improvementEvaluatorCronName][0]
+	legacyEval := legacySystemCronPrompts[ImprovementEvaluatorCronName][0]
 	db.Create(&CronJob{UUID: "d", Name: dreamingCronName, Schedule: "0 2 * * *", Prompt: legacyDreaming, IsSystem: true})
-	db.Create(&CronJob{UUID: "e", Name: improvementEvaluatorCronName, Schedule: "0 5 * * *", Prompt: legacyEval, IsSystem: true})
+	db.Create(&CronJob{UUID: "e", Name: ImprovementEvaluatorCronName, Schedule: "0 5 * * *", Prompt: legacyEval, IsSystem: true})
 
 	if err := SeedSystemCronJobs(); err != nil {
 		t.Fatal(err)
@@ -37,7 +37,7 @@ func TestSeedSystemCrons_ReplaceUneditedLegacyPrompt(t *testing.T) {
 	}
 	var d, e CronJob
 	db.Where("name = ?", dreamingCronName).First(&d)
-	db.Where("name = ?", improvementEvaluatorCronName).First(&e)
+	db.Where("name = ?", ImprovementEvaluatorCronName).First(&e)
 	if d.Prompt != dreamingCronPrompt {
 		t.Error("unedited legacy Dreaming prompt was not replaced")
 	}
