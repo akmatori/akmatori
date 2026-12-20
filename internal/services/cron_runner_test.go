@@ -2089,6 +2089,29 @@ func TestCronRunner_JobLLMConfig(t *testing.T) {
 			wantReason:   `"cheap" is not fully configured`,
 		},
 		{
+			name: "config with a blank API key",
+			setup: func(t *testing.T, db *gorm.DB) *uint {
+				cfg := seedJobLLM(t, db, true, " \t")
+				return &cfg.ID
+			},
+			wantProvider: "openai",
+			wantFrom:     "anthropic/small-model",
+			wantReason:   `"cheap" is not fully configured`,
+		},
+		{
+			name: "Codex config needs no API key",
+			setup: func(t *testing.T, db *gorm.DB) *uint {
+				database.SetCodexConnected(true)
+				t.Cleanup(func() { database.SetCodexConnected(false) })
+				cfg := seedJobLLM(t, db, true, "")
+				if err := db.Model(&cfg).Update("provider", database.LLMProviderOpenAICodex).Error; err != nil {
+					t.Fatal(err)
+				}
+				return &cfg.ID
+			},
+			wantProvider: string(database.LLMProviderOpenAICodex),
+		},
+		{
 			name: "config without a model",
 			setup: func(t *testing.T, db *gorm.DB) *uint {
 				cfg := seedJobLLM(t, db, true, "job-key")

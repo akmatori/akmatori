@@ -615,8 +615,11 @@ func (r *CronRunner) resolveLLM(job *database.CronJob) (llm *LLMSettingsForWorke
 		// IsConfigured accepts a blank model, but the worker would replace it
 		// with its own default, which may not exist at the job's provider.
 		hasModel := strings.TrimSpace(own.Model) != ""
+		// It also accepts a blank API key, and the worker does not fall back on
+		// authentication errors. A Codex subscription has no key.
+		hasKey := own.Provider == database.LLMProviderOpenAICodex || strings.TrimSpace(own.APIKey) != ""
 		if err == nil && hasModel {
-			if llm := BuildLLMSettingsForWorker(&own); llm != nil {
+			if llm := BuildLLMSettingsForWorker(&own); llm != nil && hasKey {
 				return llm, "", ""
 			}
 			fallbackFrom = fmt.Sprintf("%s/%s", own.Provider, own.Model)
