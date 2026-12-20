@@ -31,9 +31,9 @@ export default function RunsTab({ runs }: RunsTabProps) {
               {run.fallback_from && (
                 <span
                   className="inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium bg-yellow-100 dark:bg-yellow-900/30 text-yellow-800 dark:text-yellow-300"
-                  title={`Primary ${run.fallback_from} failed: ${run.fallback_reason ?? 'unknown error'}`}
+                  title={run.fallback_reason || 'No reason recorded'}
                 >
-                  Fallback LLM (primary {run.fallback_from})
+                  Fallback LLM (instead of {run.fallback_from})
                 </span>
               )}
             </p>

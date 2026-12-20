@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/akmatori/akmatori/internal/api"
 	"github.com/akmatori/akmatori/internal/database"
 	"github.com/akmatori/akmatori/internal/messaging"
 	"github.com/google/uuid"
@@ -41,6 +42,10 @@ var ErrChannelNotPostable = errors.New("channel cannot be used for outbound post
 // it to 409 without leaking schema details.
 var ErrSystemCronImmutable = errors.New("system cron jobs cannot be deleted")
 
+// ErrLLMConfigNotFound is returned when a cron job references an LLM config
+// that does not exist; the API maps it to 400.
+var ErrLLMConfigNotFound = errors.New("LLM config not found")
+
 // cronChannelPostTimeout caps how long the outbound provider call can block
 // the tick goroutine. A hung Slack API call (network outage, rate limit) would
 // otherwise pin the per-job goroutine indefinitely; capping at 30s keeps the
@@ -58,6 +63,9 @@ const cronProviderResolveDefault = database.MessagingProviderSlack
 //
 // BuiltinTools is a pointer to a slice so the handler can distinguish
 // "leave built-ins alone" (nil) from "replace with empty list" (&[]string{}).
+//
+// LLMConfigID has the same three cases: not Set leaves the config alone, a nil
+// Value goes back to the active config, a Value picks that config.
 type CronJobUpdate struct {
 	Name         *string
 	Schedule     *string
@@ -67,6 +75,7 @@ type CronJobUpdate struct {
 	PostResults  *bool
 	ToolsEnabled *bool
 	BuiltinTools *[]string
+	LLMConfigID  api.Nullable[uint]
 }
 
 // CronJobTools is the tool access of a new cron job (see the
@@ -415,22 +424,21 @@ func (r *CronRunner) execute(job *database.CronJob) {
 		r.recordResult(job, database.CronJobRunStatusError, fmt.Sprintf("prepare run: %v", err))
 		return
 	}
+	llmSettings, fallbackFrom, fallbackReason := r.resolveLLM(job)
 	runID, err := r.skills.BeginRun(RunStart{
-		ScopeUUID:  scopeUUID,
-		EventUUID:  eventUUID,
-		SourceKind: database.IncidentSourceKindCron,
-		SourceUUID: job.UUID,
-		RootSkill:  cronAgentSkillName,
+		ScopeUUID:      scopeUUID,
+		EventUUID:      eventUUID,
+		SourceKind:     database.IncidentSourceKindCron,
+		SourceUUID:     job.UUID,
+		RootSkill:      cronAgentSkillName,
+		FallbackFrom:   fallbackFrom,
+		FallbackReason: fallbackReason,
 	})
 	if err != nil {
 		r.recordResult(job, database.CronJobRunStatusError, fmt.Sprintf("begin run: %v", err))
 		return
 	}
 
-	var llmSettings *LLMSettingsForWorker
-	if dbSettings, err := database.GetLLMSettings(); err == nil && dbSettings != nil {
-		llmSettings = BuildLLMSettingsForWorker(dbSettings)
-	}
 	// Only the cron-agent root skill is enabled for the run. The global
 	// enabled-skills set (incident-manager + operator skills) is intentionally
 	// NOT forwarded — a scheduled cron run should not pick up the alert-driven
@@ -589,6 +597,45 @@ func formatCronAgentMessage(job *database.CronJob, response string, hasError boo
 		body = "Investigation completed (no output)"
 	}
 	return capCronMessageBytes(fmt.Sprintf("**%s**  \n%s", name, body))
+}
+
+// resolveLLM returns the LLM config of a tick: the job's own config, or the
+// active config when the job has none. A job config that cannot run (gone,
+// disabled, not configured) does not fail the tick: the active config is used,
+// and fallbackFrom + fallbackReason say what was replaced and why, for the run
+// row.
+func (r *CronRunner) resolveLLM(job *database.CronJob) (llm *LLMSettingsForWorker, fallbackFrom, fallbackReason string) {
+	if job.LLMSettingsID != nil {
+		id := *job.LLMSettingsID
+		fallbackFrom = fmt.Sprintf("config #%d", id)
+
+		var own database.LLMSettings
+		err := r.db.First(&own, id).Error
+		if err == nil {
+			if llm := BuildLLMSettingsForWorker(&own); llm != nil {
+				return llm, "", ""
+			}
+			fallbackFrom = fmt.Sprintf("%s/%s", own.Provider, own.Model)
+		}
+		var problem string
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			problem = fmt.Sprintf("#%d no longer exists", id)
+		case err != nil:
+			problem = fmt.Sprintf("#%d could not be loaded", id)
+		case !own.Enabled:
+			problem = fmt.Sprintf("%q is disabled", own.Name)
+		default:
+			problem = fmt.Sprintf("%q is not fully configured", own.Name)
+		}
+		fallbackReason = fmt.Sprintf("cron job LLM config %s; using the active config instead", problem)
+		slog.Warn("cron tick: job LLM config not usable, using the active config",
+			"uuid", job.UUID, "name", job.Name, "llm_config_id", id, "reason", fallbackReason, "err", err)
+	}
+	if active, err := database.GetLLMSettings(); err == nil && active != nil {
+		llm = BuildLLMSettingsForWorker(active)
+	}
+	return llm, fallbackFrom, fallbackReason
 }
 
 // resolveChannel returns the Channel the supplied cron job should post into.
@@ -755,12 +802,18 @@ func (r *CronRunner) recordResult(job *database.CronJob, status string, errMsg s
 
 // ========== CRUD ==========
 
+// preloadLLMSummary preloads the job's LLM config for display only, so the API
+// key stays out of the row. resolveLLM reads the full config at tick time.
+func preloadLLMSummary(db *gorm.DB) *gorm.DB {
+	return db.Select("id", "name", "provider", "model")
+}
+
 // ListJobs returns every CronJob ordered by name. Preloads Channel + its
-// Integration so the API response can render the post destination without an
-// N+1 query.
+// Integration and the LLM config so the API response can render them without
+// an N+1 query.
 func (r *CronRunner) ListJobs() ([]database.CronJob, error) {
 	var jobs []database.CronJob
-	if err := r.db.Preload("Channel.Integration").Order("name asc").Find(&jobs).Error; err != nil {
+	if err := r.db.Preload("Channel.Integration").Preload("LLMSettings", preloadLLMSummary).Order("name asc").Find(&jobs).Error; err != nil {
 		return nil, fmt.Errorf("list cron jobs: %w", err)
 	}
 	return jobs, nil
@@ -772,7 +825,8 @@ func (r *CronRunner) ListJobs() ([]database.CronJob, error) {
 // without an extra round trip.
 func (r *CronRunner) GetJobByUUID(uuidStr string) (*database.CronJob, error) {
 	var job database.CronJob
-	err := r.db.Preload("Channel.Integration").Where("uuid = ?", uuidStr).First(&job).Error
+	err := r.db.Preload("Channel.Integration").Preload("LLMSettings", preloadLLMSummary).
+		Where("uuid = ?", uuidStr).First(&job).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrCronJobNotFound
@@ -785,10 +839,11 @@ func (r *CronRunner) GetJobByUUID(uuidStr string) (*database.CronJob, error) {
 // CreateJob inserts a new CronJob row, registers it with the scheduler, and
 // returns the persisted row. Empty channelUUID is accepted; the runner falls
 // back to the workspace default at tick time. tools is the cron's tool
-// access (see CronJobTools). Operator-created
+// access (see CronJobTools). A nil llmConfigID means the active LLM config at
+// tick time. Operator-created
 // jobs are always IsSystem=false; system rows are seeded exclusively via
 // database.SeedSystemCronJobs.
-func (r *CronRunner) CreateJob(name, schedule, prompt string, channelUUID string, enabled, postResults bool, tools CronJobTools) (*database.CronJob, error) {
+func (r *CronRunner) CreateJob(name, schedule, prompt string, channelUUID string, enabled, postResults bool, tools CronJobTools, llmConfigID *uint) (*database.CronJob, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, fmt.Errorf("cron job name cannot be empty")
@@ -814,6 +869,12 @@ func (r *CronRunner) CreateJob(name, schedule, prompt string, channelUUID string
 		channelID = &id
 	}
 
+	if llmConfigID != nil {
+		if err := r.checkLLMConfigExists(*llmConfigID); err != nil {
+			return nil, err
+		}
+	}
+
 	builtinNames := tools.BuiltinTools
 	if builtinNames == nil {
 		builtinNames = DefaultCronBuiltinTools
@@ -824,15 +885,16 @@ func (r *CronRunner) CreateJob(name, schedule, prompt string, channelUUID string
 	}
 
 	row := &database.CronJob{
-		UUID:         uuid.New().String(),
-		Name:         name,
-		Schedule:     schedule,
-		Prompt:       prompt,
-		ChannelID:    channelID,
-		Enabled:      enabled,
-		PostResults:  postResults,
-		ToolsEnabled: tools.ToolsEnabled,
-		BuiltinTools: builtins,
+		UUID:          uuid.New().String(),
+		Name:          name,
+		Schedule:      schedule,
+		Prompt:        prompt,
+		ChannelID:     channelID,
+		Enabled:       enabled,
+		PostResults:   postResults,
+		ToolsEnabled:  tools.ToolsEnabled,
+		BuiltinTools:  builtins,
+		LLMSettingsID: llmConfigID,
 	}
 	if err := r.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(row).Error; err != nil {
@@ -933,6 +995,16 @@ func (r *CronRunner) UpdateJob(uuidStr string, patch CronJobUpdate) (*database.C
 		}
 		updates["builtin_tools"] = builtins
 	}
+	if patch.LLMConfigID.Set {
+		if patch.LLMConfigID.Value == nil {
+			updates["llm_settings_id"] = nil
+		} else {
+			if err := r.checkLLMConfigExists(*patch.LLMConfigID.Value); err != nil {
+				return nil, err
+			}
+			updates["llm_settings_id"] = *patch.LLMConfigID.Value
+		}
+	}
 	if len(updates) == 0 {
 		return job, nil
 	}
@@ -962,6 +1034,19 @@ func (r *CronRunner) DeleteJob(uuidStr string) error {
 	}
 	if err := r.Reload(job.ID); err != nil {
 		slog.Warn("failed to unregister cron job after delete", "uuid", job.UUID, "err", err)
+	}
+	return nil
+}
+
+// checkLLMConfigExists rejects a reference to an unknown LLM config. A disabled
+// or unconfigured one is accepted: the tick then uses the active config.
+func (r *CronRunner) checkLLMConfigExists(id uint) error {
+	var n int64
+	if err := r.db.Model(&database.LLMSettings{}).Where("id = ?", id).Count(&n).Error; err != nil {
+		return fmt.Errorf("load LLM settings: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("%w: %d", ErrLLMConfigNotFound, id)
 	}
 	return nil
 }

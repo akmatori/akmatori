@@ -87,7 +87,7 @@ type fakeCrons struct {
 	live            map[string]*database.CronJob
 }
 
-func (f *fakeCrons) CreateJob(name, schedule, prompt string, channelUUID string, enabled, postResults bool, tools CronJobTools) (*database.CronJob, error) {
+func (f *fakeCrons) CreateJob(name, schedule, prompt string, channelUUID string, enabled, postResults bool, tools CronJobTools, _ *uint) (*database.CronJob, error) {
 	f.createdName = name
 	f.createdSchedule = schedule
 	f.createdEnabled = enabled

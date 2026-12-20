@@ -439,7 +439,7 @@ func (s *ProposalService) apply(ctx context.Context, p *database.Proposal) error
 			// operator decision (the runner falls back to the provider
 			// default at fire time).
 			_, err := s.crons.CreateJob(content.Name, content.Schedule, content.Prompt, "", false, true,
-				CronJobTools{ToolsEnabled: toolsEnabled, BuiltinTools: builtins})
+				CronJobTools{ToolsEnabled: toolsEnabled, BuiltinTools: builtins}, nil)
 			return err
 		}
 		patch := CronJobUpdate{

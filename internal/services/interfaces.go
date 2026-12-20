@@ -203,10 +203,11 @@ type ProviderRegistry interface {
 //
 // tools on CreateJob is the cron's tool access: every connector tool or none
 // (ToolsEnabled), plus the named built-ins (see the tool-authorization rule).
+// llmConfigID is the LLM config of the job's runs; nil means the active one.
 type CronJobManager interface {
 	ListJobs() ([]database.CronJob, error)
 	GetJobByUUID(uuid string) (*database.CronJob, error)
-	CreateJob(name, schedule, prompt string, channelUUID string, enabled, postResults bool, tools CronJobTools) (*database.CronJob, error)
+	CreateJob(name, schedule, prompt string, channelUUID string, enabled, postResults bool, tools CronJobTools, llmConfigID *uint) (*database.CronJob, error)
 	UpdateJob(uuid string, patch CronJobUpdate) (*database.CronJob, error)
 	DeleteJob(uuid string) error
 	RunNow(uuid string) error

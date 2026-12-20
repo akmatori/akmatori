@@ -18,7 +18,8 @@ import (
 // app_token in plaintext via the eager Preload("Channel.Integration") chain.
 //
 // ToolsEnabled + BuiltinTools are the cron's tool access (see the
-// tool-authorization rule).
+// tool-authorization rule). LLMConfigID is null when the job uses the active
+// LLM config.
 type cronJobResponse struct {
 	ID            uint             `json:"id"`
 	UUID          string           `json:"uuid"`
@@ -38,6 +39,17 @@ type cronJobResponse struct {
 	Channel       *channelResponse `json:"channel,omitempty"`
 	ToolsEnabled  bool             `json:"tools_enabled"`
 	BuiltinTools  []string         `json:"builtin_tools"`
+	LLMConfigID   *uint            `json:"llm_config_id"`
+	LLMConfig     *cronJobLLM      `json:"llm_config,omitempty"`
+}
+
+// cronJobLLM names the job's LLM config. It never carries the API key or the
+// base URL.
+type cronJobLLM struct {
+	ID       uint   `json:"id"`
+	Name     string `json:"name"`
+	Provider string `json:"provider"`
+	Model    string `json:"model"`
 }
 
 func toCronJobResponse(row *database.CronJob) cronJobResponse {
@@ -59,6 +71,7 @@ func toCronJobResponse(row *database.CronJob) cronJobResponse {
 		UpdatedAt:     row.UpdatedAt,
 		ToolsEnabled:  row.ToolsEnabled,
 		BuiltinTools:  []string(row.BuiltinTools),
+		LLMConfigID:   row.LLMSettingsID,
 	}
 	if resp.BuiltinTools == nil {
 		resp.BuiltinTools = []string{}
@@ -66,6 +79,9 @@ func toCronJobResponse(row *database.CronJob) cronJobResponse {
 	if row.Channel != nil && row.Channel.ID != 0 {
 		masked := toChannelResponse(row.Channel)
 		resp.Channel = &masked
+	}
+	if llm := row.LLMSettings; llm != nil && llm.ID != 0 {
+		resp.LLMConfig = &cronJobLLM{ID: llm.ID, Name: llm.Name, Provider: string(llm.Provider), Model: llm.Model}
 	}
 	return resp
 }
@@ -85,6 +101,9 @@ func toCronJobResponses(rows []database.CronJob) []cronJobResponse {
 // ToolsEnabled (default true) grants every enabled connector tool;
 // BuiltinTools (default events, runbooks, memory) names the built-ins. The
 // legacy tool_instance_ids field is refused as an unknown field (400).
+//
+// LLMConfigID picks the LLM config of the job's runs; absent or null means the
+// active config.
 type CreateCronJobRequest struct {
 	Name         string    `json:"name"`
 	Schedule     string    `json:"schedule"`
@@ -94,6 +113,7 @@ type CreateCronJobRequest struct {
 	PostResults  *bool     `json:"post_results,omitempty"`
 	ToolsEnabled *bool     `json:"tools_enabled,omitempty"`
 	BuiltinTools *[]string `json:"builtin_tools,omitempty"`
+	LLMConfigID  *uint     `json:"llm_config_id,omitempty"`
 }
 
 // UpdateCronJobRequest is the request body for PUT /api/cron-jobs/{uuid}.
@@ -102,15 +122,18 @@ type CreateCronJobRequest struct {
 //
 // BuiltinTools is a pointer to a slice so the handler can distinguish
 // "leave built-ins alone" (absent) from "no built-ins" (explicit []).
+// LLMConfigID is Nullable for the same reason: absent keeps the config, null
+// goes back to the active one.
 type UpdateCronJobRequest struct {
-	Name         *string   `json:"name,omitempty"`
-	Schedule     *string   `json:"schedule,omitempty"`
-	Prompt       *string   `json:"prompt,omitempty"`
-	ChannelUUID  *string   `json:"channel_uuid,omitempty"`
-	Enabled      *bool     `json:"enabled,omitempty"`
-	PostResults  *bool     `json:"post_results,omitempty"`
-	ToolsEnabled *bool     `json:"tools_enabled,omitempty"`
-	BuiltinTools *[]string `json:"builtin_tools,omitempty"`
+	Name         *string            `json:"name,omitempty"`
+	Schedule     *string            `json:"schedule,omitempty"`
+	Prompt       *string            `json:"prompt,omitempty"`
+	ChannelUUID  *string            `json:"channel_uuid,omitempty"`
+	Enabled      *bool              `json:"enabled,omitempty"`
+	PostResults  *bool              `json:"post_results,omitempty"`
+	ToolsEnabled *bool              `json:"tools_enabled,omitempty"`
+	BuiltinTools *[]string          `json:"builtin_tools,omitempty"`
+	LLMConfigID  api.Nullable[uint] `json:"llm_config_id,omitzero"`
 }
 
 // handleCronJobs dispatches GET /api/cron-jobs and POST /api/cron-jobs.
@@ -161,6 +184,7 @@ func (h *APIHandler) handleCronJobs(w http.ResponseWriter, r *http.Request) {
 			enabled,
 			postResults,
 			tools,
+			req.LLMConfigID,
 		)
 		if err != nil {
 			api.RespondError(w, cronErrStatus(err), err.Error())
@@ -234,6 +258,7 @@ func (h *APIHandler) handleCronJobByUUID(w http.ResponseWriter, r *http.Request)
 			PostResults:  req.PostResults,
 			ToolsEnabled: req.ToolsEnabled,
 			BuiltinTools: req.BuiltinTools,
+			LLMConfigID:  req.LLMConfigID,
 		}
 		row, err := h.cronService.UpdateJob(uuid, patch)
 		if err != nil {
@@ -272,7 +297,8 @@ func cronErrStatus(err error) int {
 		return http.StatusBadRequest
 	case errors.Is(err, services.ErrInvalidCronSchedule),
 		errors.Is(err, services.ErrChannelNotPostable),
-		errors.Is(err, services.ErrUnknownBuiltinTool):
+		errors.Is(err, services.ErrUnknownBuiltinTool),
+		errors.Is(err, services.ErrLLMConfigNotFound):
 		return http.StatusBadRequest
 	default:
 		// Duplicate cron job name violates the uniqueIndex on cron_jobs.name —

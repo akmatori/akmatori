@@ -286,6 +286,18 @@ components:
           type: array
           description: Built-in namespaces the run may call. Always present (possibly empty).
           items: {type: string, enum: [events, runbooks, memory, incidents, proposals]}
+        llm_config_id:
+          type: integer
+          nullable: true
+          description: LLM config the job runs on. Null means the active config at run time. Deleting the config sets it back to null.
+        llm_config:
+          type: object
+          description: Summary of the config in `llm_config_id`. Omitted when that is null.
+          properties:
+            id: {type: integer}
+            name: {type: string}
+            provider: {type: string}
+            model: {type: string}
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
@@ -489,12 +501,15 @@ components:
         fallback_from:
           type: string
           description: >-
-            "<provider>/<model>" of the active config when the fallback LLM
-            answered instead; absent for a run on the active config.
+            "<provider>/<model>" of the config the run was meant to use when
+            another one ran: the primary config after a switch to the fallback
+            LLM, or a cron job's own config that was not usable ("config #<id>"
+            when it could not be read). Absent for a run on the intended config.
         fallback_reason:
           type: string
           description: >-
-            The active config's error, or "primary skipped: circuit breaker open".
+            The primary config's error, "primary skipped: circuit breaker open",
+            or why the cron job's own config was not used.
         status:
           type: string
           enum: [running, completed, failed, superseded]
@@ -2076,6 +2091,14 @@ paths:
                   default: [events, runbooks, memory]
                   description: Built-in namespaces the run may call. An unknown name is a 400.
                   items: {type: string, enum: [events, runbooks, memory, incidents, proposals]}
+                llm_config_id:
+                  type: integer
+                  nullable: true
+                  description: >-
+                    LLM config the job runs on. Absent or null means the active
+                    config. An unknown ID is a 400. A disabled or unconfigured
+                    config is accepted, but the run then uses the active config
+                    and records the reason in `fallback_reason`.
               description: |
                 Unknown fields (e.g. the legacy `mode`, `description` or
                 `tool_instance_ids`) are
@@ -2088,7 +2111,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/CronJob'}
         '400':
-          description: Validation error (bad schedule, missing channel, unknown field, ...)
+          description: Validation error (bad schedule, missing channel, unknown LLM config, unknown field, ...)
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorResponse'}
@@ -2127,7 +2150,8 @@ paths:
       description: |
         Partial patch — only fields present in the body are applied. Omit
         `tools_enabled` / `builtin_tools` to leave the tool access alone; pass
-        `builtin_tools: []` to clear the built-ins. System cron jobs (`is_system=true`)
+        `builtin_tools: []` to clear the built-ins. Omit `llm_config_id` to keep
+        the LLM config; pass null to go back to the active one. System cron jobs (`is_system=true`)
         accept all field updates including `enabled`, but cannot be deleted.
       requestBody:
         required: true
@@ -2150,6 +2174,10 @@ paths:
                 builtin_tools:
                   type: array
                   items: {type: string, enum: [events, runbooks, memory, incidents, proposals]}
+                llm_config_id:
+                  type: integer
+                  nullable: true
+                  description: LLM config the job runs on. Null goes back to the active config. An unknown ID is a 400.
       responses:
         '200':
           description: Updated cron job
@@ -2157,7 +2185,7 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/CronJob'}
         '400':
-          description: Validation error (bad schedule, unknown field, missing channel, ...)
+          description: Validation error (bad schedule, unknown field, missing channel, unknown LLM config, ...)
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ErrorResponse'}

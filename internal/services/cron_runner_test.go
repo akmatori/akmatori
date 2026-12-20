@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/akmatori/akmatori/internal/alerts"
+	"github.com/akmatori/akmatori/internal/api"
 	"github.com/akmatori/akmatori/internal/database"
 	"github.com/akmatori/akmatori/internal/messaging"
 	"github.com/google/uuid"
@@ -474,7 +475,7 @@ func TestCronRunner_CreateJob_ValidatesSchedule(t *testing.T) {
 	runner, _, _, _, _ := setupCronRunnerTest(t)
 	chUUID := runner.channels.(*recordingChannelManager).channels[0].UUID
 
-	_, err := runner.CreateJob("daily report", "not a cron", "report status", chUUID, true, true, CronJobTools{})
+	_, err := runner.CreateJob("daily report", "not a cron", "report status", chUUID, true, true, CronJobTools{}, nil)
 	if err == nil || !errors.Is(err, ErrInvalidCronSchedule) {
 		t.Fatalf("expected ErrInvalidCronSchedule, got %v", err)
 	}
@@ -484,7 +485,7 @@ func TestCronRunner_CreateJob_RejectsEmptyName(t *testing.T) {
 	runner, _, _, _, _ := setupCronRunnerTest(t)
 	chUUID := runner.channels.(*recordingChannelManager).channels[0].UUID
 
-	_, err := runner.CreateJob("   ", "*/2 * * * *", "report status", chUUID, true, true, CronJobTools{})
+	_, err := runner.CreateJob("   ", "*/2 * * * *", "report status", chUUID, true, true, CronJobTools{}, nil)
 	if err == nil {
 		t.Fatal("expected name validation error, got nil")
 	}
@@ -494,7 +495,7 @@ func TestCronRunner_UpdateJob_ScheduleAndChannelTakeEffect(t *testing.T) {
 	runner, _, sched, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
 
-	job, err := runner.CreateJob("nightly", "*/5 * * * *", "x", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "*/5 * * * *", "x", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -521,7 +522,7 @@ func TestCronRunner_UpdateJob_RejectsBadSchedule(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
 
-	job, err := runner.CreateJob("nightly", "*/5 * * * *", "x", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "*/5 * * * *", "x", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -535,7 +536,7 @@ func TestCronRunner_DeleteJob_RemovesScheduledEntry(t *testing.T) {
 	runner, _, sched, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
 
-	job, err := runner.CreateJob("nightly", "*/5 * * * *", "x", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "*/5 * * * *", "x", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -563,7 +564,7 @@ func TestCronRunner_RunNow_FiresImmediately(t *testing.T) {
 	runner, _, _, chMgr, prov := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
 
-	job, err := runner.CreateJob("status", "*/10 * * * *", "Summarize", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("status", "*/10 * * * *", "Summarize", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -594,7 +595,7 @@ func TestCronRunner_Tick_RecordsProviderError(t *testing.T) {
 	chUUID := chMgr.channels[0].UUID
 	prov.postErr = errors.New("network unreachable")
 
-	if _, err := runner.CreateJob("status", "*/2 * * * *", "Summarize", chUUID, true, true, CronJobTools{}); err != nil {
+	if _, err := runner.CreateJob("status", "*/2 * * * *", "Summarize", chUUID, true, true, CronJobTools{}, nil); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	for id := range sched.jobs {
@@ -624,7 +625,7 @@ func TestCronRunner_AgentTick_StartsRequestRunWithCronProvenance(t *testing.T) {
 	chUUID := chMgr.channels[0].UUID
 	skills := runner.skills.(*fakeSkillIncidentManager)
 
-	job, err := runner.CreateJob("daily report", "*/2 * * * *", "Investigate disks", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("daily report", "*/2 * * * *", "Investigate disks", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -665,7 +666,7 @@ func TestCronRunner_AgentTick_PostsFinalSummaryToChannel(t *testing.T) {
 	runner, db, _, chMgr, prov := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
 
-	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Summarize incidents", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Summarize incidents", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -708,7 +709,7 @@ func TestCronRunner_AgentTick_RecordsWorkerNotConnected(t *testing.T) {
 	chUUID := chMgr.channels[0].UUID
 	runner.runner.(*fakeIncidentRunner).connected = false
 
-	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Summarize incidents", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Summarize incidents", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -746,7 +747,7 @@ func TestCronRunner_AgentTick_RecordsAgentError(t *testing.T) {
 		}
 	}
 
-	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Investigate", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Investigate", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -784,7 +785,7 @@ func TestCronRunner_AgentTick_RecordsStartIncidentError(t *testing.T) {
 	chUUID := chMgr.channels[0].UUID
 	runner.runner.(*fakeIncidentRunner).startErr = errors.New("transport closed")
 
-	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Investigate", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Investigate", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -814,7 +815,7 @@ func TestCronRunner_AgentTick_MissingWiringMarksError(t *testing.T) {
 	runner.runner = nil
 	chUUID := chMgr.channels[0].UUID
 
-	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Investigate", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Investigate", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -874,7 +875,7 @@ func TestCronRunner_AgentTick_UsesCronAgentSkillAndPerCronTools(t *testing.T) {
 		t.Fatalf("disable tool: %v", err)
 	}
 
-	job, err := runner.CreateJob("status report", "*/5 * * * *", "Summarize", chUUID, true, true, CronJobTools{ToolsEnabled: true})
+	job, err := runner.CreateJob("status report", "*/5 * * * *", "Summarize", chUUID, true, true, CronJobTools{ToolsEnabled: true}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -924,11 +925,11 @@ func TestCronRunner_AgentTick_UsesCronAgentSkillAndPerCronTools(t *testing.T) {
 func TestCronRunner_CreateJob_RejectsUnknownBuiltin(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	_, err := runner.CreateJob("ghost-tool", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{BuiltinTools: []string{"events", "ssh"}})
+	_, err := runner.CreateJob("ghost-tool", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{BuiltinTools: []string{"events", "ssh"}}, nil)
 	if !errors.Is(err, ErrUnknownBuiltinTool) {
 		t.Fatalf("create err = %v, want ErrUnknownBuiltinTool", err)
 	}
-	job, err := runner.CreateJob("solid", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("solid", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -943,7 +944,7 @@ func TestCronRunner_CreateJob_RejectsUnknownBuiltin(t *testing.T) {
 func TestCronRunner_CreateJob_ToolDefaults(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	job, err := runner.CreateJob("no-tools", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("no-tools", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -953,7 +954,7 @@ func TestCronRunner_CreateJob_ToolDefaults(t *testing.T) {
 	if !equalStringSets(job.BuiltinTools, DefaultCronBuiltinTools) {
 		t.Errorf("builtin_tools = %v, want %v", job.BuiltinTools, DefaultCronBuiltinTools)
 	}
-	job, err = runner.CreateJob("empty-builtins", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{ToolsEnabled: true, BuiltinTools: []string{}})
+	job, err = runner.CreateJob("empty-builtins", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{ToolsEnabled: true, BuiltinTools: []string{}}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -973,7 +974,7 @@ func TestCronRunner_AgentTick_EmptyAllowlistRejectsAllTools(t *testing.T) {
 	chUUID := chMgr.channels[0].UUID
 	agentRunner := runner.runner.(*fakeIncidentRunner)
 
-	job, err := runner.CreateJob("toolless", "*/5 * * * *", "memory consolidation pass", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("toolless", "*/5 * * * *", "memory consolidation pass", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -1019,7 +1020,7 @@ func TestCronRunner_UpdateJob_ToolFields(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
 
-	job, err := runner.CreateJob("swap-tools", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{ToolsEnabled: true})
+	job, err := runner.CreateJob("swap-tools", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{ToolsEnabled: true}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -1060,7 +1061,7 @@ func TestCronRunner_AgentTick_BuiltinsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	job, err := runner.CreateJob("eval", "*/5 * * * *", "p", chUUID, true, true,
-		CronJobTools{BuiltinTools: []string{"events", "runbooks", "memory", "incidents", "proposals"}})
+		CronJobTools{BuiltinTools: []string{"events", "runbooks", "memory", "incidents", "proposals"}}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1257,7 +1258,7 @@ func TestCronRunner_ResolveChannel_FallsBackWhenExplicitDisabled(t *testing.T) {
 	disabled.Enabled = false
 	chMgr.channels = append(chMgr.channels, disabled)
 
-	if _, err := runner.CreateJob("status", "*/2 * * * *", "Summarize", disabled.UUID, true, true, CronJobTools{}); err != nil {
+	if _, err := runner.CreateJob("status", "*/2 * * * *", "Summarize", disabled.UUID, true, true, CronJobTools{}, nil); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	for id := range sched.jobs {
@@ -1332,10 +1333,10 @@ func TestCronRunner_ListJobs_ReturnsRowsSorted(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
 
-	if _, err := runner.CreateJob("B job", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{}); err != nil {
+	if _, err := runner.CreateJob("B job", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{}, nil); err != nil {
 		t.Fatalf("seed B: %v", err)
 	}
-	if _, err := runner.CreateJob("A job", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{}); err != nil {
+	if _, err := runner.CreateJob("A job", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{}, nil); err != nil {
 		t.Fatalf("seed A: %v", err)
 	}
 
@@ -1356,7 +1357,7 @@ func TestCronRunner_ListJobs_ReturnsRowsSorted(t *testing.T) {
 // per-provider default at tick time.
 func TestCronRunner_CreateJob_AcceptsEmptyChannelUUID(t *testing.T) {
 	runner, _, _, _, _ := setupCronRunnerTest(t)
-	job, err := runner.CreateJob("nightly", "0 9 * * *", "Summarize", "", true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "0 9 * * *", "Summarize", "", true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("CreateJob: %v", err)
 	}
@@ -1369,7 +1370,7 @@ func TestCronRunner_CreateJob_AcceptsEmptyChannelUUID(t *testing.T) {
 // the channel manager.
 func TestCronRunner_CreateJob_UnknownChannelUUID(t *testing.T) {
 	runner, _, _, _, _ := setupCronRunnerTest(t)
-	_, err := runner.CreateJob("nightly", "0 9 * * *", "Summarize", "ghost", true, true, CronJobTools{})
+	_, err := runner.CreateJob("nightly", "0 9 * * *", "Summarize", "ghost", true, true, CronJobTools{}, nil)
 	if !errors.Is(err, ErrChannelNotFound) {
 		t.Errorf("err = %v, want ErrChannelNotFound", err)
 	}
@@ -1384,7 +1385,7 @@ func TestCronRunner_CreateJob_RejectsNonPostableChannel(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	chMgr.channels[0].CanPost = false
 	chUUID := chMgr.channels[0].UUID
-	_, err := runner.CreateJob("nightly", "0 9 * * *", "Summarize", chUUID, true, true, CronJobTools{})
+	_, err := runner.CreateJob("nightly", "0 9 * * *", "Summarize", chUUID, true, true, CronJobTools{}, nil)
 	if !errors.Is(err, ErrChannelNotPostable) {
 		t.Errorf("err = %v, want ErrChannelNotPostable", err)
 	}
@@ -1396,7 +1397,7 @@ func TestCronRunner_CreateJob_RejectsNonPostableChannel(t *testing.T) {
 func TestCronRunner_UpdateJob_RejectsNonPostableChannel(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	postable := chMgr.channels[0].UUID
-	job, err := runner.CreateJob("nightly", "0 9 * * *", "Summarize", postable, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "0 9 * * *", "Summarize", postable, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -1411,7 +1412,7 @@ func TestCronRunner_UpdateJob_RejectsNonPostableChannel(t *testing.T) {
 func TestCronRunner_CreateJob_RejectsEmptyPrompt(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	if _, err := runner.CreateJob("nightly", "0 9 * * *", "   ", chUUID, true, true, CronJobTools{}); err == nil {
+	if _, err := runner.CreateJob("nightly", "0 9 * * *", "   ", chUUID, true, true, CronJobTools{}, nil); err == nil {
 		t.Error("CreateJob blank prompt error = nil, want validation error")
 	}
 }
@@ -1423,7 +1424,7 @@ func TestCronRunner_CreateJob_RejectsEmptyPrompt(t *testing.T) {
 func TestCronRunner_CreateJob_HonorsEnabledFalse(t *testing.T) {
 	runner, db, sched, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	job, err := runner.CreateJob("disabled-on-create", "0 9 * * *", "Summarize", chUUID, false, true, CronJobTools{})
+	job, err := runner.CreateJob("disabled-on-create", "0 9 * * *", "Summarize", chUUID, false, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("CreateJob: %v", err)
 	}
@@ -1450,7 +1451,7 @@ func TestCronRunner_CreateJob_HonorsEnabledFalse(t *testing.T) {
 func TestCronRunner_UpdateJob_RejectsBlankNameAndPrompt(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	job, err := runner.CreateJob("nightly", "0 9 * * *", "p", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "0 9 * * *", "p", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -1470,7 +1471,7 @@ func TestCronRunner_UpdateJob_RejectsBlankNameAndPrompt(t *testing.T) {
 func TestCronRunner_UpdateJob_ChannelUUIDClearAndReassign(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	job, err := runner.CreateJob("nightly", "0 9 * * *", "p", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "0 9 * * *", "p", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -1501,7 +1502,7 @@ func TestCronRunner_UpdateJob_ChannelUUIDClearAndReassign(t *testing.T) {
 func TestCronRunner_UpdateJob_RejectsUnknownChannel(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	job, err := runner.CreateJob("nightly", "0 9 * * *", "p", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "0 9 * * *", "p", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -1524,7 +1525,7 @@ func TestCronRunner_UpdateJob_NotFound(t *testing.T) {
 func TestCronRunner_UpdateJob_NoFieldsReturnsRow(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	job, err := runner.CreateJob("nightly", "0 9 * * *", "p", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "0 9 * * *", "p", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -1552,7 +1553,7 @@ func TestCronRunner_DeleteJob_NotFound(t *testing.T) {
 func TestCronRunner_Reload_RemovesEntryWhenRowDeleted(t *testing.T) {
 	runner, db, sched, chMgr, _ := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	job, err := runner.CreateJob("nightly", "0 9 * * *", "p", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "0 9 * * *", "p", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -1577,7 +1578,7 @@ func TestCronRunner_Reload_RemovesEntryWhenRowDeleted(t *testing.T) {
 func TestCronRunner_Fire_SkipsDisabledJob(t *testing.T) {
 	runner, db, sched, chMgr, prov := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	job, err := runner.CreateJob("nightly", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -1602,7 +1603,7 @@ func TestCronRunner_Fire_SkipsDisabledJob(t *testing.T) {
 func TestCronRunner_Fire_VanishedJob(t *testing.T) {
 	runner, db, sched, chMgr, prov := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	job, err := runner.CreateJob("nightly", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "*/5 * * * *", "p", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -1625,7 +1626,7 @@ func TestCronRunner_Fire_VanishedJob(t *testing.T) {
 func TestCronRunner_AgentTick_FallsBackToDefaultChannel(t *testing.T) {
 	runner, _, sched, chMgr, prov := setupCronRunnerTest(t)
 	// CreateJob without a channel — runner should resolve via channels.ResolveDefault.
-	if _, err := runner.CreateJob("nightly", "*/5 * * * *", "Summarize", "", true, true, CronJobTools{}); err != nil {
+	if _, err := runner.CreateJob("nightly", "*/5 * * * *", "Summarize", "", true, true, CronJobTools{}, nil); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	for id := range sched.jobs {
@@ -1649,7 +1650,7 @@ func TestCronRunner_AgentTick_MissingDefaultRecordsError(t *testing.T) {
 	chMgr.resolveDefault = nil
 	chMgr.resolveErr = nil
 
-	if _, err := runner.CreateJob("nightly", "*/5 * * * *", "Summarize", "", true, true, CronJobTools{}); err != nil {
+	if _, err := runner.CreateJob("nightly", "*/5 * * * *", "Summarize", "", true, true, CronJobTools{}, nil); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	for id := range sched.jobs {
@@ -1674,7 +1675,7 @@ func TestCronRunner_AgentTick_MissingDefaultRecordsError(t *testing.T) {
 func TestCronRunner_AgentTick_LoadChannelByIDStale(t *testing.T) {
 	runner, db, sched, chMgr, prov := setupCronRunnerTest(t)
 	chUUID := chMgr.channels[0].UUID
-	job, err := runner.CreateJob("nightly", "*/5 * * * *", "Summarize", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("nightly", "*/5 * * * *", "Summarize", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("seed: %v", err)
 	}
@@ -1755,7 +1756,7 @@ func TestCronRunner_AgentTick_PostResultsOff_SkipsChannelPost(t *testing.T) {
 	chUUID := chMgr.channels[0].UUID
 	skills := runner.skills.(*fakeSkillIncidentManager)
 
-	job, err := runner.CreateJob("silent report", "*/2 * * * *", "Summarize incidents", chUUID, true, false, CronJobTools{})
+	job, err := runner.CreateJob("silent report", "*/2 * * * *", "Summarize incidents", chUUID, true, false, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -1797,7 +1798,7 @@ func TestCronRunner_AgentTick_PostResultsOff_NoChannelNeeded(t *testing.T) {
 	// Remove every channel so resolution would fail if attempted.
 	chMgr.channels = nil
 
-	job, err := runner.CreateJob("channel-less", "*/2 * * * *", "Summarize", "", true, false, CronJobTools{})
+	job, err := runner.CreateJob("channel-less", "*/2 * * * *", "Summarize", "", true, false, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -1855,7 +1856,7 @@ func TestCronRunner_AgentTick_FormatsOnMatchingRule(t *testing.T) {
 	}}
 	runner.SetResponseFormatter(NewResponseFormatter(caller))
 
-	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Summarize incidents", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Summarize incidents", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -1928,7 +1929,7 @@ func TestCronRunner_AgentTick_MarksFormatterFallback(t *testing.T) {
 		return "", context.DeadlineExceeded
 	}}))
 
-	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Summarize incidents", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Summarize incidents", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -1979,7 +1980,7 @@ func TestCronRunner_AgentTick_NoRuleMatchKeepsRawOutput(t *testing.T) {
 	}}
 	runner.SetResponseFormatter(NewResponseFormatter(caller))
 
-	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Summarize incidents", chUUID, true, true, CronJobTools{})
+	job, err := runner.CreateJob("morning report", "*/2 * * * *", "Summarize incidents", chUUID, true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -2008,7 +2009,7 @@ func TestCronRunner_ReportChannel(t *testing.T) {
 	runner, _, _, chMgr, _ := setupCronRunnerTest(t)
 	defaultCh := chMgr.channels[0]
 
-	posting, err := runner.CreateJob("posting", "*/2 * * * *", "Check disks", "", true, true, CronJobTools{})
+	posting, err := runner.CreateJob("posting", "*/2 * * * *", "Check disks", "", true, true, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -2016,7 +2017,7 @@ func TestCronRunner_ReportChannel(t *testing.T) {
 		t.Fatalf("ReportChannel = %+v, want the default channel %s", ch, defaultCh.UUID)
 	}
 
-	silent, err := runner.CreateJob("silent", "*/2 * * * *", "Check disks", "", true, false, CronJobTools{})
+	silent, err := runner.CreateJob("silent", "*/2 * * * *", "Check disks", "", true, false, CronJobTools{}, nil)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -2025,5 +2026,195 @@ func TestCronRunner_ReportChannel(t *testing.T) {
 	}
 	if ch := runner.ReportChannel("no-such-job"); ch != nil {
 		t.Fatalf("ReportChannel = %+v, want nil for a missing job", ch)
+	}
+}
+
+// ===== per-job LLM config =====
+
+// seedJobLLM adds a second, non-active LLM config.
+func seedJobLLM(t *testing.T, db *gorm.DB, enabled bool, apiKey string) database.LLMSettings {
+	t.Helper()
+	cfg := database.LLMSettings{
+		Name:     "cheap",
+		Provider: database.LLMProviderAnthropic,
+		Model:    "small-model",
+		APIKey:   apiKey,
+		Enabled:  enabled,
+	}
+	if err := db.Create(&cfg).Error; err != nil {
+		t.Fatalf("seed job llm config: %v", err)
+	}
+	return cfg
+}
+
+func TestCronRunner_JobLLMConfig(t *testing.T) {
+	cases := []struct {
+		name         string
+		setup        func(t *testing.T, db *gorm.DB) *uint // the job's llm_settings_id
+		wantProvider string
+		wantFrom     string
+		wantReason   string
+	}{
+		{
+			name:         "no config uses the active one",
+			setup:        func(*testing.T, *gorm.DB) *uint { return nil },
+			wantProvider: "openai",
+		},
+		{
+			name: "own config",
+			setup: func(t *testing.T, db *gorm.DB) *uint {
+				cfg := seedJobLLM(t, db, true, "job-key")
+				return &cfg.ID
+			},
+			wantProvider: "anthropic",
+		},
+		{
+			name: "disabled config",
+			setup: func(t *testing.T, db *gorm.DB) *uint {
+				cfg := seedJobLLM(t, db, false, "job-key")
+				return &cfg.ID
+			},
+			wantProvider: "openai",
+			wantFrom:     "anthropic/small-model",
+			wantReason:   `"cheap" is disabled`,
+		},
+		{
+			name: "config without an API key",
+			setup: func(t *testing.T, db *gorm.DB) *uint {
+				cfg := seedJobLLM(t, db, true, "")
+				return &cfg.ID
+			},
+			wantProvider: "openai",
+			wantFrom:     "anthropic/small-model",
+			wantReason:   `"cheap" is not fully configured`,
+		},
+		{
+			name:         "missing config row",
+			setup:        func(*testing.T, *gorm.DB) *uint { id := uint(999); return &id },
+			wantProvider: "openai",
+			wantFrom:     "config #999",
+			wantReason:   "#999 no longer exists",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runner, db, _, _, _ := setupCronRunnerTest(t)
+			llmID := tc.setup(t, db)
+			// System jobs take the same path as operator jobs.
+			job := database.CronJob{UUID: "j1", Name: "j1", Schedule: "*/5 * * * *", Prompt: "p",
+				IsSystem: true, Enabled: true, LLMSettingsID: llmID}
+			if err := db.Create(&job).Error; err != nil {
+				t.Fatal(err)
+			}
+
+			runner.fire(job.ID)
+			if err := runner.RunNow(job.UUID); err != nil {
+				t.Fatal(err)
+			}
+			runner.WaitForInflight()
+
+			calls := runner.runner.(*fakeIncidentRunner).startCalls
+			starts := runner.skills.(*fakeSkillIncidentManager).runStarts
+			if len(calls) != 2 || len(starts) != 2 {
+				t.Fatalf("got %d dispatches and %d runs, want 2 and 2", len(calls), len(starts))
+			}
+			for i := range calls {
+				if calls[i].llm == nil || calls[i].llm.Provider != tc.wantProvider {
+					t.Errorf("run %d: llm = %+v, want provider %q", i, calls[i].llm, tc.wantProvider)
+				}
+				if starts[i].FallbackFrom != tc.wantFrom {
+					t.Errorf("run %d: fallback_from = %q, want %q", i, starts[i].FallbackFrom, tc.wantFrom)
+				}
+				reason := starts[i].FallbackReason
+				if tc.wantReason == "" && reason != "" {
+					t.Errorf("run %d: unexpected fallback_reason %q", i, reason)
+				}
+				if !strings.Contains(reason, tc.wantReason) {
+					t.Errorf("run %d: fallback_reason = %q, want it to contain %q", i, reason, tc.wantReason)
+				}
+			}
+			if tc.wantProvider == "anthropic" && (calls[0].llm.Model != "small-model" || calls[0].llm.APIKey != "job-key") {
+				t.Errorf("own config not used: %+v", calls[0].llm)
+			}
+
+			var after database.CronJob
+			if err := db.First(&after, job.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			if after.LastRunStatus != database.CronJobRunStatusOK {
+				t.Errorf("last_run_status = %q (%s), want ok", after.LastRunStatus, after.LastRunError)
+			}
+		})
+	}
+}
+
+// TestBeginRun_StoresLLMFallback: the reason reaches the run row, and stamping
+// the model at dispatch keeps it.
+func TestBeginRun_StoresLLMFallback(t *testing.T) {
+	_, db, _, _, _ := setupCronRunnerTest(t)
+	if err := db.AutoMigrate(&database.Event{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &SkillService{db: db, incidentsDir: t.TempDir()}
+	runID, err := svc.BeginRun(RunStart{ScopeUUID: "s1", SourceKind: database.IncidentSourceKindCron,
+		FallbackFrom: "anthropic/small-model", FallbackReason: "disabled"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.RecordAgentRunDispatch(runID, "s1", "openai", "big-model", "medium"); err != nil {
+		t.Fatal(err)
+	}
+	var run database.AgentRun
+	if err := db.Where("run_id = ?", runID).First(&run).Error; err != nil {
+		t.Fatal(err)
+	}
+	if run.FallbackFrom != "anthropic/small-model" || run.FallbackReason != "disabled" || run.Model != "big-model" {
+		t.Errorf("run = from %q, reason %q, model %q", run.FallbackFrom, run.FallbackReason, run.Model)
+	}
+}
+
+func TestCronRunner_LLMConfigCRUD(t *testing.T) {
+	runner, db, _, _, _ := setupCronRunnerTest(t)
+	cfg := seedJobLLM(t, db, true, "job-key")
+	ghost := uint(999)
+
+	if _, err := runner.CreateJob("bad", "*/5 * * * *", "p", "", true, true, CronJobTools{}, &ghost); !errors.Is(err, ErrLLMConfigNotFound) {
+		t.Fatalf("create with unknown config: err = %v", err)
+	}
+	job, err := runner.CreateJob("j", "*/5 * * * *", "p", "", true, true, CronJobTools{}, &cfg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.LLMSettingsID == nil || *job.LLMSettingsID != cfg.ID || job.LLMSettings == nil || job.LLMSettings.Model != "small-model" {
+		t.Fatalf("created job: id=%v config=%+v", job.LLMSettingsID, job.LLMSettings)
+	}
+	if job.LLMSettings.APIKey != "" {
+		t.Error("the API key was loaded into the job row")
+	}
+
+	if _, err := runner.UpdateJob(job.UUID, CronJobUpdate{LLMConfigID: api.Nullable[uint]{Set: true, Value: &ghost}}); !errors.Is(err, ErrLLMConfigNotFound) {
+		t.Fatalf("update with unknown config: err = %v", err)
+	}
+	name := "renamed"
+	kept, err := runner.UpdateJob(job.UUID, CronJobUpdate{Name: &name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept.LLMSettingsID == nil || *kept.LLMSettingsID != cfg.ID {
+		t.Errorf("an update without the field changed it: %v", kept.LLMSettingsID)
+	}
+	cleared, err := runner.UpdateJob(job.UUID, CronJobUpdate{LLMConfigID: api.Nullable[uint]{Set: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.LLMSettingsID != nil || cleared.LLMSettings != nil {
+		t.Errorf("null did not clear the config: %v", cleared.LLMSettingsID)
+	}
+	set, err := runner.UpdateJob(job.UUID, CronJobUpdate{LLMConfigID: api.Nullable[uint]{Set: true, Value: &cfg.ID}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if set.LLMSettingsID == nil || *set.LLMSettingsID != cfg.ID {
+		t.Errorf("update did not set the config: %v", set.LLMSettingsID)
 	}
 }
