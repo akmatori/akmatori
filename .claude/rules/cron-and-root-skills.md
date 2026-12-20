@@ -28,7 +28,7 @@ Cron jobs run on a per-job schedule and always execute as a full agent investiga
   returns `ErrSystemCronImmutable` (409) — editable, not deletable
 - each cron can pick its LLM config: `llm_settings_id` (API `llm_config_id`), NULL = the active config.
   `resolveLLM` reads it at tick time (scheduled, manual and system jobs). A config that is disabled, not
-  configured or gone never fails the tick: the active config runs, with a warning and
+  configured, without a model or gone never fails the tick: the active config runs, with a warning and
   `fallback_from`/`fallback_reason` on the run row (via `RunStart`). Deleting a config sets the column to
   NULL, which is the normal default (no warning). The worker's transient-error fallback still applies on
   top. The output formatter and other one-shot calls stay on the active config

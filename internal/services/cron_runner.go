@@ -16,6 +16,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/robfig/cron/v3"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ErrCronJobNotFound is returned by CronRunner lookups when no CronJob row
@@ -601,9 +602,9 @@ func formatCronAgentMessage(job *database.CronJob, response string, hasError boo
 
 // resolveLLM returns the LLM config of a tick: the job's own config, or the
 // active config when the job has none. A job config that cannot run (gone,
-// disabled, not configured) does not fail the tick: the active config is used,
-// and fallbackFrom + fallbackReason say what was replaced and why, for the run
-// row.
+// disabled, not configured, no model) does not fail the tick: the active config
+// is used, and fallbackFrom + fallbackReason say what was replaced and why, for
+// the run row.
 func (r *CronRunner) resolveLLM(job *database.CronJob) (llm *LLMSettingsForWorker, fallbackFrom, fallbackReason string) {
 	if job.LLMSettingsID != nil {
 		id := *job.LLMSettingsID
@@ -611,7 +612,10 @@ func (r *CronRunner) resolveLLM(job *database.CronJob) (llm *LLMSettingsForWorke
 
 		var own database.LLMSettings
 		err := r.db.First(&own, id).Error
-		if err == nil {
+		// IsConfigured accepts a blank model, but the worker would replace it
+		// with its own default, which may not exist at the job's provider.
+		hasModel := strings.TrimSpace(own.Model) != ""
+		if err == nil && hasModel {
 			if llm := BuildLLMSettingsForWorker(&own); llm != nil {
 				return llm, "", ""
 			}
@@ -625,6 +629,8 @@ func (r *CronRunner) resolveLLM(job *database.CronJob) (llm *LLMSettingsForWorke
 			problem = fmt.Sprintf("#%d could not be loaded", id)
 		case !own.Enabled:
 			problem = fmt.Sprintf("%q is disabled", own.Name)
+		case !hasModel:
+			problem = fmt.Sprintf("%q has no model", own.Name)
 		default:
 			problem = fmt.Sprintf("%q is not fully configured", own.Name)
 		}
@@ -869,12 +875,6 @@ func (r *CronRunner) CreateJob(name, schedule, prompt string, channelUUID string
 		channelID = &id
 	}
 
-	if llmConfigID != nil {
-		if err := r.checkLLMConfigExists(*llmConfigID); err != nil {
-			return nil, err
-		}
-	}
-
 	builtinNames := tools.BuiltinTools
 	if builtinNames == nil {
 		builtinNames = DefaultCronBuiltinTools
@@ -897,6 +897,11 @@ func (r *CronRunner) CreateJob(name, schedule, prompt string, channelUUID string
 		LLMSettingsID: llmConfigID,
 	}
 	if err := r.db.Transaction(func(tx *gorm.DB) error {
+		if llmConfigID != nil {
+			if err := lockLLMConfig(tx, *llmConfigID); err != nil {
+				return err
+			}
+		}
 		if err := tx.Create(row).Error; err != nil {
 			return fmt.Errorf("create cron job: %w", err)
 		}
@@ -999,17 +1004,24 @@ func (r *CronRunner) UpdateJob(uuidStr string, patch CronJobUpdate) (*database.C
 		if patch.LLMConfigID.Value == nil {
 			updates["llm_settings_id"] = nil
 		} else {
-			if err := r.checkLLMConfigExists(*patch.LLMConfigID.Value); err != nil {
-				return nil, err
-			}
 			updates["llm_settings_id"] = *patch.LLMConfigID.Value
 		}
 	}
 	if len(updates) == 0 {
 		return job, nil
 	}
-	if err := r.db.Model(&database.CronJob{}).Where("id = ?", job.ID).Updates(updates).Error; err != nil {
-		return nil, fmt.Errorf("update cron job: %w", err)
+	if err := r.db.Transaction(func(tx *gorm.DB) error {
+		if id := patch.LLMConfigID.Value; patch.LLMConfigID.Set && id != nil {
+			if err := lockLLMConfig(tx, *id); err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&database.CronJob{}).Where("id = ?", job.ID).Updates(updates).Error; err != nil {
+			return fmt.Errorf("update cron job: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	if err := r.Reload(job.ID); err != nil {
 		slog.Warn("failed to reload cron job after update", "uuid", job.UUID, "err", err)
@@ -1038,15 +1050,17 @@ func (r *CronRunner) DeleteJob(uuidStr string) error {
 	return nil
 }
 
-// checkLLMConfigExists rejects a reference to an unknown LLM config. A disabled
-// or unconfigured one is accepted: the tick then uses the active config.
-func (r *CronRunner) checkLLMConfigExists(id uint) error {
-	var n int64
-	if err := r.db.Model(&database.LLMSettings{}).Where("id = ?", id).Count(&n).Error; err != nil {
-		return fmt.Errorf("load LLM settings: %w", err)
-	}
-	if n == 0 {
+// lockLLMConfig rejects a reference to an unknown LLM config and locks the row,
+// so it cannot be deleted before tx writes the reference. A disabled or
+// unconfigured one is accepted: the tick then uses the active config.
+func lockLLMConfig(tx *gorm.DB, id uint) error {
+	var cfg database.LLMSettings
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").First(&cfg, id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return fmt.Errorf("%w: %d", ErrLLMConfigNotFound, id)
+	}
+	if err != nil {
+		return fmt.Errorf("load LLM settings: %w", err)
 	}
 	return nil
 }

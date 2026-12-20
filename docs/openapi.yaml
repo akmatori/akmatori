@@ -504,7 +504,7 @@ components:
             "<provider>/<model>" of the config the run was meant to use when
             another one ran: the primary config after a switch to the fallback
             LLM, or a cron job's own config that was not usable ("config #<id>"
-            when it could not be read). Absent for a run on the intended config.
+            when it could not be read or has no model). Absent for a run on the intended config.
         fallback_reason:
           type: string
           description: >-

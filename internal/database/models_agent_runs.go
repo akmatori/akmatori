@@ -72,7 +72,7 @@ type AgentRun struct {
 	// use when another one ran (Provider/Model then name that other one):
 	// the primary after the worker switched to the fallback config, or a cron
 	// job's own config that was not usable ("config #<id>" when its row could
-	// not be read). FallbackReason is the primary's error, "primary skipped:
+	// not be read or has no model). FallbackReason is the primary's error, "primary skipped:
 	// circuit breaker open", or why the cron job's config was not used. Both
 	// empty for a run on the intended config.
 	FallbackFrom   string `gorm:"size:160" json:"fallback_from,omitempty"`

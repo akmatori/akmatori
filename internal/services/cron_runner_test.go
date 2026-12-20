@@ -2089,6 +2089,19 @@ func TestCronRunner_JobLLMConfig(t *testing.T) {
 			wantReason:   `"cheap" is not fully configured`,
 		},
 		{
+			name: "config without a model",
+			setup: func(t *testing.T, db *gorm.DB) *uint {
+				cfg := seedJobLLM(t, db, true, "job-key")
+				if err := db.Model(&cfg).Update("model", " ").Error; err != nil {
+					t.Fatal(err)
+				}
+				return &cfg.ID
+			},
+			wantProvider: "openai",
+			wantFrom:     "config #2",
+			wantReason:   `"cheap" has no model`,
+		},
+		{
 			name:         "missing config row",
 			setup:        func(*testing.T, *gorm.DB) *uint { id := uint(999); return &id },
 			wantProvider: "openai",
@@ -2217,4 +2230,51 @@ func TestCronRunner_LLMConfigCRUD(t *testing.T) {
 	if set.LLMSettingsID == nil || *set.LLMSettingsID != cfg.ID {
 		t.Errorf("update did not set the config: %v", set.LLMSettingsID)
 	}
+}
+
+// TestCronRunner_LLMConfigLockedForWrite: the check of the referenced config
+// locks its row in the transaction of the write, so a concurrent delete cannot
+// come between them. sqlite drops the lock clause, so it is read from the
+// statement.
+func TestCronRunner_LLMConfigLockedForWrite(t *testing.T) {
+	runner, db, _, _, _ := setupCronRunnerTest(t)
+	cfg := seedJobLLM(t, db, true, "job-key")
+
+	var lockTx, writeTx gorm.ConnPool
+	onQuery := func(tx *gorm.DB) {
+		if _, locked := tx.Statement.Clauses["FOR"]; locked && tx.Statement.Table == "llm_settings" {
+			lockTx = tx.Statement.ConnPool
+		}
+	}
+	onWrite := func(tx *gorm.DB) {
+		if tx.Statement.Table == "cron_jobs" && writeTx == nil {
+			writeTx = tx.Statement.ConnPool
+		}
+	}
+	for _, err := range []error{
+		db.Callback().Query().After("gorm:query").Register("test:lock", onQuery),
+		db.Callback().Create().After("gorm:create").Register("test:create", onWrite),
+		db.Callback().Update().After("gorm:update").Register("test:update", onWrite),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(op string) {
+		t.Helper()
+		if lockTx == nil || lockTx != writeTx {
+			t.Errorf("%s: config row not locked in the transaction of the write", op)
+		}
+		lockTx, writeTx = nil, nil
+	}
+
+	job, err := runner.CreateJob("j", "*/5 * * * *", "p", "", true, true, CronJobTools{}, &cfg.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("create")
+	if _, err := runner.UpdateJob(job.UUID, CronJobUpdate{LLMConfigID: api.Nullable[uint]{Set: true, Value: &cfg.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	check("update")
 }
