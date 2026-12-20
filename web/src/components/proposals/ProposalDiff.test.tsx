@@ -16,6 +16,7 @@ const proposal = (over: Partial<Proposal>): Proposal => ({
   evaluation_run_uuid: '',
   chat_incident_uuid: '',
   created_by: 'agent',
+  approved_by: '',
   apply_error: '',
   created_at: '',
   updated_at: '',

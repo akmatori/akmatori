@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -362,6 +363,12 @@ type GeneralSettings struct {
 	// Slack feedback) are not affected. Nil means ENABLED, the behavior
 	// before this setting existed.
 	MemoryGenerationEnabled *bool `gorm:"default:null" json:"memory_generation_enabled"`
+
+	// ProposalAutoApproveKinds are the proposal kinds that are applied without
+	// an operator after a successful improvement-evaluator run. Nil or empty
+	// means none (the default). Only AutoApprovableProposalKinds count; any
+	// other value in the row is ignored.
+	ProposalAutoApproveKinds StringList `gorm:"type:jsonb;default:null" json:"proposal_auto_approve_kinds"`
 }
 
 // DefaultIncidentAutoCloseMinutes is the inactivity window applied when
@@ -404,6 +411,18 @@ func (s *GeneralSettings) GetEventClassificationEnabled() bool {
 // defaulting to true when unset.
 func (s *GeneralSettings) GetMemoryGenerationEnabled() bool {
 	return s.MemoryGenerationEnabled == nil || *s.MemoryGenerationEnabled
+}
+
+// GetProposalAutoApproveKinds returns the kinds the operator opted in to,
+// limited to AutoApprovableProposalKinds.
+func (s *GeneralSettings) GetProposalAutoApproveKinds() []string {
+	var kinds []string
+	for _, k := range AutoApprovableProposalKinds() {
+		if slices.Contains(s.ProposalAutoApproveKinds, k) {
+			kinds = append(kinds, k)
+		}
+	}
+	return kinds
 }
 
 // GetIncidentMergeEnabled returns the effective merge-gate flag, defaulting

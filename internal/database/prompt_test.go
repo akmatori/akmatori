@@ -90,7 +90,7 @@ func TestDreamingPrompt_EvidenceRules(t *testing.T) {
 }
 
 func TestLegacySystemCronPrompts_ExcludeCurrent(t *testing.T) {
-	current := map[string]string{dreamingCronName: dreamingCronPrompt, improvementEvaluatorCronName: improvementEvaluatorCronPrompt}
+	current := map[string]string{dreamingCronName: dreamingCronPrompt, ImprovementEvaluatorCronName: improvementEvaluatorCronPrompt}
 	for name, olds := range legacySystemCronPrompts {
 		if len(olds) == 0 {
 			t.Errorf("%s: no legacy prompts", name)

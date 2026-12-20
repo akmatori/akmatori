@@ -6,6 +6,7 @@ import LoadingSpinner from '../components/LoadingSpinner';
 import ErrorMessage from '../components/ErrorMessage';
 import { proposalsApi } from '../api/client';
 import type { Proposal, ProposalStatus } from '../types';
+import AutoApprovalBadge from '../components/proposals/AutoApprovalBadge';
 import {
   kindConfig,
   statusConfig,
@@ -139,7 +140,10 @@ export default function Proposals() {
                       {formatAge(p.created_at)}
                     </td>
                     <td className="px-4 py-3 whitespace-nowrap">
-                      <span className={`badge ${sc.badgeClass}`}>{sc.label}</span>
+                      <span className="inline-flex items-center gap-2">
+                        <span className={`badge ${sc.badgeClass}`}>{sc.label}</span>
+                        <AutoApprovalBadge proposal={p} />
+                      </span>
                     </td>
                   </tr>
                 );

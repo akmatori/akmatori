@@ -3,7 +3,9 @@ package handlers
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/akmatori/akmatori/internal/api"
@@ -77,6 +79,23 @@ func applyGeneralSettingsDefaults(s *database.GeneralSettings) {
 		v := true
 		s.MemoryGenerationEnabled = &v
 	}
+	// The effective policy: a kind that is never auto-approved is not shown,
+	// also when the stored row has it.
+	s.ProposalAutoApproveKinds = s.GetProposalAutoApproveKinds()
+	if s.ProposalAutoApproveKinds == nil {
+		s.ProposalAutoApproveKinds = database.StringList{}
+	}
+}
+
+// validateAutoApproveKinds refuses a kind that always needs an operator.
+func validateAutoApproveKinds(field string, kinds []string) error {
+	allowed := database.AutoApprovableProposalKinds()
+	for _, kind := range kinds {
+		if !slices.Contains(allowed, kind) {
+			return fmt.Errorf("%s: %q cannot be auto-approved (allowed: %s)", field, kind, strings.Join(allowed, ", "))
+		}
+	}
+	return nil
 }
 
 // handleGeneralSettings handles GET/PUT /api/settings/general
@@ -100,6 +119,11 @@ func (h *APIHandler) handleGeneralSettings(w http.ResponseWriter, r *http.Reques
 			api.RespondError(w, http.StatusBadRequest, err.Error())
 			return
 		}
+
+		// The save writes the whole row: without the lock a concurrent PUT of
+		// another field could restore an auto-approve kind just turned off.
+		h.generalSettingsMu.Lock()
+		defer h.generalSettingsMu.Unlock()
 
 		settings, err := database.GetOrCreateGeneralSettings()
 		if err != nil {
@@ -174,6 +198,33 @@ func (h *APIHandler) handleGeneralSettings(w http.ResponseWriter, r *http.Reques
 		if req.MemoryGenerationEnabled != nil {
 			memoryGenerationChanged = *req.MemoryGenerationEnabled != settings.GetMemoryGenerationEnabled()
 			settings.MemoryGenerationEnabled = req.MemoryGenerationEnabled
+		}
+		if req.ProposalAutoApproveKinds != nil || len(req.ProposalAutoApproveChanges) > 0 {
+			kinds := []string(settings.ProposalAutoApproveKinds)
+			if req.ProposalAutoApproveKinds != nil {
+				kinds = *req.ProposalAutoApproveKinds
+				if err := validateAutoApproveKinds("proposal_auto_approve_kinds", kinds); err != nil {
+					api.RespondError(w, http.StatusBadRequest, err.Error())
+					return
+				}
+			}
+			changed := slices.Sorted(maps.Keys(req.ProposalAutoApproveChanges))
+			if err := validateAutoApproveKinds("proposal_auto_approve_changes", changed); err != nil {
+				api.RespondError(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			// Stored without duplicates, in the canonical order; none is nil.
+			var next database.StringList
+			for _, kind := range database.AutoApprovableProposalKinds() {
+				on, ok := req.ProposalAutoApproveChanges[kind]
+				if !ok {
+					on = slices.Contains(kinds, kind)
+				}
+				if on {
+					next = append(next, kind)
+				}
+			}
+			settings.ProposalAutoApproveKinds = next
 		}
 
 		if err := database.UpdateGeneralSettings(settings); err != nil {

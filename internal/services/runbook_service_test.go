@@ -1,10 +1,12 @@
 package services
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akmatori/akmatori/internal/database"
 	"github.com/akmatori/akmatori/internal/testhelpers"
@@ -117,6 +119,33 @@ func TestRunbookService_CreateAndUpdateRunbook_ValidationAndErrors(t *testing.T)
 				t.Fatalf("UpdateRunbook() error = %v, want substring %q", err, tt.errContains)
 			}
 		})
+	}
+}
+
+func TestRunbookService_UpdateRunbookIfUnchanged(t *testing.T) {
+	svc, runbooksDir := setupRunbookServiceTest(t)
+	read, err := svc.CreateRunbook("Old title", "Old content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := svc.UpdateRunbookIfUnchanged(read, " New title ", "New content")
+	if err != nil {
+		t.Fatalf("UpdateRunbookIfUnchanged() error = %v", err)
+	}
+	if updated.Title != "New title" || updated.Content != "New content" {
+		t.Errorf("updated = %+v", updated)
+	}
+	content, err := os.ReadFile(filepath.Join(runbooksDir, "1-new-title.md"))
+	if err != nil || !strings.Contains(string(content), "New content") {
+		t.Errorf("runbook file = %q (%v)", content, err)
+	}
+
+	// read is now out of date.
+	if _, err := svc.UpdateRunbookIfUnchanged(read, "Other", "Other"); !errors.Is(err, ErrRunbookChanged) {
+		t.Errorf("err = %v, want ErrRunbookChanged", err)
+	}
+	if rb, err := svc.GetRunbook(read.ID); err != nil || rb.Content != "New content" {
+		t.Errorf("runbook = %+v (%v), want it unchanged", rb, err)
 	}
 }
 
@@ -235,6 +264,38 @@ func TestRunbookService_SyncRunbookFiles_PrunesStaleFilesButKeepsDirectories(t *
 	wantContent := "# " + runbook.Title + "\n\nPromote replica\n"
 	if string(content) != wantContent {
 		t.Fatalf("runbook file content = %q, want %q", string(content), wantContent)
+	}
+}
+
+// The title check of an automatic write and its row are one step for every
+// other writer: ordinary creates and updates wait for writeMu.
+func TestRunbookService_WritesAreSerialized(t *testing.T) {
+	svc, _ := setupRunbookServiceTest(t)
+	runbook, err := svc.CreateRunbook("Old", "old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writes := map[string]func() error{
+		"create":          func() error { _, err := svc.CreateRunbook("A", "a"); return err },
+		"update":          func() error { _, err := svc.UpdateRunbook(runbook.ID, "B", "b"); return err },
+		"automatic write": func() error { _, err := svc.CreateRunbookIfTitleFree("C", "c"); return err },
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan error, 1)
+			svc.writeMu.Lock()
+			go func() { done <- write() }()
+			select {
+			case err := <-done:
+				svc.writeMu.Unlock()
+				t.Fatalf("the write did not wait (err %v)", err)
+			case <-time.After(50 * time.Millisecond):
+			}
+			svc.writeMu.Unlock()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

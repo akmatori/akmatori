@@ -5,13 +5,24 @@ import LoadingSpinner from '../components/LoadingSpinner';
 import ErrorMessage from '../components/ErrorMessage';
 import ProposalDiff from '../components/proposals/ProposalDiff';
 import ProposalChatPanel from '../components/proposals/ProposalChatPanel';
+import AutoApprovalBadge from '../components/proposals/AutoApprovalBadge';
 import { proposalsApi } from '../api/client';
+import { useInterval } from '../hooks/useInterval';
 import type { Proposal } from '../types';
 import {
+  AUTO_APPROVABLE_KINDS,
   kindConfig,
   statusConfig,
   sourceIncidentUUIDs,
 } from '../components/proposals/proposalHelpers';
+
+// pollDelay returns how often to refresh a proposal that can change without
+// the operator: a running apply, or a pending one that auto-approve may take.
+function pollDelay(p: Proposal): number | null {
+  if (p.status === 'applying') return 2000;
+  const mayAutoApprove = p.created_by === 'evaluator' && AUTO_APPROVABLE_KINDS.includes(p.kind);
+  return p.status === 'pending' && mayAutoApprove ? 5000 : null;
+}
 
 export default function ProposalDetail() {
   const { uuid } = useParams<{ uuid: string }>();
@@ -38,8 +49,23 @@ export default function ProposalDetail() {
     load();
   }, [load]);
 
+  // A failed poll keeps the page (and a chat message being typed); the next
+  // one tries again.
+  const poll = useCallback(async () => {
+    if (!uuid) return;
+    try {
+      setProposal(await proposalsApi.get(uuid));
+      setError('');
+    } catch {
+      // keep what is on screen
+    }
+  }, [uuid]);
+
+  // An auto-approve starts and ends without this page.
+  useInterval(poll, proposal && !acting ? pollDelay(proposal) : null);
+
   const decide = async (action: 'approve' | 'reject') => {
-    if (!uuid || acting) return;
+    if (!uuid || !proposal || acting) return;
     const confirmText =
       action === 'approve'
         ? 'Approve and apply this proposal now? The change takes effect immediately.'
@@ -49,7 +75,9 @@ export default function ProposalDetail() {
     setActionError('');
     try {
       const updated =
-        action === 'approve' ? await proposalsApi.approve(uuid) : await proposalsApi.reject(uuid);
+        action === 'approve'
+          ? await proposalsApi.approve(uuid, proposal.updated_at)
+          : await proposalsApi.reject(uuid, proposal.updated_at);
       setProposal(updated);
     } catch (err) {
       // Approve conflicts (stale/apply-failed) return the updated row in the
@@ -94,6 +122,7 @@ export default function ProposalDetail() {
             <div className="flex items-center gap-2 mb-2">
               <span className="badge badge-primary">{kc.label}</span>
               <span className={`badge ${sc.badgeClass}`}>{sc.label}</span>
+              <AutoApprovalBadge proposal={proposal} />
             </div>
             <h1 className="text-xl font-semibold text-fg">
               {proposal.title}

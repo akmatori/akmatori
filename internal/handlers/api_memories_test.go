@@ -125,6 +125,10 @@ func (m *mockMemoryService) UpdateMemory(id uint, mem *database.Memory, set serv
 	return nil, fmt.Errorf("memory not found: %w", errFakeNotFound)
 }
 
+func (m *mockMemoryService) UpdateAgentMemory(mem, _ *database.Memory) (*database.Memory, error) {
+	return m.UpsertByName(mem)
+}
+
 func (m *mockMemoryService) UpsertByName(mem *database.Memory) (*database.Memory, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
