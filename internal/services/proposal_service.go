@@ -87,6 +87,9 @@ type ProposalService struct {
 	memories MemoryManager
 	crons    CronJobManager
 	skills   SkillManager
+	// manifests refreshes the SKILL.md files after auto-approved memories;
+	// nil = the next finished run does it.
+	manifests manifestRefresher
 
 	// decideMu serializes approve, reject and auto-approve, so a click during
 	// an auto-approve waits and then sees the final status.
@@ -96,6 +99,11 @@ type ProposalService struct {
 // NewProposalService constructs a ProposalService bound to the global DB.
 func NewProposalService(db *gorm.DB, runbooks RunbookManager, memories MemoryManager, crons CronJobManager, skills SkillManager) *ProposalService {
 	return &ProposalService{db: db, runbooks: runbooks, memories: memories, crons: crons, skills: skills}
+}
+
+// SetManifestRefresher wires the SKILL.md refresh that follows an auto-approve.
+func (s *ProposalService) SetManifestRefresher(m manifestRefresher) {
+	s.manifests = m
 }
 
 // ListProposals returns proposals filtered by status and kind (either may be
@@ -415,8 +423,8 @@ func memoryChangedSince(mem *database.Memory, snapshot string) (bool, string) {
 }
 
 // apply executes the per-kind mutation through the existing managers.
-// approvedBy matters for memories only: an operator approval takes ownership
-// of the memory, an auto-approve writes with the rights of an agent.
+// An operator approval takes ownership of a memory; an auto-approve writes it
+// with the rights of an agent, and updates a target only while it is unchanged.
 func (s *ProposalService) apply(ctx context.Context, p *database.Proposal, approvedBy string) error {
 	switch p.Kind {
 	case database.ProposalKindRunbookNew, database.ProposalKindRunbookUpdate:
@@ -434,6 +442,20 @@ func (s *ProposalService) apply(ctx context.Context, p *database.Proposal, appro
 		id, err := strconv.ParseUint(p.TargetRef, 10, 64)
 		if err != nil {
 			return fmt.Errorf("invalid runbook target_ref %q", p.TargetRef)
+		}
+		if approvedBy == database.ProposalApprovedByAuto {
+			// decideMu does not stop the runbook API. The UPDATE holds only for
+			// the content checkStale compared, so an operator's edit wins.
+			var snap proposalRunbookContent
+			if err := json.Unmarshal([]byte(p.CurrentSnapshot), &snap); err != nil {
+				return fmt.Errorf("invalid current_snapshot: %w", err)
+			}
+			read := &database.Runbook{ID: uint(id), Title: snap.Title, Content: snap.Content}
+			_, err := s.runbooks.UpdateRunbookIfUnchanged(read, content.Title, content.Content)
+			if errors.Is(err, ErrRunbookChanged) {
+				return fmt.Errorf("%w: %w", ErrProposalStale, err)
+			}
+			return err
 		}
 		_, err = s.runbooks.UpdateRunbook(uint(id), content.Title, content.Content)
 		return err

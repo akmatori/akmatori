@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -117,6 +118,33 @@ func TestRunbookService_CreateAndUpdateRunbook_ValidationAndErrors(t *testing.T)
 				t.Fatalf("UpdateRunbook() error = %v, want substring %q", err, tt.errContains)
 			}
 		})
+	}
+}
+
+func TestRunbookService_UpdateRunbookIfUnchanged(t *testing.T) {
+	svc, runbooksDir := setupRunbookServiceTest(t)
+	read, err := svc.CreateRunbook("Old title", "Old content")
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated, err := svc.UpdateRunbookIfUnchanged(read, " New title ", "New content")
+	if err != nil {
+		t.Fatalf("UpdateRunbookIfUnchanged() error = %v", err)
+	}
+	if updated.Title != "New title" || updated.Content != "New content" {
+		t.Errorf("updated = %+v", updated)
+	}
+	content, err := os.ReadFile(filepath.Join(runbooksDir, "1-new-title.md"))
+	if err != nil || !strings.Contains(string(content), "New content") {
+		t.Errorf("runbook file = %q (%v)", content, err)
+	}
+
+	// read is now out of date.
+	if _, err := svc.UpdateRunbookIfUnchanged(read, "Other", "Other"); !errors.Is(err, ErrRunbookChanged) {
+		t.Errorf("err = %v, want ErrRunbookChanged", err)
+	}
+	if rb, err := svc.GetRunbook(read.ID); err != nil || rb.Content != "New content" {
+		t.Errorf("runbook = %+v (%v), want it unchanged", rb, err)
 	}
 }
 

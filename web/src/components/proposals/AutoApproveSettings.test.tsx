@@ -34,25 +34,30 @@ describe('AutoApproveSettings', () => {
     }
   });
 
-  it('saves the whole list on toggle', async () => {
+  it('saves only the clicked kind and shows the list the server returns', async () => {
     generalSettingsApi.get.mockResolvedValue({
       proposal_auto_approve_kinds: ['memory_new'],
       memory_generation_enabled: true,
     });
-    generalSettingsApi.update.mockImplementation((u) => Promise.resolve(u));
+    // Another operator turned memory_new off after this page loaded.
+    generalSettingsApi.update.mockResolvedValueOnce({ proposal_auto_approve_kinds: ['runbook_update'] });
     render(<AutoApproveSettings />);
     await waitFor(() => expect(box('New memory').checked).toBe(true));
 
     fireEvent.click(box('Runbook update'));
     await waitFor(() => expect(box('Runbook update').checked).toBe(true));
     expect(generalSettingsApi.update).toHaveBeenLastCalledWith({
-      proposal_auto_approve_kinds: ['memory_new', 'runbook_update'],
+      proposal_auto_approve_changes: { runbook_update: true },
     });
+    expect(box('New memory').checked).toBe(false);
 
-    await waitFor(() => expect(box('New memory').disabled).toBe(false));
-    fireEvent.click(box('New memory'));
-    await waitFor(() => expect(box('New memory').checked).toBe(false));
-    expect(generalSettingsApi.update).toHaveBeenLastCalledWith({ proposal_auto_approve_kinds: ['runbook_update'] });
+    await waitFor(() => expect(box('Runbook update').disabled).toBe(false));
+    generalSettingsApi.update.mockResolvedValueOnce({ proposal_auto_approve_kinds: [] });
+    fireEvent.click(box('Runbook update'));
+    await waitFor(() => expect(box('Runbook update').checked).toBe(false));
+    expect(generalSettingsApi.update).toHaveBeenLastCalledWith({
+      proposal_auto_approve_changes: { runbook_update: false },
+    });
   });
 
   it('keeps the stored value and shows the error when a save fails', async () => {

@@ -99,6 +99,7 @@ type AlertManager interface {
 type RunbookManager interface {
 	CreateRunbook(title, content string) (*database.Runbook, error)
 	UpdateRunbook(id uint, title, content string) (*database.Runbook, error)
+	UpdateRunbookIfUnchanged(read *database.Runbook, title, content string) (*database.Runbook, error)
 	DeleteRunbook(id uint) error
 	GetRunbook(id uint) (*database.Runbook, error)
 	ListRunbooks() ([]database.Runbook, error)

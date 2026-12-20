@@ -3,6 +3,7 @@ package handlers
 import (
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/akmatori/akmatori/internal/alerts/extraction"
 	"github.com/akmatori/akmatori/internal/executor"
@@ -41,6 +42,7 @@ type APIHandler struct {
 	alertChannelReloader func()       // called after alert source create/update/delete to reload Slack channel mappings
 	gatewayReloader      func() error // called after HTTP connector CRUD to reload gateway tools
 	mcpServerReloader    func() error // called after MCP server CRUD to reload gateway MCP proxy tools
+	generalSettingsMu    sync.Mutex   // serializes the read-change-save of PUT /api/settings/general
 }
 
 // NewAPIHandler creates a new API handler

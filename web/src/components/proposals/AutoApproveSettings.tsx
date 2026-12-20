@@ -32,11 +32,13 @@ export default function AutoApproveSettings() {
 
   const toggle = async (kind: ProposalKind) => {
     if (kinds === null || saving) return;
-    const next = kinds.includes(kind) ? kinds.filter((k) => k !== kind) : [...kinds, kind];
     setSaving(true);
     setError('');
     try {
-      const saved = await generalSettingsApi.update({ proposal_auto_approve_kinds: next });
+      // Only the clicked kind: the page can be older than the stored list.
+      const saved = await generalSettingsApi.update({
+        proposal_auto_approve_changes: { [kind]: !kinds.includes(kind) },
+      });
       setKinds(saved.proposal_auto_approve_kinds ?? []);
     } catch (err) {
       setError(getErrorMessage(err, 'Failed to save the auto-approve setting'));

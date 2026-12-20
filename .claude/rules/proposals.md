@@ -33,7 +33,11 @@ in to are auto-approved (below).
   successful run of the system `improvement-evaluator` job (`is_system` + name), for proposals with
   that run's `evaluation_run_uuid`; no sweep. `created_by=evaluator` is no proof of origin: the gateway
   stamps it on every `proposals.create`. At most 5 attempts per run, oldest first; `apply_failed` is
-  never retried. The settings are read again under `decideMu` before each attempt
+  never retried. The settings are read again under `decideMu` before each attempt. After the attempts
+  `RefreshAfterMemoryChange` runs again, because `FinishRun` refreshed SKILL.md before the writes
+- the settings form sends `proposal_auto_approve_changes` (`{kind: bool}`), never the whole list, so a
+  stale page cannot restore a kind; `generalSettingsMu` serializes the PUT's read-change-save. GET and
+  PUT return the effective (allowlisted) list
 - an operator chat message moves the proposal's `updated_at` in the transaction that stores it, so a
   concurrent approve loses its claim; on a decided proposal it is refused (409)
 - auto-approve leaves a proposal `pending` when it cites no incident, was edited or discussed
@@ -62,7 +66,8 @@ in to are auto-approved (below).
   `created_by=operator`): the memory becomes protected from agent writes. An auto-approve has agent
   rights only: `CreateMemory` with `created_by=agent`, or `UpdateAgentMemory`, which has the protection
   and the row version that was read in its WHERE; a memory that changed after the staleness check makes
-  the proposal `superseded`. Proposal chat gets the
+  the proposal `superseded`. An auto-approved `runbook_update` is the same: `UpdateRunbookIfUnchanged` has
+  the snapshot's title and content in its WHERE. Proposal chat gets the
   runbooks/memory built-ins for reading; the gateway refuses `memory.write`/`memory.delete` from
   proposal runs
 - incident feedback UI posts to `POST /api/incidents/{uuid}/feedback`; feedback memories feed the

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -82,6 +83,38 @@ func (s *RunbookService) UpdateRunbook(id uint, title, content string) (*databas
 	}
 
 	return &runbook, nil
+}
+
+// ErrRunbookChanged is returned when a runbook is not the one the caller read:
+// it was changed in the meantime or is gone.
+var ErrRunbookChanged = errors.New("runbook was changed or no longer exists")
+
+// UpdateRunbookIfUnchanged is UpdateRunbook for a writer without an operator:
+// it writes only while the row still has the title and content of read. The
+// condition is in the UPDATE, so an edit in the meantime wins.
+func (s *RunbookService) UpdateRunbookIfUnchanged(read *database.Runbook, title, content string) (*database.Runbook, error) {
+	if strings.TrimSpace(title) == "" {
+		return nil, fmt.Errorf("title cannot be empty")
+	}
+	if strings.TrimSpace(content) == "" {
+		return nil, fmt.Errorf("content cannot be empty")
+	}
+
+	res := s.db.Model(&database.Runbook{}).
+		Where("id = ? AND title = ? AND content = ?", read.ID, read.Title, read.Content).
+		Updates(map[string]interface{}{"title": strings.TrimSpace(title), "content": content})
+	if res.Error != nil {
+		return nil, fmt.Errorf("failed to update runbook: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return nil, fmt.Errorf("%w: %d", ErrRunbookChanged, read.ID)
+	}
+
+	if err := s.SyncRunbookFiles(); err != nil {
+		return nil, fmt.Errorf("runbook updated but file sync failed: %w", err)
+	}
+
+	return s.GetRunbook(read.ID)
 }
 
 // DeleteRunbook deletes a runbook and syncs files

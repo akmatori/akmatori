@@ -816,7 +816,8 @@ export interface GeneralSettingsUpdate {
   incident_auto_close_enabled?: boolean;
   incident_auto_close_minutes?: number;
   memory_generation_enabled?: boolean;
-  proposal_auto_approve_kinds?: ProposalKind[];
+  // Turns single kinds on or off; the others stay as stored.
+  proposal_auto_approve_changes?: Partial<Record<ProposalKind, boolean>>;
 }
 
 // Pagination

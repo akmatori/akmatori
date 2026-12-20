@@ -59,6 +59,12 @@ func (s *ProposalService) AutoApproveRun(ctx context.Context, evaluationRunUUID 
 			attempts++
 		}
 	}
+	// FinishRun refreshed the SKILL.md manifests before these writes. Also
+	// after a failed attempt: the row can be written and only the sync failed.
+	// Without a memory change the refresh does nothing.
+	if attempts > 0 && s.manifests != nil {
+		s.manifests.RefreshAfterMemoryChange("auto-approve:" + evaluationRunUUID)
+	}
 	return nil
 }
 

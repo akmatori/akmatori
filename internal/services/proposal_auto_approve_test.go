@@ -481,6 +481,112 @@ func TestAutoApprove_MemoryChangedAfterStaleCheck(t *testing.T) {
 	}
 }
 
+// racingRunbooks runs a concurrent write right before the UPDATE.
+type racingRunbooks struct {
+	RunbookManager
+	write func()
+}
+
+func (r *racingRunbooks) UpdateRunbookIfUnchanged(read *database.Runbook, title, content string) (*database.Runbook, error) {
+	r.write()
+	return r.RunbookManager.UpdateRunbookIfUnchanged(read, title, content)
+}
+
+// A runbook that an operator saves or deletes after the staleness check is
+// not overwritten, and the proposal is superseded.
+func TestAutoApprove_RunbookChangedAfterStaleCheck(t *testing.T) {
+	writes := map[string]func(RunbookManager) error{
+		"content": func(m RunbookManager) error { _, err := m.UpdateRunbook(7, "Old", "newer"); return err },
+		"title":   func(m RunbookManager) error { _, err := m.UpdateRunbook(7, "Newer", "old"); return err },
+		"deleted": func(m RunbookManager) error { return m.DeleteRunbook(7) },
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			svc, db := newAutoApproveTest(t, "runbook_update")
+			if err := db.Create(&database.Runbook{ID: 7, Title: "Old", Content: "old"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			real := svc.runbooks
+			svc.runbooks = &racingRunbooks{RunbookManager: real, write: func() {
+				if err := write(real); err != nil {
+					t.Error(err)
+				}
+			}}
+			p := evaluatorProposal("p1", "runbook_update", `{"title":"Proposed","content":"proposed"}`)
+			p.TargetRef, p.CurrentSnapshot = "7", `{"title":"Old","content":"old"}`
+			seedProposal(t, db, p)
+			runAutoApprove(t, svc, autoRun)
+			if p := wantProposal(t, db, "p1", database.ProposalStatusSuperseded, "auto"); p.ApplyError != "" {
+				t.Errorf("apply_error = %q", p.ApplyError)
+			}
+			var n int64
+			db.Model(&database.Runbook{}).Where("title = ? OR content = ?", "Proposed", "proposed").Count(&n)
+			if n != 0 {
+				t.Error("the newer runbook was overwritten")
+			}
+		})
+	}
+}
+
+// failingSyncMemories stores the memory and then reports a failed file sync.
+type failingSyncMemories struct{ MemoryManager }
+
+func (f *failingSyncMemories) CreateMemory(m *database.Memory) (*database.Memory, error) {
+	if _, err := f.MemoryManager.CreateMemory(m); err != nil {
+		return nil, err
+	}
+	return nil, errors.New("memory created but file sync failed")
+}
+
+// recordingRefresher stores how many memories each refresh could see.
+type recordingRefresher struct {
+	db   *gorm.DB
+	seen []int64
+}
+
+func (r *recordingRefresher) RefreshAfterMemoryChange(string) {
+	var n int64
+	r.db.Model(&database.Memory{}).Count(&n)
+	r.seen = append(r.seen, n)
+}
+
+// The SKILL.md manifests are refreshed once, after all writes of the run.
+func TestAutoApprove_RefreshesManifestsAfterWrites(t *testing.T) {
+	cases := map[string]struct {
+		kinds    []string
+		failSync bool
+		status   database.ProposalStatus
+		want     int
+	}{
+		"written":          {kinds: []string{"memory_new"}, status: database.ProposalStatusApproved, want: 1},
+		"file sync failed": {kinds: []string{"memory_new"}, failSync: true, status: database.ProposalStatusApplyFailed, want: 1},
+		"nothing applied":  {status: database.ProposalStatusPending},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			svc, db := newAutoApproveTest(t, c.kinds...)
+			if c.failSync {
+				svc.memories = &failingSyncMemories{svc.memories}
+			}
+			refresher := &recordingRefresher{db: db}
+			svc.SetManifestRefresher(refresher)
+			seedProposal(t, db, evaluatorProposal("p1", "memory_new", memoryContent("a", "b")))
+			seedProposal(t, db, evaluatorProposal("p2", "memory_new", memoryContent("c", "d")))
+			runAutoApprove(t, svc, autoRun)
+			for _, uuid := range []string{"p1", "p2"} {
+				var p database.Proposal
+				db.Where("uuid = ?", uuid).Take(&p)
+				if p.Status != c.status {
+					t.Errorf("%s = %s, want %s", uuid, p.Status, c.status)
+				}
+			}
+			if len(refresher.seen) != c.want || (c.want == 1 && refresher.seen[0] != 2) {
+				t.Errorf("memories seen by the refreshes = %v, want %d refresh after both writes", refresher.seen, c.want)
+			}
+		})
+	}
+}
+
 // The first operator message blocks the auto-approve before a chat scope is
 // linked, and makes an approve that already read the row lose.
 func TestAutoApprove_OperatorMessageWins(t *testing.T) {

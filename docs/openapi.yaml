@@ -1625,6 +1625,17 @@ paths:
                     at most 5 per run. cron_new, cron_update and skill_prompt_update always need an operator
                     and are refused with 400.
                   items: {type: string, enum: [memory_new, memory_update, runbook_new, runbook_update]}
+                proposal_auto_approve_changes:
+                  type: object
+                  description: |
+                    Turns single kinds on (true) or off (false); the other kinds keep their stored value.
+                    Applied after proposal_auto_approve_kinds when both are sent. The same kinds are allowed.
+                  properties:
+                    memory_new: {type: boolean}
+                    memory_update: {type: boolean}
+                    runbook_new: {type: boolean}
+                    runbook_update: {type: boolean}
+                  additionalProperties: false
       responses:
         '200':
           description: Updated general settings
