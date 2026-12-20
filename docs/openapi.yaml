@@ -322,6 +322,14 @@ components:
         created_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
 
+    ProposalDecision:
+      type: object
+      properties:
+        updated_at:
+          type: string
+          format: date-time
+          description: The updated_at of the proposal that was reviewed. When the proposal changed since, the decision is refused with 409. Without it, the proposal as it is when the request arrives counts as reviewed.
+
     PaginationMeta:
       type: object
       properties:
@@ -2153,6 +2161,58 @@ paths:
               schema: {$ref: '#/components/schemas/Proposal'}
         '404':
           $ref: '#/components/responses/NotFound'
+
+  /proposals/{uuid}/approve:
+    parameters:
+      - {in: path, name: uuid, required: true, schema: {type: string}}
+    post:
+      summary: Approve and apply a proposal, or retry a failed apply
+      operationId: approveProposal
+      tags: [Proposals]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProposalDecision'}
+      responses:
+        '200':
+          description: The applied proposal
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Proposal'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The proposal is already decided, changed since it was reviewed, or its target changed (superseded)
+        '422':
+          description: The apply failed; the proposal is apply_failed
+
+  /proposals/{uuid}/reject:
+    parameters:
+      - {in: path, name: uuid, required: true, schema: {type: string}}
+    post:
+      summary: Reject a proposal
+      operationId: rejectProposal
+      tags: [Proposals]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ProposalDecision'}
+      responses:
+        '200':
+          description: The rejected proposal
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Proposal'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: The proposal is already decided or changed since it was reviewed
 
   /cron-jobs:
     get:

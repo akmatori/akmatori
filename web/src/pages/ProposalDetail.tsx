@@ -44,7 +44,7 @@ export default function ProposalDetail() {
   useInterval(load, proposal?.status === 'applying' ? 2000 : null);
 
   const decide = async (action: 'approve' | 'reject') => {
-    if (!uuid || acting) return;
+    if (!uuid || !proposal || acting) return;
     const confirmText =
       action === 'approve'
         ? 'Approve and apply this proposal now? The change takes effect immediately.'
@@ -54,7 +54,9 @@ export default function ProposalDetail() {
     setActionError('');
     try {
       const updated =
-        action === 'approve' ? await proposalsApi.approve(uuid) : await proposalsApi.reject(uuid);
+        action === 'approve'
+          ? await proposalsApi.approve(uuid, proposal.updated_at)
+          : await proposalsApi.reject(uuid, proposal.updated_at);
       setProposal(updated);
     } catch (err) {
       // Approve conflicts (stale/apply-failed) return the updated row in the

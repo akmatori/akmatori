@@ -40,6 +40,7 @@ export default function AutoApproveSettings() {
         proposal_auto_approve_changes: { [kind]: !kinds.includes(kind) },
       });
       setKinds(saved.proposal_auto_approve_kinds ?? []);
+      setMemoryGeneration(saved.memory_generation_enabled);
     } catch (err) {
       setError(getErrorMessage(err, 'Failed to save the auto-approve setting'));
     } finally {

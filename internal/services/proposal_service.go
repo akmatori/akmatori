@@ -184,12 +184,17 @@ func (s *ProposalService) backfillSkillSnapshot(p *database.Proposal) {
 	}
 }
 
-// Reject marks a pending (or apply_failed) proposal rejected.
-func (s *ProposalService) Reject(uuid string) (*database.Proposal, error) {
+// Reject marks a pending (or apply_failed) proposal rejected. reviewedAt is
+// the same as for Approve.
+func (s *ProposalService) Reject(uuid string, reviewedAt time.Time) (*database.Proposal, error) {
+	reviewedAt, err := s.reviewedVersion(uuid, reviewedAt)
+	if err != nil {
+		return nil, err
+	}
 	s.decideMu.Lock()
 	defer s.decideMu.Unlock()
 
-	p, err := s.getApprovable(uuid)
+	p, err := s.getApprovable(uuid, reviewedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -200,15 +205,32 @@ func (s *ProposalService) Reject(uuid string) (*database.Proposal, error) {
 	return p, nil
 }
 
+// reviewedVersion returns reviewedAt, or the proposal's current updated_at when
+// the caller did not say what was reviewed. Call it before decideMu: an attempt
+// that the decision then waits for changes the version.
+func (s *ProposalService) reviewedVersion(uuid string, reviewedAt time.Time) (time.Time, error) {
+	if !reviewedAt.IsZero() {
+		return reviewedAt, nil
+	}
+	p, err := s.GetProposal(uuid)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return p.UpdatedAt, nil
+}
+
 // getApprovable loads a proposal that can be approved or rejected: pending or
-// apply_failed, else ErrProposalNotApprovable.
-func (s *ProposalService) getApprovable(uuid string) (*database.Proposal, error) {
+// apply_failed, and unchanged since reviewedAt, else ErrProposalNotApprovable.
+func (s *ProposalService) getApprovable(uuid string, reviewedAt time.Time) (*database.Proposal, error) {
 	p, err := s.GetProposal(uuid)
 	if err != nil {
 		return nil, err
 	}
 	if p.Status != database.ProposalStatusPending && p.Status != database.ProposalStatusApplyFailed {
 		return nil, fmt.Errorf("%w: status is %s", ErrProposalNotApprovable, p.Status)
+	}
+	if !p.UpdatedAt.Equal(reviewedAt) {
+		return nil, fmt.Errorf("%w: it changed since it was reviewed (status is %s); review it again", ErrProposalNotApprovable, p.Status)
 	}
 	return p, nil
 }
@@ -233,7 +255,10 @@ func (s *ProposalService) transition(p *database.Proposal, updates map[string]in
 // and transitions its status. Semantics:
 //
 //  1. Only pending or apply_failed proposals can be approved (409 otherwise);
-//     re-approving an apply_failed proposal retries the apply.
+//     re-approving an apply_failed proposal retries the apply. reviewedAt is
+//     the updated_at the operator saw (zero = as the row is when the call
+//     starts); a row that changed since is refused too, so a click on a
+//     pending proposal never retries an attempt that failed in the meantime.
 //  2. The live target is compared against CurrentSnapshot; a mismatch marks
 //     the proposal superseded and returns ErrProposalStale — the operator
 //     reviewed content that no longer matches reality.
@@ -243,11 +268,15 @@ func (s *ProposalService) transition(p *database.Proposal, updates map[string]in
 //  4. Success → approved + applied_at; failure → apply_failed + apply_error.
 //     The approved status is written last so a failed apply never leaves an
 //     approved row without its side effects.
-func (s *ProposalService) Approve(ctx context.Context, uuid string) (*database.Proposal, error) {
+func (s *ProposalService) Approve(ctx context.Context, uuid string, reviewedAt time.Time) (*database.Proposal, error) {
+	reviewedAt, err := s.reviewedVersion(uuid, reviewedAt)
+	if err != nil {
+		return nil, err
+	}
 	s.decideMu.Lock()
 	defer s.decideMu.Unlock()
 
-	p, err := s.getApprovable(uuid)
+	p, err := s.getApprovable(uuid, reviewedAt)
 	if err != nil {
 		return nil, err
 	}

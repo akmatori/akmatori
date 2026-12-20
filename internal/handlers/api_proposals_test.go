@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/akmatori/akmatori/internal/database"
 	"github.com/akmatori/akmatori/internal/services"
@@ -24,6 +25,7 @@ type mockProposalManager struct {
 
 	approvedUUID string
 	rejectedUUID string
+	reviewedAt   time.Time
 }
 
 func newMockProposalManager() *mockProposalManager {
@@ -65,7 +67,8 @@ func (m *mockProposalManager) CountPending() (int64, error) {
 	return n, nil
 }
 
-func (m *mockProposalManager) Approve(_ context.Context, uuid string) (*database.Proposal, error) {
+func (m *mockProposalManager) Approve(_ context.Context, uuid string, reviewedAt time.Time) (*database.Proposal, error) {
+	m.reviewedAt = reviewedAt
 	p, ok := m.proposals[uuid]
 	if !ok {
 		return nil, services.ErrProposalNotFound
@@ -80,7 +83,8 @@ func (m *mockProposalManager) Approve(_ context.Context, uuid string) (*database
 	return &out, nil
 }
 
-func (m *mockProposalManager) Reject(uuid string) (*database.Proposal, error) {
+func (m *mockProposalManager) Reject(uuid string, reviewedAt time.Time) (*database.Proposal, error) {
+	m.reviewedAt = reviewedAt
 	p, ok := m.proposals[uuid]
 	if !ok {
 		return nil, services.ErrProposalNotFound
@@ -248,6 +252,34 @@ func TestHandleProposalReject(t *testing.T) {
 	}
 	if mgr.rejectedUUID != "p1" {
 		t.Errorf("Reject not invoked")
+	}
+}
+
+// The decision carries the version the operator reviewed; the body is optional.
+func TestHandleProposalDecision_ReviewedVersion(t *testing.T) {
+	const version = "2026-01-02T03:04:05.123456+02:00"
+	want, err := time.Parse(time.RFC3339Nano, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"approve", "reject"} {
+		mgr := newMockProposalManager()
+		mgr.proposals["p1"] = &database.Proposal{UUID: "p1", Kind: database.ProposalKindRunbookNew, Status: database.ProposalStatusPending}
+		h := newProposalAPIHandler(mgr)
+		path := "/api/proposals/p1/" + action
+
+		w := doJSON(t, h, http.MethodPost, path, map[string]string{"updated_at": "yesterday"})
+		if w.Code != http.StatusBadRequest || mgr.approvedUUID != "" || mgr.rejectedUUID != "" {
+			t.Errorf("%s with a bad version: code %d, want 400 and no decision", action, w.Code)
+		}
+		w = doJSON(t, h, http.MethodPost, path, map[string]string{"updated_at": version})
+		if w.Code != http.StatusOK || !mgr.reviewedAt.Equal(want) {
+			t.Errorf("%s: code %d, reviewed %v, want 200 and %v", action, w.Code, mgr.reviewedAt, want)
+		}
+		w = doJSON(t, h, http.MethodPost, path, nil)
+		if w.Code != http.StatusOK || !mgr.reviewedAt.IsZero() {
+			t.Errorf("%s without a body: code %d, reviewed %v, want 200 and zero", action, w.Code, mgr.reviewedAt)
+		}
 	}
 }
 

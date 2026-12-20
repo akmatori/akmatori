@@ -223,8 +223,8 @@ type ProposalManager interface {
 	ListProposals(status, kind string, limit, offset int) ([]database.Proposal, int64, error)
 	GetProposal(uuid string) (*database.Proposal, error)
 	CountPending() (int64, error)
-	Approve(ctx context.Context, uuid string) (*database.Proposal, error)
-	Reject(uuid string) (*database.Proposal, error)
+	Approve(ctx context.Context, uuid string, reviewedAt time.Time) (*database.Proposal, error)
+	Reject(uuid string, reviewedAt time.Time) (*database.Proposal, error)
 	SetChatIncident(uuid, incidentUUID string) error
 	AppendChatMessage(proposalUUID, role, content string) error
 	ListChatMessages(proposalUUID string) ([]database.ProposalChatMessage, error)

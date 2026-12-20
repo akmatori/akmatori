@@ -301,7 +301,7 @@ func TestAutoApprove_FailureAndStale(t *testing.T) {
 	}
 
 	// An operator can retry; the row then says so.
-	if _, err := svc.Approve(context.Background(), "fails"); err != nil {
+	if _, err := svc.Approve(context.Background(), "fails", time.Time{}); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 	wantProposal(t, db, "fails", database.ProposalStatusApproved, "operator")
@@ -317,7 +317,7 @@ func TestAutoApprove_ConcurrentManualApprove(t *testing.T) {
 		calls++
 		if calls == 1 {
 			go func() {
-				_, err := svc.Approve(context.Background(), "p1")
+				_, err := svc.Approve(context.Background(), "p1", time.Time{})
 				manual <- err
 			}()
 			select {
@@ -340,6 +340,58 @@ func TestAutoApprove_ConcurrentManualApprove(t *testing.T) {
 	wantProposal(t, db, "p1", database.ProposalStatusApproved, "auto")
 }
 
+// A decision about the pending proposal is not a retry: when the automatic
+// attempt fails first, the operator has to look at the failure. That holds for
+// a click that waits for the attempt, and for a page that still shows pending.
+func TestAutoApprove_FailedAttemptNeedsFreshDecision(t *testing.T) {
+	decisions := map[string]func(*ProposalService, time.Time) error{
+		"approve": func(svc *ProposalService, at time.Time) error {
+			_, err := svc.Approve(context.Background(), "p1", at)
+			return err
+		},
+		"reject": func(svc *ProposalService, at time.Time) error {
+			_, err := svc.Reject("p1", at)
+			return err
+		},
+	}
+	for name, decide := range decisions {
+		t.Run(name, func(t *testing.T) {
+			svc, db := newAutoApproveTest(t, "runbook_new")
+			seedProposal(t, db, evaluatorProposal("p1", "runbook_new", `{"title":"T","content":"C"}`))
+			pending, err := svc.GetProposal("p1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			queued := make(chan error, 1)
+			calls := 0
+			svc.runbooks = &fakeRunbooks{createFn: func(string, string) (*database.Runbook, error) {
+				calls++
+				go func() { queued <- decide(svc, time.Time{}) }()
+				time.Sleep(50 * time.Millisecond) // let it reach decideMu
+				return nil, errors.New("disk full")
+			}}
+			runAutoApprove(t, svc, autoRun)
+
+			if err := <-queued; !errors.Is(err, ErrProposalNotApprovable) {
+				t.Errorf("queued: err = %v, want ErrProposalNotApprovable", err)
+			}
+			if err := decide(svc, pending.UpdatedAt); !errors.Is(err, ErrProposalNotApprovable) {
+				t.Errorf("old page: err = %v, want ErrProposalNotApprovable", err)
+			}
+			if calls != 1 {
+				t.Errorf("CreateRunbook calls = %d, want 1", calls)
+			}
+			failed := wantProposal(t, db, "p1", database.ProposalStatusApplyFailed, "auto")
+
+			// After a look at the failure the decision holds.
+			svc.runbooks = &fakeRunbooks{}
+			if err := decide(svc, failed.UpdatedAt); err != nil {
+				t.Errorf("fresh decision: %v", err)
+			}
+		})
+	}
+}
+
 // The claim is a conditional UPDATE: a row that another writer decided or
 // edited since it was read is not applied.
 func TestApproveLocked_RowChangedSinceRead(t *testing.T) {
@@ -352,7 +404,7 @@ func TestApproveLocked_RowChangedSinceRead(t *testing.T) {
 			runbooks := &fakeRunbooks{}
 			svc.runbooks = runbooks
 			seedProposal(t, db, evaluatorProposal("p1", "runbook_new", `{"title":"T","content":"C"}`))
-			p, err := svc.getApprovable("p1")
+			p, err := svc.GetProposal("p1")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -387,7 +439,7 @@ func TestApprove_ClaimsRowBeforeApply(t *testing.T) {
 	p := evaluatorProposal("p1", "runbook_new", `{"title":"T","content":"C"}`)
 	p.Status, p.ApplyError = database.ProposalStatusApplyFailed, "disk full"
 	seedProposal(t, db, p)
-	if _, err := svc.Approve(context.Background(), "p1"); err != nil {
+	if _, err := svc.Approve(context.Background(), "p1", time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	wantProposal(t, db, "p1", database.ProposalStatusApproved, "operator")
@@ -403,7 +455,7 @@ func TestApprove_InterruptedApply(t *testing.T) {
 		svc.runbooks = &fakeRunbooks{}
 		runAutoApprove(t, svc, autoRun)
 		wantProposal(t, db, "p1", database.ProposalStatusApplyFailed, "auto")
-		if _, err := svc.Approve(context.Background(), "p1"); err != nil {
+		if _, err := svc.Approve(context.Background(), "p1", time.Time{}); err != nil {
 			t.Fatalf("retry: %v", err)
 		}
 		wantProposal(t, db, "p1", database.ProposalStatusApproved, "operator")
@@ -477,6 +529,55 @@ func TestUpdateAgentMemory_Protection(t *testing.T) {
 	db.Where("name = ?", "web-1").Take(&m)
 	if m.Body != "b" {
 		t.Errorf("operator memory changed: %+v", m)
+	}
+}
+
+// An update that changes nothing must not move the memory up in the manifest.
+func TestUpdateAgentMemory_UnchangedKeepsUpdatedAt(t *testing.T) {
+	old := time.Now().Add(-48 * time.Hour).Truncate(time.Microsecond)
+	stored := database.Memory{Scope: "global", Type: "fact", Name: "web-1", Description: "d", Body: "b",
+		Evidence: "observed", Claim: "factual", CreatedBy: "agent", UpdatedAt: old}
+	for name, tc := range map[string]struct {
+		columns map[string]interface{} // stored before the update
+		change  func(*database.Memory)
+		kept    bool
+	}{
+		"identical":                {kept: true},
+		"legacy row gets an owner": {columns: map[string]interface{}{"created_by": nil}, kept: true},
+		"new body":                 {change: func(m *database.Memory) { m.Body = "new" }},
+		"new evidence":             {change: func(m *database.Memory) { m.Evidence = "unverified" }},
+		"new note":                 {change: func(m *database.Memory) { m.EvidenceNote = "seen again" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc, db := newAutoApproveTest(t)
+			row := stored
+			if err := db.Create(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.columns != nil {
+				if err := db.Model(&database.Memory{}).Where("id = ?", row.ID).UpdateColumns(tc.columns).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			var read database.Memory
+			if err := db.Take(&read, row.ID).Error; err != nil {
+				t.Fatal(err)
+			}
+			m := stored
+			if tc.change != nil {
+				tc.change(&m)
+			}
+			saved, err := svc.memories.UpdateAgentMemory(&m, &read)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if saved.UpdatedAt.Equal(old) != tc.kept {
+				t.Errorf("updated_at = %v (was %v), want kept = %v", saved.UpdatedAt, old, tc.kept)
+			}
+			if saved.CreatedBy != MemoryCreatedByAgent || saved.Body != m.Body {
+				t.Errorf("memory = %+v", saved)
+			}
+		})
 	}
 }
 
@@ -709,7 +810,7 @@ func TestAutoApprove_RefreshesManifestsAfterWrites(t *testing.T) {
 func TestAutoApprove_OperatorMessageWins(t *testing.T) {
 	svc, db := newAutoApproveTest(t, "runbook_new")
 	seedProposal(t, db, evaluatorProposal("p1", "runbook_new", `{"title":"T","content":"C"}`))
-	read, err := svc.getApprovable("p1")
+	read, err := svc.GetProposal("p1")
 	if err != nil {
 		t.Fatal(err)
 	}

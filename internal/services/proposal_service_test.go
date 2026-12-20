@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akmatori/akmatori/internal/database"
 	"gorm.io/driver/sqlite"
@@ -165,7 +166,7 @@ func TestApprove_RunbookNew_Applies(t *testing.T) {
 		ProposedContent: `{"title":"DNS issues","content":"steps"}`,
 	})
 
-	p, err := svc.Approve(context.Background(), "p1")
+	p, err := svc.Approve(context.Background(), "p1", time.Time{})
 	if err != nil {
 		t.Fatalf("approve: %v", err)
 	}
@@ -190,7 +191,7 @@ func TestApprove_RunbookUpdate_StaleMarksSuperseded(t *testing.T) {
 		ProposedContent: `{"title":"New","content":"new"}`,
 	})
 
-	p, err := svc.Approve(context.Background(), "p1")
+	p, err := svc.Approve(context.Background(), "p1", time.Time{})
 	if !errors.Is(err, ErrProposalStale) {
 		t.Fatalf("expected ErrProposalStale, got %v", err)
 	}
@@ -218,7 +219,7 @@ func TestApprove_ApplyFailureThenRetry(t *testing.T) {
 		ProposedContent: `{"title":"T","content":"C"}`,
 	})
 
-	p, err := svc.Approve(context.Background(), "p1")
+	p, err := svc.Approve(context.Background(), "p1", time.Time{})
 	if err == nil || !strings.Contains(err.Error(), "disk exploded") {
 		t.Fatalf("expected apply error, got %v", err)
 	}
@@ -228,7 +229,7 @@ func TestApprove_ApplyFailureThenRetry(t *testing.T) {
 
 	// Re-approve retries the apply and clears the error.
 	fail = false
-	p, err = svc.Approve(context.Background(), "p1")
+	p, err = svc.Approve(context.Background(), "p1", time.Time{})
 	if err != nil {
 		t.Fatalf("retry approve: %v", err)
 	}
@@ -244,10 +245,10 @@ func TestApprove_AlreadyDecidedIs409(t *testing.T) {
 		UUID: "p1", Kind: database.ProposalKindRunbookNew, Title: "Add",
 		Status: database.ProposalStatusRejected, ProposedContent: `{}`,
 	})
-	if _, err := svc.Approve(context.Background(), "p1"); !errors.Is(err, ErrProposalNotApprovable) {
+	if _, err := svc.Approve(context.Background(), "p1", time.Time{}); !errors.Is(err, ErrProposalNotApprovable) {
 		t.Fatalf("expected ErrProposalNotApprovable, got %v", err)
 	}
-	if _, err := svc.Reject("p1"); !errors.Is(err, ErrProposalNotApprovable) {
+	if _, err := svc.Reject("p1", time.Time{}); !errors.Is(err, ErrProposalNotApprovable) {
 		t.Fatalf("expected reject to refuse decided proposal, got %v", err)
 	}
 }
@@ -268,7 +269,7 @@ func TestApprove_MemoryUpdate_IdentityFromTargetRef(t *testing.T) {
 		ProposedContent: `{"scope":"WRONG","type":"host","name":"WRONG","description":"new d","body":"new body"}`,
 	})
 
-	if _, err := svc.Approve(context.Background(), "p1"); err != nil {
+	if _, err := svc.Approve(context.Background(), "p1", time.Time{}); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
 	if len(memories.upserted) != 1 {
@@ -291,7 +292,7 @@ func TestApprove_CronNew_AppliesDisabledWithToolFields(t *testing.T) {
 		UUID: "p1", Kind: database.ProposalKindCronNew, Title: "Add weekly review",
 		ProposedContent: `{"name":"weekly-review","schedule":"0 9 * * 1","prompt":"review things","tools_enabled":true,"builtin_tools":["events","incidents"]}`,
 	})
-	if _, err := svc.Approve(context.Background(), "p1"); err != nil {
+	if _, err := svc.Approve(context.Background(), "p1", time.Time{}); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
 	if crons.createdName != "weekly-review" || crons.createdEnabled {
@@ -324,7 +325,7 @@ func TestApprove_CronNew_LegacyToolLogicalNames(t *testing.T) {
 	if strings.Contains(got.ProposedContent, "tool_logical_names") || !strings.Contains(got.ProposedContent, `"tools_enabled":false`) {
 		t.Errorf("read not translated: %s", got.ProposedContent)
 	}
-	if _, err := svc.Approve(context.Background(), "p1"); err != nil {
+	if _, err := svc.Approve(context.Background(), "p1", time.Time{}); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
 	if crons.createdTools.ToolsEnabled {
@@ -339,7 +340,7 @@ func TestApprove_CronNew_LegacyToolLogicalNames(t *testing.T) {
 		UUID: "p2", Kind: database.ProposalKindCronNew, Title: "Add disk check",
 		ProposedContent: `{"name":"j","schedule":"0 9 * * 1","prompt":"p","tool_logical_names":["prod-ssh"]}`,
 	})
-	if _, err := svc.Approve(context.Background(), "p2"); err != nil {
+	if _, err := svc.Approve(context.Background(), "p2", time.Time{}); err != nil {
 		t.Fatalf("approve p2: %v", err)
 	}
 	if !crons.createdTools.ToolsEnabled {
@@ -361,7 +362,7 @@ func TestApprove_CronUpdate_LegacySnapshotNotStale(t *testing.T) {
 		CurrentSnapshot: `{"name":"j","schedule":"0 9 * * 1","prompt":"p","tool_logical_names":[]}`,
 		ProposedContent: `{"name":"j","schedule":"0 10 * * 1","prompt":"p","tool_logical_names":[]}`,
 	})
-	if _, err := svc.Approve(context.Background(), "p1"); err != nil {
+	if _, err := svc.Approve(context.Background(), "p1", time.Time{}); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
 	if crons.updatedPatch.ToolsEnabled == nil || *crons.updatedPatch.ToolsEnabled {
@@ -375,7 +376,7 @@ func TestApprove_CronUpdate_LegacySnapshotNotStale(t *testing.T) {
 		CurrentSnapshot: `{"name":"j","schedule":"0 9 * * 1","prompt":"p","tools_enabled":false,"builtin_tools":["events","runbooks","memory"]}`,
 		ProposedContent: `{"name":"j","schedule":"0 11 * * 1","prompt":"p","tools_enabled":false,"builtin_tools":["events"]}`,
 	})
-	if _, err := svc.Approve(context.Background(), "p2"); !errors.Is(err, ErrProposalStale) {
+	if _, err := svc.Approve(context.Background(), "p2", time.Time{}); !errors.Is(err, ErrProposalStale) {
 		t.Fatalf("err = %v, want ErrProposalStale", err)
 	}
 }
@@ -407,7 +408,7 @@ func TestApprove_CronUpdate_ToolFieldsApplyIndependently(t *testing.T) {
 				CurrentSnapshot: `{"name":"j","schedule":"0 9 * * 1","prompt":"p"}`,
 				ProposedContent: `{"name":"j","schedule":"0 10 * * 1","prompt":"p",` + c.content + `}`,
 			})
-			if _, err := svc.Approve(context.Background(), uuid); err != nil {
+			if _, err := svc.Approve(context.Background(), uuid, time.Time{}); err != nil {
 				t.Fatalf("approve: %v", err)
 			}
 			got := crons.updatedPatch
@@ -433,7 +434,7 @@ func TestApprove_SkillPrompt_SystemSkillRefused(t *testing.T) {
 		CurrentSnapshot: `{"skill_name":"cron-agent","prompt":"hardcoded"}`,
 		ProposedContent: `{"skill_name":"cron-agent","prompt":"new"}`,
 	})
-	p, err := svc.Approve(context.Background(), "p1")
+	p, err := svc.Approve(context.Background(), "p1", time.Time{})
 	if err == nil || !strings.Contains(err.Error(), "system skill") {
 		t.Fatalf("expected system-skill refusal, got %v", err)
 	}
@@ -458,7 +459,7 @@ func TestApprove_SkillPrompt_AppliesAndDetectsDrift(t *testing.T) {
 		CurrentSnapshot: `{"skill_name":"linux-engineer","prompt":"current prompt"}`,
 		ProposedContent: `{"skill_name":"linux-engineer","prompt":"improved prompt"}`,
 	})
-	if _, err := svc.Approve(context.Background(), "p1"); err != nil {
+	if _, err := svc.Approve(context.Background(), "p1", time.Time{}); err != nil {
 		t.Fatalf("approve: %v", err)
 	}
 	if skills.updatedName != "linux-engineer" || skills.updatedPrompt != "improved prompt" {
@@ -472,7 +473,7 @@ func TestApprove_SkillPrompt_AppliesAndDetectsDrift(t *testing.T) {
 		CurrentSnapshot: `{"skill_name":"linux-engineer","prompt":"current prompt"}`,
 		ProposedContent: `{"skill_name":"linux-engineer","prompt":"v2"}`,
 	})
-	p, err := svc.Approve(context.Background(), "p2")
+	p, err := svc.Approve(context.Background(), "p2", time.Time{})
 	if !errors.Is(err, ErrProposalStale) {
 		t.Fatalf("expected stale, got %v", err)
 	}
@@ -524,7 +525,7 @@ func TestRejectAndCounts(t *testing.T) {
 	if n, _ := svc.CountPending(); n != 2 {
 		t.Errorf("expected 2 pending, got %d", n)
 	}
-	p, err := svc.Reject("p1")
+	p, err := svc.Reject("p1", time.Time{})
 	if err != nil || p.Status != database.ProposalStatusRejected {
 		t.Fatalf("reject failed: %v %s", err, p.Status)
 	}

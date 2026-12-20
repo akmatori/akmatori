@@ -40,7 +40,10 @@ describe('AutoApproveSettings', () => {
       memory_generation_enabled: true,
     });
     // Another operator turned memory_new off after this page loaded.
-    generalSettingsApi.update.mockResolvedValueOnce({ proposal_auto_approve_kinds: ['runbook_update'] });
+    generalSettingsApi.update.mockResolvedValueOnce({
+      proposal_auto_approve_kinds: ['runbook_update'],
+      memory_generation_enabled: true,
+    });
     render(<AutoApproveSettings />);
     await waitFor(() => expect(box('New memory').checked).toBe(true));
 
@@ -52,7 +55,7 @@ describe('AutoApproveSettings', () => {
     expect(box('New memory').checked).toBe(false);
 
     await waitFor(() => expect(box('Runbook update').disabled).toBe(false));
-    generalSettingsApi.update.mockResolvedValueOnce({ proposal_auto_approve_kinds: [] });
+    generalSettingsApi.update.mockResolvedValueOnce({ proposal_auto_approve_kinds: [], memory_generation_enabled: true });
     fireEvent.click(box('Runbook update'));
     await waitFor(() => expect(box('Runbook update').checked).toBe(false));
     expect(generalSettingsApi.update).toHaveBeenLastCalledWith({
@@ -73,5 +76,20 @@ describe('AutoApproveSettings', () => {
     generalSettingsApi.get.mockResolvedValue({ proposal_auto_approve_kinds: [], memory_generation_enabled: false });
     render(<AutoApproveSettings />);
     expect(await screen.findByText(/Memory generation is off/)).toBeTruthy();
+  });
+
+  it.each([true, false])('follows a memory generation setting that became %s since the page loaded', async (now) => {
+    generalSettingsApi.get.mockResolvedValue({ proposal_auto_approve_kinds: [], memory_generation_enabled: !now });
+    generalSettingsApi.update.mockResolvedValue({
+      proposal_auto_approve_kinds: ['memory_new'],
+      memory_generation_enabled: now,
+    });
+    render(<AutoApproveSettings />);
+    await waitFor(() => expect(box('New memory').disabled).toBe(false));
+    expect(screen.queryByText(/Memory generation is off/) !== null).toBe(now);
+
+    fireEvent.click(box('New memory'));
+    await waitFor(() => expect(box('New memory').checked).toBe(true));
+    expect(screen.queryByText(/Memory generation is off/) !== null).toBe(!now);
   });
 });

@@ -199,18 +199,26 @@ var ErrMemoryProtected = errors.New("memory is protected from agent writes, was 
 // UPDATE, so any write in the meantime wins. evidence_note is compared too:
 // the retention cleanup changes it without a new updated_at. The author becomes
 // agent, also on a legacy row without one; the source incident stays as stored.
+// Unchanged contents keep updated_at, which ranks the manifest.
 func (s *MemoryService) UpdateAgentMemory(m, read *database.Memory) (*database.Memory, error) {
 	if err := s.validate(m); err != nil {
 		return nil, err
 	}
 	scope, name := strings.TrimSpace(m.Scope), strings.TrimSpace(m.Name)
+	updates := map[string]interface{}{
+		"type": m.Type, "description": m.Description, "body": m.Body,
+		"evidence": m.Evidence, "claim": m.Claim, "evidence_note": m.EvidenceNote,
+		"created_by": MemoryCreatedByAgent,
+	}
+	// The WHERE holds only for the row in read, so comparing with read is
+	// comparing with the stored row.
+	if m.Type == NormalizeMemoryType(read.Type) && m.Description == read.Description && m.Body == read.Body &&
+		m.Evidence == read.Evidence && m.Claim == read.Claim && m.EvidenceNote == read.EvidenceNote {
+		updates["updated_at"] = read.UpdatedAt
+	}
 	res := s.db.Model(&database.Memory{}).Where(memoryWritableWhere, scope, name).
 		Where("id = ? AND updated_at = ? AND COALESCE(evidence_note, '') = ?", read.ID, read.UpdatedAt, read.EvidenceNote).
-		Updates(map[string]interface{}{
-			"type": m.Type, "description": m.Description, "body": m.Body,
-			"evidence": m.Evidence, "claim": m.Claim, "evidence_note": m.EvidenceNote,
-			"created_by": MemoryCreatedByAgent,
-		})
+		Updates(updates)
 	if res.Error != nil {
 		return nil, fmt.Errorf("failed to update memory: %w", res.Error)
 	}

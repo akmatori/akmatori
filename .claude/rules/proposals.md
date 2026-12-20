@@ -27,6 +27,9 @@ in to are auto-approved (below).
   `ResetInterrupted` (startup, and the end of every apply) turns a claim without an outcome into
   `apply_failed` ("the apply did not finish"), which only an operator retries. `approved_by` (`operator | auto`) is who made the last
   attempt, also for `apply_failed`/`superseded`; empty on rows from before the column
+- approve and reject take the `updated_at` the operator reviewed (optional body; without it the row as
+  the request arrives, read before `decideMu`). A row that changed since → 409, so a click on a pending
+  proposal never retries an automatic attempt that failed in the meantime
 - auto-approve (`proposal_auto_approve.go`): opt-in per kind, `GeneralSettings.ProposalAutoApproveKinds`
   (nil/empty = none, the default). Only `AutoApprovableProposalKinds()` = the memory and runbook kinds;
   `cron_*` and `skill_prompt_update` always need an operator. The list is hard-coded and checked in the
@@ -66,7 +69,7 @@ in to are auto-approved (below).
 - an operator who approves a `memory_*` proposal takes ownership (`UpsertByName` with
   `created_by=operator`): the memory becomes protected from agent writes. An auto-approve has agent
   rights only: `CreateMemory` with `created_by=agent`, or `UpdateAgentMemory`, which sets
-  `created_by=agent` and has the protection and the row version that was read in its WHERE; a memory that changed after the staleness check makes
+  `created_by=agent`, keeps `updated_at` when the contents are unchanged, and has the protection and the row version that was read in its WHERE; a memory that changed after the staleness check makes
   the proposal `superseded`. An auto-approved `runbook_update` is the same: `UpdateRunbookIfUnchanged` has
   the snapshot's title and content in its WHERE. It and `CreateRunbookIfTitleFree` check the title again
   under `RunbookService.writeMu`, which every runbook create and update holds; a title taken in the

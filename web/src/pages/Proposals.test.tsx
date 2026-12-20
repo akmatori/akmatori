@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { Proposal } from '../types';
 
-const proposalsApi = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
+const proposalsApi = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), approve: vi.fn(), reject: vi.fn() }));
 
 vi.mock('../api/client', () => ({ proposalsApi }));
 vi.mock('../components/proposals/ProposalChatPanel', () => ({ default: () => null }));
@@ -66,6 +66,40 @@ describe('auto-approved badge', () => {
     expect(await screen.findByText('Auto-approved')).toBeTruthy();
     expect(screen.getByText('old steps')).toBeTruthy();
     expect(screen.getByText('new steps')).toBeTruthy();
+  });
+});
+
+describe('decision', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { action: 'approve' as const, button: 'Approve & apply' },
+    { action: 'reject' as const, button: 'Reject' },
+  ])('$action sends the version on screen and shows a failure that came first', async ({ action, button }) => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    proposalsApi.get
+      .mockResolvedValueOnce(proposal({ status: 'pending', approved_by: '' }))
+      .mockResolvedValue(
+        proposal({ status: 'apply_failed', apply_error: 'disk full', updated_at: '2026-01-01T00:05:00Z' }),
+      );
+    proposalsApi[action].mockRejectedValue(new Error('it changed since it was reviewed'));
+    render(
+      <MemoryRouter initialEntries={['/proposals/p1']}>
+        <Routes><Route path="/proposals/:uuid" element={<ProposalDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(await screen.findByRole('button', { name: button }));
+    expect(await screen.findByRole('button', { name: 'Retry apply' })).toBeTruthy();
+    expect(screen.getByText('it changed since it was reviewed')).toBeTruthy();
+    expect(screen.getByText('Apply failed: disk full')).toBeTruthy();
+    expect(proposalsApi[action]).toHaveBeenCalledWith('p1', '2026-01-01T00:00:00Z');
+
+    fireEvent.click(screen.getByRole('button', { name: action === 'approve' ? 'Retry apply' : 'Reject' }));
+    expect(proposalsApi[action]).toHaveBeenLastCalledWith('p1', '2026-01-01T00:05:00Z');
+    await screen.findByRole('button', { name: 'Retry apply' });
   });
 });
 

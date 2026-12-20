@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/akmatori/akmatori/internal/api"
 	"github.com/akmatori/akmatori/internal/database"
@@ -84,6 +85,26 @@ func (h *APIHandler) handleProposalByUUID(w http.ResponseWriter, r *http.Request
 	api.RespondJSON(w, http.StatusOK, p)
 }
 
+// proposalDecisionRequest is the optional body of approve and reject.
+type proposalDecisionRequest struct {
+	// UpdatedAt is the updated_at of the proposal the operator reviewed. A
+	// proposal that changed since is refused with 409.
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// decodeProposalDecision reads the optional decision body. It answers 400 and
+// returns false when the body is invalid.
+func decodeProposalDecision(w http.ResponseWriter, r *http.Request) (proposalDecisionRequest, bool) {
+	var req proposalDecisionRequest
+	if r.ContentLength != 0 {
+		if err := api.DecodeJSON(r, &req); err != nil {
+			api.RespondError(w, http.StatusBadRequest, "invalid request body")
+			return req, false
+		}
+	}
+	return req, true
+}
+
 // handleProposalApprove handles POST /api/proposals/{uuid}/approve.
 // Approval applies the proposal immediately through the existing services;
 // a stale target yields 409 with the superseded row so the UI can explain.
@@ -92,7 +113,11 @@ func (h *APIHandler) handleProposalApprove(w http.ResponseWriter, r *http.Reques
 		api.RespondError(w, http.StatusServiceUnavailable, "proposal service not available")
 		return
 	}
-	p, err := h.proposalService.Approve(r.Context(), r.PathValue("uuid"))
+	req, ok := decodeProposalDecision(w, r)
+	if !ok {
+		return
+	}
+	p, err := h.proposalService.Approve(r.Context(), r.PathValue("uuid"), req.UpdatedAt)
 	switch {
 	case err == nil:
 		api.RespondJSON(w, http.StatusOK, p)
@@ -123,7 +148,11 @@ func (h *APIHandler) handleProposalReject(w http.ResponseWriter, r *http.Request
 		api.RespondError(w, http.StatusServiceUnavailable, "proposal service not available")
 		return
 	}
-	p, err := h.proposalService.Reject(r.PathValue("uuid"))
+	req, ok := decodeProposalDecision(w, r)
+	if !ok {
+		return
+	}
+	p, err := h.proposalService.Reject(r.PathValue("uuid"), req.UpdatedAt)
 	switch {
 	case err == nil:
 		api.RespondJSON(w, http.StatusOK, p)
