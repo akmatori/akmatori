@@ -140,4 +140,37 @@ describe('running apply', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
     expect(proposalsApi.get).toHaveBeenCalledTimes(2);
   });
+
+  it('follows a pending proposal to its automatic approval, also after a failed refresh', async () => {
+    vi.useFakeTimers();
+    proposalsApi.get
+      .mockResolvedValueOnce(proposal({ status: 'pending', approved_by: '' }))
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValue(proposal({}));
+    await renderDetail();
+    expect(screen.getByRole('button', { name: 'Approve & apply' })).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(proposalsApi.get).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('network down')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Approve & apply' })).toBeTruthy();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(screen.getByText('Auto-approved')).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+    expect(proposalsApi.get).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    { name: 'a kind that always needs an operator', over: { kind: 'cron_new' as const } },
+    { name: 'an operator proposal', over: { created_by: 'operator' } },
+  ])('does not poll for $name', async ({ over }) => {
+    vi.useFakeTimers();
+    proposalsApi.get.mockResolvedValue(proposal({ status: 'pending', approved_by: '', ...over }));
+    await renderDetail();
+    await act(async () => { await vi.advanceTimersByTimeAsync(20000); });
+    expect(proposalsApi.get).toHaveBeenCalledTimes(1);
+  });
 });

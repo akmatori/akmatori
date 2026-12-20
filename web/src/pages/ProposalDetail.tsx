@@ -10,10 +10,19 @@ import { proposalsApi } from '../api/client';
 import { useInterval } from '../hooks/useInterval';
 import type { Proposal } from '../types';
 import {
+  AUTO_APPROVABLE_KINDS,
   kindConfig,
   statusConfig,
   sourceIncidentUUIDs,
 } from '../components/proposals/proposalHelpers';
+
+// pollDelay returns how often to refresh a proposal that can change without
+// the operator: a running apply, or a pending one that auto-approve may take.
+function pollDelay(p: Proposal): number | null {
+  if (p.status === 'applying') return 2000;
+  const mayAutoApprove = p.created_by === 'evaluator' && AUTO_APPROVABLE_KINDS.includes(p.kind);
+  return p.status === 'pending' && mayAutoApprove ? 5000 : null;
+}
 
 export default function ProposalDetail() {
   const { uuid } = useParams<{ uuid: string }>();
@@ -40,8 +49,20 @@ export default function ProposalDetail() {
     load();
   }, [load]);
 
-  // A running apply (for example an auto-approve) ends without this page.
-  useInterval(load, proposal?.status === 'applying' ? 2000 : null);
+  // A failed poll keeps the page (and a chat message being typed); the next
+  // one tries again.
+  const poll = useCallback(async () => {
+    if (!uuid) return;
+    try {
+      setProposal(await proposalsApi.get(uuid));
+      setError('');
+    } catch {
+      // keep what is on screen
+    }
+  }, [uuid]);
+
+  // An auto-approve starts and ends without this page.
+  useInterval(poll, proposal && !acting ? pollDelay(proposal) : null);
 
   const decide = async (action: 'approve' | 'reject') => {
     if (!uuid || !proposal || acting) return;

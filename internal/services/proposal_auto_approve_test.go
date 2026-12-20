@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,12 +17,16 @@ import (
 const autoRun = "eval-run-1"
 
 // newAutoApproveTest wires a ProposalService with the real memory and runbook
-// services, and stores kinds as the operator's policy (nil = never set).
+// services, and stores kinds as the operator's policy (nil = never set). The
+// one-time import of the memory files is done.
 func newAutoApproveTest(t *testing.T, kinds ...string) (*ProposalService, *gorm.DB) {
 	t.Helper()
 	db := newProposalTestDB(t)
-	if err := db.AutoMigrate(&database.GeneralSettings{}, &database.Skill{}); err != nil {
+	if err := db.AutoMigrate(&database.GeneralSettings{}, &database.Skill{}, &database.SystemSetting{}); err != nil {
 		t.Fatalf("migrate: %v", err)
+	}
+	if err := db.Create(&database.SystemSetting{Key: SystemSettingMemoryDiskIngestedAt, Value: "x"}).Error; err != nil {
+		t.Fatalf("seed import flag: %v", err)
 	}
 	prev := database.DB
 	database.DB = db
@@ -244,6 +251,55 @@ func TestAutoApprove_MemoryGenerationOff(t *testing.T) {
 	wantProposal(t, db, "rb", database.ProposalStatusApproved, "auto")
 }
 
+// Until the one-time import has completed, a memory write would sync over the
+// files that are only on disk. Memory proposals wait; runbooks do not.
+func TestAutoApprove_MemoryImportIncomplete(t *testing.T) {
+	for _, kind := range []string{"memory_new", "memory_update"} {
+		t.Run(kind, func(t *testing.T) {
+			svc, db := newAutoApproveTest(t, kind, "runbook_new")
+			if err := db.Where("key = ?", SystemSettingMemoryDiskIngestedAt).Delete(&database.SystemSetting{}).Error; err != nil {
+				t.Fatal(err)
+			}
+			p := evaluatorProposal("mem", kind, memoryContent("web-1", "proposed"))
+			if kind == "memory_update" {
+				if err := db.Create(&database.Memory{Scope: "global", Type: "fact", Name: "web-1", Description: "d", Body: "b", CreatedBy: "agent"}).Error; err != nil {
+					t.Fatal(err)
+				}
+				p.TargetRef, p.CurrentSnapshot = "global/web-1", memoryContent("web-1", "b")
+			}
+			seedProposal(t, db, p)
+			seedProposal(t, db, evaluatorProposal("rb", "runbook_new", `{"title":"T","content":"C"}`))
+
+			dir := filepath.Join(svc.memories.(*MemoryService).MemoryDir(), MemoryScopeGlobal)
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			files := map[string]string{"web-1.md": "edited by hand", "disk-only.md": "not imported"}
+			for name, text := range files {
+				if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			runAutoApprove(t, svc, autoRun)
+			wantProposal(t, db, "mem", database.ProposalStatusPending, "")
+			wantProposal(t, db, "rb", database.ProposalStatusApproved, "auto")
+			for name, text := range files {
+				if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != text {
+					t.Errorf("%s = %q (%v), want %q", name, got, err, text)
+				}
+			}
+
+			// Only the missing import held it back.
+			if err := db.Create(&database.SystemSetting{Key: SystemSettingMemoryDiskIngestedAt, Value: "x"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			runAutoApprove(t, svc, autoRun)
+			wantProposal(t, db, "mem", database.ProposalStatusApproved, "auto")
+		})
+	}
+}
+
 // Oldest first, at most five attempts; a blocked proposal uses no slot.
 func TestAutoApprove_CapPerRun(t *testing.T) {
 	svc, db := newAutoApproveTest(t, "memory_new")
@@ -366,8 +422,27 @@ func TestAutoApprove_FailedAttemptNeedsFreshDecision(t *testing.T) {
 			calls := 0
 			svc.runbooks = &fakeRunbooks{createFn: func(string, string) (*database.Runbook, error) {
 				calls++
+				if calls > 1 {
+					return nil, errors.New("disk full")
+				}
+				// The automatic attempt fails only after the decision has read
+				// the pending version. This goroutine reads nothing meanwhile,
+				// so the next proposal query is the decision's.
+				read := make(chan struct{})
+				var once sync.Once
+				if err := db.Callback().Query().After("gorm:query").Register("test:decision_read", func(tx *gorm.DB) {
+					if tx.Statement.Table == "proposals" {
+						once.Do(func() { close(read) })
+					}
+				}); err != nil {
+					t.Error(err)
+				}
 				go func() { queued <- decide(svc, time.Time{}) }()
-				time.Sleep(50 * time.Millisecond) // let it reach decideMu
+				select {
+				case <-read:
+				case <-time.After(10 * time.Second):
+					t.Error("the decision did not read the proposal while the apply was running")
+				}
 				return nil, errors.New("disk full")
 			}}
 			runAutoApprove(t, svc, autoRun)

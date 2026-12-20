@@ -133,6 +133,11 @@ func (s *ProposalService) autoApproveBlocker(p *database.Proposal, settings *dat
 		if !settings.GetMemoryGenerationEnabled() {
 			return "agent memory generation is off"
 		}
+		// Every memory write syncs the memory files, and the sync replaces or
+		// deletes files that are not imported yet.
+		if !memoryImportDone(s.db) {
+			return "the one-time import of the memory files has not completed"
+		}
 		return s.autoApproveMemoryBlocker(p)
 	}
 	return ""
