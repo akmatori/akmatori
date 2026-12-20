@@ -53,6 +53,10 @@ func (f *fakeRunbooks) CreateRunbook(title, content string) (*database.Runbook, 
 	return &rb, nil
 }
 
+func (f *fakeRunbooks) CreateRunbookIfTitleFree(title, content string) (*database.Runbook, error) {
+	return f.CreateRunbook(title, content)
+}
+
 func (f *fakeRunbooks) UpdateRunbook(id uint, title, content string) (*database.Runbook, error) {
 	rb := database.Runbook{ID: id, Title: title, Content: content}
 	f.updated = append(f.updated, rb)

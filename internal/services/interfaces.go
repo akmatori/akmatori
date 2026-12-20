@@ -98,6 +98,7 @@ type AlertManager interface {
 // RunbookManager defines the interface for runbook CRUD and file sync.
 type RunbookManager interface {
 	CreateRunbook(title, content string) (*database.Runbook, error)
+	CreateRunbookIfTitleFree(title, content string) (*database.Runbook, error)
 	UpdateRunbook(id uint, title, content string) (*database.Runbook, error)
 	UpdateRunbookIfUnchanged(read *database.Runbook, title, content string) (*database.Runbook, error)
 	DeleteRunbook(id uint) error

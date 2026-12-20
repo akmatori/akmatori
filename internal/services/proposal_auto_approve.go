@@ -139,14 +139,14 @@ func (s *ProposalService) autoApproveBlocker(p *database.Proposal, settings *dat
 }
 
 // autoApproveRunbookBlocker leaves a title that another runbook has to the
-// operator: the database has no unique title. Titles are compared as
-// RunbookService stores them (trimmed), in any case.
+// operator: the database has no unique title. RunbookService checks the title
+// again together with the write.
 func (s *ProposalService) autoApproveRunbookBlocker(p *database.Proposal) string {
 	var content proposalRunbookContent
 	if json.Unmarshal([]byte(p.ProposedContent), &content) != nil {
 		return "unreadable proposed content"
 	}
-	others := s.db.Model(&database.Runbook{})
+	var targetID uint
 	if p.Kind == database.ProposalKindRunbookUpdate {
 		if !snapshotHasFields(p.CurrentSnapshot, "title", "content") {
 			return "unreadable or incomplete snapshot"
@@ -155,15 +155,14 @@ func (s *ProposalService) autoApproveRunbookBlocker(p *database.Proposal) string
 		if err != nil {
 			return fmt.Sprintf("invalid runbook target_ref %q", p.TargetRef)
 		}
-		others = others.Where("id <> ?", id)
+		targetID = uint(id)
 	}
-	var titles []string
-	if err := others.Pluck("title", &titles).Error; err != nil {
-		return fmt.Sprintf("check runbook titles: %v", err)
+	taken, err := runbookTitleTaken(s.db, content.Title, targetID)
+	if err != nil {
+		return err.Error()
 	}
-	title := strings.TrimSpace(content.Title)
-	if slices.ContainsFunc(titles, func(t string) bool { return strings.EqualFold(strings.TrimSpace(t), title) }) {
-		return "another runbook has this title"
+	if taken {
+		return ErrRunbookTitleTaken.Error()
 	}
 	return ""
 }

@@ -296,7 +296,10 @@ components:
         id: {type: integer}
         uuid: {type: string, format: uuid}
         kind: {type: string, enum: [runbook_new, runbook_update, memory_new, memory_update, cron_new, cron_update, skill_prompt_update]}
-        status: {type: string, enum: [pending, approved, rejected, apply_failed, superseded]}
+        status:
+          type: string
+          enum: [pending, applying, approved, rejected, apply_failed, superseded]
+          description: applying means that an approved change is being written; the proposal then becomes approved, apply_failed or superseded.
         title: {type: string}
         reasoning: {type: string}
         target_ref: {type: string, description: 'Runbook id, memory "scope/name", cron job UUID or skill name. Empty for the *_new kinds.'}

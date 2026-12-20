@@ -369,21 +369,95 @@ func TestApproveLocked_RowChangedSinceRead(t *testing.T) {
 	}
 }
 
-// During the apply the row is out of pending, so a crash leaves it for an
-// operator and the gateway accepts no draft edit.
+// During the apply the row is out of pending, so the gateway accepts no draft
+// edit, and readers do not see a failure.
 func TestApprove_ClaimsRowBeforeApply(t *testing.T) {
 	svc, db := newAutoApproveTest(t)
 	svc.runbooks = &fakeRunbooks{createFn: func(string, string) (*database.Runbook, error) {
-		if p := wantProposal(t, db, "p1", database.ProposalStatusApplyFailed, "operator"); p.ApplyError != proposalApplyInterrupted {
-			t.Errorf("apply_error during apply = %q", p.ApplyError)
+		wantProposal(t, db, "p1", database.ProposalStatusApplying, "operator")
+		if p, err := svc.GetProposal("p1"); err != nil || p.Status != database.ProposalStatusApplying || p.ApplyError != "" {
+			t.Errorf("read during the apply = %+v (%v)", p, err)
+		}
+		if _, n, err := svc.ListProposals("apply_failed", "", 10, 0); err != nil || n != 0 {
+			t.Errorf("failed proposals during the apply = %d (%v), want 0", n, err)
 		}
 		return &database.Runbook{}, nil
 	}}
-	seedProposal(t, db, evaluatorProposal("p1", "runbook_new", `{"title":"T","content":"C"}`))
+	// A retry: the error of the last attempt is gone while the new one runs.
+	p := evaluatorProposal("p1", "runbook_new", `{"title":"T","content":"C"}`)
+	p.Status, p.ApplyError = database.ProposalStatusApplyFailed, "disk full"
+	seedProposal(t, db, p)
 	if _, err := svc.Approve(context.Background(), "p1"); err != nil {
 		t.Fatal(err)
 	}
 	wantProposal(t, db, "p1", database.ProposalStatusApproved, "operator")
+}
+
+// An apply without an outcome ends as a failure that only an operator retries.
+func TestApprove_InterruptedApply(t *testing.T) {
+	interrupted := func(t *testing.T, svc *ProposalService, db *gorm.DB) {
+		t.Helper()
+		if p := wantProposal(t, db, "p1", database.ProposalStatusApplyFailed, "auto"); p.ApplyError != proposalApplyInterrupted {
+			t.Errorf("apply_error = %q", p.ApplyError)
+		}
+		svc.runbooks = &fakeRunbooks{}
+		runAutoApprove(t, svc, autoRun)
+		wantProposal(t, db, "p1", database.ProposalStatusApplyFailed, "auto")
+		if _, err := svc.Approve(context.Background(), "p1"); err != nil {
+			t.Fatalf("retry: %v", err)
+		}
+		wantProposal(t, db, "p1", database.ProposalStatusApproved, "operator")
+	}
+	t.Run("restart", func(t *testing.T) {
+		svc, db := newAutoApproveTest(t, "runbook_new")
+		p := evaluatorProposal("p1", "runbook_new", `{"title":"T","content":"C"}`)
+		p.Status, p.ApprovedBy = database.ProposalStatusApplying, "auto"
+		seedProposal(t, db, p)
+		seedProposal(t, db, evaluatorProposal("p2", "memory_new", memoryContent("a", "b")))
+		if err := svc.ResetInterrupted(); err != nil {
+			t.Fatal(err)
+		}
+		wantProposal(t, db, "p2", database.ProposalStatusPending, "")
+		interrupted(t, svc, db)
+	})
+	t.Run("panic", func(t *testing.T) {
+		svc, db := newAutoApproveTest(t, "runbook_new")
+		svc.runbooks = &fakeRunbooks{createFn: func(string, string) (*database.Runbook, error) { panic("boom") }}
+		seedProposal(t, db, evaluatorProposal("p1", "runbook_new", `{"title":"T","content":"C"}`))
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("no panic")
+				}
+			}()
+			_ = svc.AutoApproveRun(context.Background(), autoRun)
+		}()
+		interrupted(t, svc, db)
+	})
+}
+
+// A legacy memory without an author is agent-writable; the automatic update
+// makes the agent its author.
+func TestAutoApprove_LegacyMemoryGetsAuthor(t *testing.T) {
+	for name, author := range map[string]interface{}{"empty": "", "null": nil} {
+		t.Run(name, func(t *testing.T) {
+			svc, db := newAutoApproveTest(t, "memory_update")
+			db.Create(&database.Memory{Scope: "global", Type: "fact", Name: "web-1", Description: "d", Body: "b"})
+			if err := db.Model(&database.Memory{}).Where("name = ?", "web-1").UpdateColumn("created_by", author).Error; err != nil {
+				t.Fatal(err)
+			}
+			p := evaluatorProposal("p1", "memory_update", memoryContent("web-1", "new body"))
+			p.TargetRef, p.CurrentSnapshot = "global/web-1", memoryContent("web-1", "b")
+			seedProposal(t, db, p)
+			runAutoApprove(t, svc, autoRun)
+			wantProposal(t, db, "p1", database.ProposalStatusApproved, "auto")
+			var m database.Memory
+			db.Where("name = ?", "web-1").Take(&m)
+			if m.Body != "new body" || m.CreatedBy != MemoryCreatedByAgent {
+				t.Errorf("memory = %+v", m)
+			}
+		})
+	}
 }
 
 // The protection is in the UPDATE, so an operator who takes the memory over
@@ -481,7 +555,7 @@ func TestAutoApprove_MemoryChangedAfterStaleCheck(t *testing.T) {
 	}
 }
 
-// racingRunbooks runs a concurrent write right before the UPDATE.
+// racingRunbooks runs a concurrent write right before the automatic one.
 type racingRunbooks struct {
 	RunbookManager
 	write func()
@@ -490,6 +564,49 @@ type racingRunbooks struct {
 func (r *racingRunbooks) UpdateRunbookIfUnchanged(read *database.Runbook, title, content string) (*database.Runbook, error) {
 	r.write()
 	return r.RunbookManager.UpdateRunbookIfUnchanged(read, title, content)
+}
+
+func (r *racingRunbooks) CreateRunbookIfTitleFree(title, content string) (*database.Runbook, error) {
+	r.write()
+	return r.RunbookManager.CreateRunbookIfTitleFree(title, content)
+}
+
+// A title that an operator gives to another runbook after the title check is
+// not duplicated; the operator decides about the failed proposal.
+func TestAutoApprove_RunbookTitleTakenAfterCheck(t *testing.T) {
+	writes := map[string]func(RunbookManager) error{
+		"created": func(m RunbookManager) error { _, err := m.CreateRunbook("dns", "operator"); return err },
+		"renamed": func(m RunbookManager) error { _, err := m.UpdateRunbook(8, "dns", "operator"); return err },
+	}
+	for name, write := range writes {
+		for _, kind := range []string{"runbook_new", "runbook_update"} {
+			t.Run(kind+" "+name, func(t *testing.T) {
+				svc, db := newAutoApproveTest(t, kind)
+				db.Create(&database.Runbook{ID: 7, Title: "Old", Content: "old"})
+				db.Create(&database.Runbook{ID: 8, Title: "Other", Content: "other"})
+				real := svc.runbooks
+				svc.runbooks = &racingRunbooks{RunbookManager: real, write: func() {
+					if err := write(real); err != nil {
+						t.Error(err)
+					}
+				}}
+				p := evaluatorProposal("p1", kind, `{"title":"DNS","content":"proposed"}`)
+				if kind == "runbook_update" {
+					p.TargetRef, p.CurrentSnapshot = "7", `{"title":"Old","content":"old"}`
+				}
+				seedProposal(t, db, p)
+				runAutoApprove(t, svc, autoRun)
+				if p := wantProposal(t, db, "p1", database.ProposalStatusApplyFailed, "auto"); p.ApplyError != ErrRunbookTitleTaken.Error() {
+					t.Errorf("apply_error = %q", p.ApplyError)
+				}
+				var n int64
+				db.Model(&database.Runbook{}).Where("content = ?", "proposed").Count(&n)
+				if n != 0 {
+					t.Error("a second runbook with the title was written")
+				}
+			})
+		}
+	}
 }
 
 // A runbook that an operator saves or deletes after the staleness check is

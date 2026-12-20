@@ -6,11 +6,13 @@ import "time"
 // There is deliberately no "refining" state — chatting about a proposal does
 // not change its lifecycle; only operator approve/reject (or staleness
 // detection at approve time) moves it. Re-approving an apply_failed proposal
-// retries the apply.
+// retries the apply. applying is short-lived: the API claimed the row and the
+// apply is running.
 type ProposalStatus string
 
 const (
 	ProposalStatusPending     ProposalStatus = "pending"
+	ProposalStatusApplying    ProposalStatus = "applying"
 	ProposalStatusApproved    ProposalStatus = "approved"
 	ProposalStatusRejected    ProposalStatus = "rejected"
 	ProposalStatusApplyFailed ProposalStatus = "apply_failed"

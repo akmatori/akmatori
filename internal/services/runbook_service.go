@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -19,6 +20,9 @@ type RunbookService struct {
 	db          *gorm.DB
 	runbooksDir string
 	syncMu      sync.Mutex // serializes SyncRunbookFiles calls
+	// writeMu serializes every write of a title, so the title check of an
+	// automatic write holds until its row is stored.
+	writeMu sync.Mutex
 }
 
 // NewRunbookService creates a new runbook service
@@ -34,8 +38,33 @@ func NewRunbookService(dataDir string) *RunbookService {
 	}
 }
 
+// ErrRunbookTitleTaken is returned when a writer without an operator would
+// give a runbook the title of another one.
+var ErrRunbookTitleTaken = errors.New("another runbook has this title")
+
+// runbookTitleTaken reports whether a runbook other than exceptID (0 = none)
+// has the title. Titles are compared as they are stored (trimmed), in any case.
+func runbookTitleTaken(db *gorm.DB, title string, exceptID uint) (bool, error) {
+	var titles []string
+	if err := db.Model(&database.Runbook{}).Where("id <> ?", exceptID).Pluck("title", &titles).Error; err != nil {
+		return false, fmt.Errorf("check runbook titles: %w", err)
+	}
+	title = strings.TrimSpace(title)
+	return slices.ContainsFunc(titles, func(t string) bool { return strings.EqualFold(strings.TrimSpace(t), title) }), nil
+}
+
 // CreateRunbook creates a new runbook and syncs files
 func (s *RunbookService) CreateRunbook(title, content string) (*database.Runbook, error) {
+	return s.createRunbook(title, content, false)
+}
+
+// CreateRunbookIfTitleFree is CreateRunbook for a writer without an operator:
+// a title that another runbook has is ErrRunbookTitleTaken.
+func (s *RunbookService) CreateRunbookIfTitleFree(title, content string) (*database.Runbook, error) {
+	return s.createRunbook(title, content, true)
+}
+
+func (s *RunbookService) createRunbook(title, content string, titleMustBeFree bool) (*database.Runbook, error) {
 	if strings.TrimSpace(title) == "" {
 		return nil, fmt.Errorf("title cannot be empty")
 	}
@@ -47,8 +76,8 @@ func (s *RunbookService) CreateRunbook(title, content string) (*database.Runbook
 		Title:   strings.TrimSpace(title),
 		Content: content,
 	}
-	if err := s.db.Create(runbook).Error; err != nil {
-		return nil, fmt.Errorf("failed to create runbook: %w", err)
+	if err := s.insertRunbook(runbook, titleMustBeFree); err != nil {
+		return nil, err
 	}
 
 	if err := s.SyncRunbookFiles(); err != nil {
@@ -58,8 +87,41 @@ func (s *RunbookService) CreateRunbook(title, content string) (*database.Runbook
 	return runbook, nil
 }
 
+func (s *RunbookService) insertRunbook(runbook *database.Runbook, titleMustBeFree bool) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if titleMustBeFree {
+		if taken, err := runbookTitleTaken(s.db, runbook.Title, 0); err != nil {
+			return err
+		} else if taken {
+			return ErrRunbookTitleTaken
+		}
+	}
+	if err := s.db.Create(runbook).Error; err != nil {
+		return fmt.Errorf("failed to create runbook: %w", err)
+	}
+	return nil
+}
+
 // UpdateRunbook updates an existing runbook and syncs files
 func (s *RunbookService) UpdateRunbook(id uint, title, content string) (*database.Runbook, error) {
+	runbook, err := s.saveRunbook(id, title, content)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.SyncRunbookFiles(); err != nil {
+		return nil, fmt.Errorf("runbook updated but file sync failed: %w", err)
+	}
+
+	return runbook, nil
+}
+
+func (s *RunbookService) saveRunbook(id uint, title, content string) (*database.Runbook, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
 	var runbook database.Runbook
 	if err := s.db.First(&runbook, id).Error; err != nil {
 		return nil, fmt.Errorf("runbook not found")
@@ -77,11 +139,6 @@ func (s *RunbookService) UpdateRunbook(id uint, title, content string) (*databas
 	if err := s.db.Save(&runbook).Error; err != nil {
 		return nil, fmt.Errorf("failed to update runbook: %w", err)
 	}
-
-	if err := s.SyncRunbookFiles(); err != nil {
-		return nil, fmt.Errorf("runbook updated but file sync failed: %w", err)
-	}
-
 	return &runbook, nil
 }
 
@@ -91,7 +148,8 @@ var ErrRunbookChanged = errors.New("runbook was changed or no longer exists")
 
 // UpdateRunbookIfUnchanged is UpdateRunbook for a writer without an operator:
 // it writes only while the row still has the title and content of read. The
-// condition is in the UPDATE, so an edit in the meantime wins.
+// condition is in the UPDATE, so an edit in the meantime wins. A title that
+// another runbook has is ErrRunbookTitleTaken.
 func (s *RunbookService) UpdateRunbookIfUnchanged(read *database.Runbook, title, content string) (*database.Runbook, error) {
 	if strings.TrimSpace(title) == "" {
 		return nil, fmt.Errorf("title cannot be empty")
@@ -100,14 +158,8 @@ func (s *RunbookService) UpdateRunbookIfUnchanged(read *database.Runbook, title,
 		return nil, fmt.Errorf("content cannot be empty")
 	}
 
-	res := s.db.Model(&database.Runbook{}).
-		Where("id = ? AND title = ? AND content = ?", read.ID, read.Title, read.Content).
-		Updates(map[string]interface{}{"title": strings.TrimSpace(title), "content": content})
-	if res.Error != nil {
-		return nil, fmt.Errorf("failed to update runbook: %w", res.Error)
-	}
-	if res.RowsAffected == 0 {
-		return nil, fmt.Errorf("%w: %d", ErrRunbookChanged, read.ID)
+	if err := s.replaceRunbook(read, title, content); err != nil {
+		return nil, err
 	}
 
 	if err := s.SyncRunbookFiles(); err != nil {
@@ -115,6 +167,27 @@ func (s *RunbookService) UpdateRunbookIfUnchanged(read *database.Runbook, title,
 	}
 
 	return s.GetRunbook(read.ID)
+}
+
+func (s *RunbookService) replaceRunbook(read *database.Runbook, title, content string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if taken, err := runbookTitleTaken(s.db, title, read.ID); err != nil {
+		return err
+	} else if taken {
+		return ErrRunbookTitleTaken
+	}
+	res := s.db.Model(&database.Runbook{}).
+		Where("id = ? AND title = ? AND content = ?", read.ID, read.Title, read.Content).
+		Updates(map[string]interface{}{"title": strings.TrimSpace(title), "content": content})
+	if res.Error != nil {
+		return fmt.Errorf("failed to update runbook: %w", res.Error)
+	}
+	if res.RowsAffected == 0 {
+		return fmt.Errorf("%w: %d", ErrRunbookChanged, read.ID)
+	}
+	return nil
 }
 
 // DeleteRunbook deletes a runbook and syncs files

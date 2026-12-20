@@ -258,11 +258,23 @@ func (s *ProposalService) Approve(ctx context.Context, uuid string) (*database.P
 // started and did not report back (the API stopped in the middle).
 const proposalApplyInterrupted = "the apply did not finish; check the target before you retry"
 
+// ResetInterrupted turns proposals left in applying into apply_failed, so an
+// operator can check the target and retry. Call it only when no apply can be
+// running: at startup, or under decideMu after the apply.
+func (s *ProposalService) ResetInterrupted() error {
+	return s.db.Model(&database.Proposal{}).
+		Where("status = ?", database.ProposalStatusApplying).
+		Updates(map[string]interface{}{
+			"status":      database.ProposalStatusApplyFailed,
+			"apply_error": proposalApplyInterrupted,
+		}).Error
+}
+
 // approveLocked runs steps 2-4 of Approve on a row the caller read under
-// decideMu. The row is claimed before the apply: it goes to apply_failed with
-// a conditional UPDATE, so the gateway no longer accepts draft edits, a second
-// approver that read the same row loses, and a crash leaves a row that only an
-// operator retries.
+// decideMu. The row is claimed before the apply: it goes to applying with a
+// conditional UPDATE, so the gateway no longer accepts draft edits, a second
+// approver that read the same row loses, and readers see neither a pending nor
+// a failed proposal. ResetInterrupted ends a claim that a crash left behind.
 func (s *ProposalService) approveLocked(ctx context.Context, p *database.Proposal, approvedBy string) (*database.Proposal, error) {
 	if stale, reason := s.checkStale(p); stale {
 		if err := s.transition(p, map[string]interface{}{
@@ -277,12 +289,19 @@ func (s *ProposalService) approveLocked(ctx context.Context, p *database.Proposa
 	}
 
 	if err := s.transition(p, map[string]interface{}{
-		"status":      database.ProposalStatusApplyFailed,
+		"status":      database.ProposalStatusApplying,
 		"approved_by": approvedBy,
-		"apply_error": proposalApplyInterrupted,
+		"apply_error": "",
 	}); err != nil {
 		return nil, err
 	}
+	// Changes nothing once the outcome is stored; after a panic or a failed
+	// status write the row must not stay in applying.
+	defer func() {
+		if err := s.ResetInterrupted(); err != nil {
+			slog.Error("proposal: release an unfinished apply", "proposal", p.UUID, "err", err)
+		}
+	}()
 
 	applyErr := s.apply(ctx, p, approvedBy)
 
@@ -290,14 +309,13 @@ func (s *ProposalService) approveLocked(ctx context.Context, p *database.Proposa
 	switch {
 	case errors.Is(applyErr, ErrProposalStale): // the target changed after checkStale
 		updates["status"] = database.ProposalStatusSuperseded
-		updates["apply_error"] = ""
 	case applyErr != nil:
+		updates["status"] = database.ProposalStatusApplyFailed
 		updates["apply_error"] = applyErr.Error()
 	default:
 		now := time.Now()
 		updates["status"] = database.ProposalStatusApproved
 		updates["applied_at"] = &now
-		updates["apply_error"] = ""
 	}
 	if err := s.db.Model(&database.Proposal{}).Where("uuid = ?", p.UUID).Updates(updates).Error; err != nil {
 		return nil, fmt.Errorf("proposal applied (%v) but status update failed: %w", applyErr == nil, err)
@@ -436,6 +454,10 @@ func (s *ProposalService) apply(ctx context.Context, p *database.Proposal, appro
 			return errors.New("proposed_content must have non-empty title and content")
 		}
 		if p.Kind == database.ProposalKindRunbookNew {
+			if approvedBy == database.ProposalApprovedByAuto {
+				_, err := s.runbooks.CreateRunbookIfTitleFree(content.Title, content.Content)
+				return err
+			}
 			_, err := s.runbooks.CreateRunbook(content.Title, content.Content)
 			return err
 		}
@@ -703,8 +725,8 @@ func (s *ProposalService) SetChatIncident(uuid, incidentUUID string) error {
 // transaction: an approve that read the row before then loses its claim
 // (transition), and auto-approve sees a discussed draft. When the proposal was
 // decided first, nothing is stored and the error is ErrProposalNotApprovable.
-// decideMu makes the message wait for a running apply, whose claim looks like
-// apply_failed.
+// decideMu makes the message wait for a running apply: it is stored when the
+// apply fails.
 func (s *ProposalService) AppendChatMessage(proposalUUID, role, content string) error {
 	msg := &database.ProposalChatMessage{
 		ProposalUUID: proposalUUID,

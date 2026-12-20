@@ -197,8 +197,8 @@ var ErrMemoryProtected = errors.New("memory is protected from agent writes, was 
 // UpdateAgentMemory rewrites the agent memory (scope, name) with agent rights,
 // only while it is still the row the caller read. Both conditions are in the
 // UPDATE, so any write in the meantime wins. evidence_note is compared too:
-// the retention cleanup changes it without a new updated_at. The authorship
-// and the source incident stay as stored.
+// the retention cleanup changes it without a new updated_at. The author becomes
+// agent, also on a legacy row without one; the source incident stays as stored.
 func (s *MemoryService) UpdateAgentMemory(m, read *database.Memory) (*database.Memory, error) {
 	if err := s.validate(m); err != nil {
 		return nil, err
@@ -209,6 +209,7 @@ func (s *MemoryService) UpdateAgentMemory(m, read *database.Memory) (*database.M
 		Updates(map[string]interface{}{
 			"type": m.Type, "description": m.Description, "body": m.Body,
 			"evidence": m.Evidence, "claim": m.Claim, "evidence_note": m.EvidenceNote,
+			"created_by": MemoryCreatedByAgent,
 		})
 	if res.Error != nil {
 		return nil, fmt.Errorf("failed to update memory: %w", res.Error)

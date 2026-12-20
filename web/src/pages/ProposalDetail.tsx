@@ -7,6 +7,7 @@ import ProposalDiff from '../components/proposals/ProposalDiff';
 import ProposalChatPanel from '../components/proposals/ProposalChatPanel';
 import AutoApprovalBadge from '../components/proposals/AutoApprovalBadge';
 import { proposalsApi } from '../api/client';
+import { useInterval } from '../hooks/useInterval';
 import type { Proposal } from '../types';
 import {
   kindConfig,
@@ -38,6 +39,9 @@ export default function ProposalDetail() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // A running apply (for example an auto-approve) ends without this page.
+  useInterval(load, proposal?.status === 'applying' ? 2000 : null);
 
   const decide = async (action: 'approve' | 'reject') => {
     if (!uuid || acting) return;

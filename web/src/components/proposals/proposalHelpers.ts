@@ -35,6 +35,8 @@ export function statusConfig(status: ProposalStatus): { label: string; badgeClas
   switch (status) {
     case 'pending':
       return { label: 'Pending', badgeClass: 'badge-warning' };
+    case 'applying':
+      return { label: 'Applying', badgeClass: 'badge-info' };
     case 'approved':
       return { label: 'Applied', badgeClass: 'badge-success' };
     case 'rejected':

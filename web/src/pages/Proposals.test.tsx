@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { act, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import type { Proposal } from '../types';
 
@@ -66,5 +66,44 @@ describe('auto-approved badge', () => {
     expect(await screen.findByText('Auto-approved')).toBeTruthy();
     expect(screen.getByText('old steps')).toBeTruthy();
     expect(screen.getByText('new steps')).toBeTruthy();
+  });
+});
+
+describe('running apply', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const renderDetail = async () => {
+    render(
+      <MemoryRouter initialEntries={['/proposals/p1']}>
+        <Routes><Route path="/proposals/:uuid" element={<ProposalDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  };
+
+  it.each([
+    { name: 'success', result: proposal({}), label: 'Applied', retry: false },
+    {
+      name: 'failure',
+      result: proposal({ status: 'apply_failed', apply_error: 'disk full' }),
+      label: 'Apply failed',
+      retry: true,
+    },
+  ])('offers no action until the apply ends, then shows the $name', async ({ result, label, retry }) => {
+    vi.useFakeTimers();
+    proposalsApi.get.mockResolvedValueOnce(proposal({ status: 'applying' })).mockResolvedValue(result);
+    await renderDetail();
+    expect(screen.getByText('Applying')).toBeTruthy();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByText(/Apply failed/)).toBeNull();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(screen.getByText(label)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Retry apply' }) !== null).toBe(retry);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+    expect(proposalsApi.get).toHaveBeenCalledTimes(2);
   });
 });

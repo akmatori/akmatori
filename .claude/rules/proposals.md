@@ -16,15 +16,16 @@ The `improvement-evaluator` system cron reviews recent incidents + operator feed
 Proposals tab, refine via chat, and approve (the API applies it) or reject. Kinds the operator opted
 in to are auto-approved (below).
 
-- statuses: `pending | approved | rejected | apply_failed | superseded`; chat never changes status;
+- statuses: `pending | applying | approved | rejected | apply_failed | superseded`; chat never changes status;
   re-approving `apply_failed` retries
 - `ProposalService.Approve` applies through the existing managers (`RunbookManager`,
   `MemoryManager.UpsertByName`, `CronJobManager`, `SkillManager.UpdateSkillPrompt`) — never raw DB
   writes; the `approved` status is written last so a failed apply never yields an approved row
 - approve, reject and auto-approve run under `decideMu`, and every transition is an UPDATE
   conditional on the status and `updated_at` that were read. Before the apply the row is claimed as
-  `apply_failed` ("the apply did not finish"): the gateway then refuses draft edits, and a crash
-  leaves a row that only an operator retries. `approved_by` (`operator | auto`) is who made the last
+  `applying`: the gateway then refuses draft edits, and the detail page offers no action and polls.
+  `ResetInterrupted` (startup, and the end of every apply) turns a claim without an outcome into
+  `apply_failed` ("the apply did not finish"), which only an operator retries. `approved_by` (`operator | auto`) is who made the last
   attempt, also for `apply_failed`/`superseded`; empty on rows from before the column
 - auto-approve (`proposal_auto_approve.go`): opt-in per kind, `GeneralSettings.ProposalAutoApproveKinds`
   (nil/empty = none, the default). Only `AutoApprovableProposalKinds()` = the memory and runbook kinds;
@@ -64,10 +65,12 @@ in to are auto-approved (below).
   drops hallucinated `source_incident_uuids`; `proposals` is built-in + credentialless
 - an operator who approves a `memory_*` proposal takes ownership (`UpsertByName` with
   `created_by=operator`): the memory becomes protected from agent writes. An auto-approve has agent
-  rights only: `CreateMemory` with `created_by=agent`, or `UpdateAgentMemory`, which has the protection
-  and the row version that was read in its WHERE; a memory that changed after the staleness check makes
+  rights only: `CreateMemory` with `created_by=agent`, or `UpdateAgentMemory`, which sets
+  `created_by=agent` and has the protection and the row version that was read in its WHERE; a memory that changed after the staleness check makes
   the proposal `superseded`. An auto-approved `runbook_update` is the same: `UpdateRunbookIfUnchanged` has
-  the snapshot's title and content in its WHERE. Proposal chat gets the
+  the snapshot's title and content in its WHERE. It and `CreateRunbookIfTitleFree` check the title again
+  under `RunbookService.writeMu`, which every runbook create and update holds; a title taken in the
+  meantime makes the proposal `apply_failed`. Proposal chat gets the
   runbooks/memory built-ins for reading; the gateway refuses `memory.write`/`memory.delete` from
   proposal runs
 - incident feedback UI posts to `POST /api/incidents/{uuid}/feedback`; feedback memories feed the

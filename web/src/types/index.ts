@@ -390,6 +390,7 @@ export type ProposalKind =
 
 export type ProposalStatus =
   | 'pending'
+  | 'applying'
   | 'approved'
   | 'rejected'
   | 'apply_failed'
