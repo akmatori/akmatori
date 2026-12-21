@@ -289,6 +289,12 @@ func runMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Resolve the firing rows that older releases backfilled onto merged
+	// incidents, so they release their uniq_firing_alert slot.
+	if err := migrateResolveMergedBackfillAlerts(db); err != nil {
+		return err
+	}
+
 	// Backfill alert rows for pre-existing alert-sourced incidents.
 	if err := migrateBackfillAlerts(db); err != nil {
 		return err
@@ -1994,8 +2000,9 @@ func ensureAlertsIndexes(db *gorm.DB) error {
 // migrateBackfillAlerts inserts one alerts row for each pre-existing
 // alert-sourced incident that does not yet have a matching alerts row.
 // Incidents recorded in alert_suppression_logs (if the table still exists) are
-// skipped. For already-completed incidents the function also sets monitor_until
-// and flips status to "monitor". Failed incidents have their backfilled alert
+// skipped, and so are merged incidents: the merge moved their alerts to the
+// survivor, so having none is their normal state. For already-completed
+// incidents the function also sets monitor_until and flips status to "monitor". Failed incidents have their backfilled alert
 // row resolved immediately to free the partial unique index slot, but are not
 // promoted to monitor (failed investigations should not attract new alerts). Idempotent.
 // computeAlertFingerprintDB mirrors services.ComputeAlertFingerprint without
@@ -2030,6 +2037,8 @@ func migrateBackfillAlerts(db *gorm.DB) error {
 		SELECT uuid, source_uuid, status, started_at, completed_at, created_at, updated_at, context
 		FROM incidents
 		WHERE source_kind = 'alert'
+		  AND status <> 'merged'
+		  AND COALESCE(merged_into_uuid, '') = ''
 		  AND NOT EXISTS (SELECT 1 FROM alerts WHERE alerts.incident_uuid = incidents.uuid)`
 	if db.Migrator().HasTable("alert_suppression_logs") {
 		q += `
@@ -2121,6 +2130,34 @@ func migrateBackfillAlerts(db *gorm.DB) error {
 	}
 
 	slog.Info("migrateBackfillAlerts: backfilled alert rows", "count", len(incidents))
+	return nil
+}
+
+// migrateResolveMergedBackfillAlerts resolves the firing alert rows that
+// migrateBackfillAlerts added to merged incidents on every start before it
+// skipped them. Such a row holds the uniq_firing_alert slot of a real alert, so
+// the next fire of that alert could not be stored. Only rows whose event is a
+// backfill event are touched: a real alert can land on a merged incident when
+// the redirect to the survivor fails. Idempotent.
+func migrateResolveMergedBackfillAlerts(db *gorm.DB) error {
+	db = db.Session(&gorm.Session{NewDB: true})
+	if !db.Migrator().HasTable("alerts") || !db.Migrator().HasTable("events") {
+		return nil
+	}
+	res := db.Exec(`
+		UPDATE alerts SET status = 'resolved', resolved_at = (
+			SELECT COALESCE(i.completed_at, i.started_at) FROM incidents i WHERE i.uuid = alerts.incident_uuid
+		)
+		WHERE status = 'firing'
+		  AND EXISTS (SELECT 1 FROM incidents i WHERE i.uuid = alerts.incident_uuid AND i.status = 'merged')
+		  AND EXISTS (SELECT 1 FROM events e WHERE e.uuid = alerts.event_uuid AND e.classification = ?)`,
+		EventClassificationBackfill)
+	if res.Error != nil {
+		return fmt.Errorf("migrateResolveMergedBackfillAlerts: %w", res.Error)
+	}
+	if res.RowsAffected > 0 {
+		slog.Info("resolved backfilled alert rows on merged incidents", "count", res.RowsAffected)
+	}
 	return nil
 }
 
