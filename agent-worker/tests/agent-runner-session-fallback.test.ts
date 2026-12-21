@@ -1,0 +1,210 @@
+/**
+ * The fallback LLM takes over a running session (issue #125), against the real
+ * pi SDK: only `fetch` is stubbed. The mocked tests in agent-runner.test.ts
+ * cannot show what pi sends after setModel(): the base URL, the credential and
+ * the conversation.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { AgentRunner } from "../src/agent-runner.js";
+import { primaryBreaker } from "../src/llm-fallback.js";
+import type { LLMSettings } from "../src/types.js";
+
+interface SentRequest {
+  url: string;
+  authorization: string | null;
+  body: any;
+}
+
+// Fallback-eligible, but not on pi's own retry list, so the test does not wait
+// for pi's backoff.
+const OUTAGE = "connect EHOSTUNREACH 10.0.0.1:443";
+
+const primary: LLMSettings = {
+  provider: "custom",
+  name: "Primary",
+  model: "primary-model",
+  api_key: "primary-key",
+  base_url: "https://primary.test/v1",
+  thinking_level: "off",
+  temperature: 0.1,
+};
+
+function sse(events: unknown[]): Response {
+  return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+function completion(delta: unknown, finishReason: string): Response {
+  const base = { id: "c1", object: "chat.completion.chunk", created: 1, model: "m" };
+  return sse([
+    { ...base, choices: [{ index: 0, delta, finish_reason: null }] },
+    {
+      ...base,
+      choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    },
+  ]);
+}
+
+describe("fallback LLM continues a session on the real pi SDK", () => {
+  let root: string;
+  let workDir: string;
+  let marker: string;
+  let requests: SentRequest[];
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "akmatori-session-fallback-"));
+    workDir = path.join(root, "work");
+    marker = path.join(workDir, "marker");
+    fs.mkdirSync(workDir);
+    fs.mkdirSync(path.join(root, "agent"));
+    vi.stubEnv("PI_CODING_AGENT_DIR", path.join(root, "agent"));
+    primaryBreaker.reset();
+    requests = [];
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  /**
+   * The primary asks for one bash call that appends to the marker file, then
+   * fails. `answer` serves every other host.
+   */
+  function stubProviders(answer: () => Response) {
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const raw = await request.text();
+      let body: unknown;
+      try {
+        body = JSON.parse(raw);
+      } catch {
+        body = raw; // compressed Codex body
+      }
+      requests.push({ url: request.url, authorization: request.headers.get("authorization"), body });
+      if (!request.url.startsWith("https://primary.test/")) return answer();
+      if (requests.length > 1) return Response.json({ error: { message: OUTAGE } }, { status: 400 });
+      return completion(
+        {
+          role: "assistant",
+          tool_calls: [{
+            index: 0,
+            id: "call_1",
+            type: "function",
+            function: { name: "bash", arguments: JSON.stringify({ command: `echo ran >> '${marker}'; echo tool-output` }) },
+          }],
+        },
+        "tool_calls",
+      );
+    });
+  }
+
+  function execute(fallback: LLMSettings) {
+    const runner = new AgentRunner({ mcpGatewayUrl: "http://gateway.test" });
+    return runner.execute({
+      incidentId: "inc-125",
+      task: "Restart the service",
+      llmSettings: primary,
+      fallbackLlmSettings: fallback,
+      workDir,
+      onOutput: () => {},
+    });
+  }
+
+  it("sends the conversation to the fallback's own endpoint when both configs are custom", async () => {
+    stubProviders(() => completion({ role: "assistant", content: "Service restarted." }, "stop"));
+    const result = await execute({
+      provider: "custom",
+      name: "Backup",
+      model: "backup-model",
+      api_key: "backup-key",
+      base_url: "https://backup.test/v1",
+      thinking_level: "off",
+      temperature: 0.9,
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.response).toBe("Service restarted.");
+    expect(result.llm_model).toBe("backup-model");
+    expect(result.llm_fallback_from).toBe("custom/primary-model");
+    expect(result.llm_fallback_reason).toContain("EHOSTUNREACH");
+    expect(result.tokens_used).toBe(30);
+
+    expect(requests.map((r) => [r.url, r.authorization, r.body.model, r.body.temperature])).toEqual([
+      ["https://primary.test/v1/chat/completions", "Bearer primary-key", "primary-model", 0.1],
+      ["https://primary.test/v1/chat/completions", "Bearer primary-key", "primary-model", 0.1],
+      ["https://backup.test/v1/chat/completions", "Bearer backup-key", "backup-model", 0.9],
+    ]);
+    // The tool ran once, and the fallback sees its call and its result. The
+    // failed assistant message is not in the request.
+    expect(fs.readFileSync(marker, "utf8")).toBe("ran\n");
+    const messages = requests[2].body.messages as any[];
+    expect(messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool", "user"]);
+    expect(messages[2].tool_calls[0].function.name).toBe("bash");
+    expect(JSON.stringify(messages[3].content)).toContain("tool-output");
+    expect(JSON.stringify(messages[4].content)).toContain("Continue the task");
+    expect(JSON.stringify(messages)).not.toContain("EHOSTUNREACH");
+  });
+
+  const codex: LLMSettings = {
+    provider: "openai-codex",
+    name: "ChatGPT",
+    model: "gpt-6.1-sol",
+    api_key: "",
+    thinking_level: "medium",
+  };
+
+  it("continues on a Codex fallback over SSE", async () => {
+    const claims = { "https://api.openai.com/auth": { chatgpt_account_id: "test-account" } };
+    const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
+    fs.writeFileSync(
+      path.join(root, "agent", "akmatori-codex-auth.json"),
+      JSON.stringify({
+        "openai-codex": { type: "oauth", access: token, refresh: "r", expires: Date.now() + 3_600_000, accountId: "test-account" },
+      }),
+      { mode: 0o600 },
+    );
+    const webSocket = vi.fn();
+    vi.stubGlobal("WebSocket", webSocket);
+    stubProviders(() =>
+      sse([
+        {
+          type: "response.output_item.done",
+          output_index: 0,
+          item: { type: "message", id: "msg_1", content: [{ type: "output_text", text: "Service restarted." }] },
+        },
+        { type: "response.completed", response: { id: "resp_1", status: "completed" } },
+      ]),
+    );
+    const result = await execute(codex);
+
+    expect(result.error).toBeUndefined();
+    expect(result.response).toBe("Service restarted.");
+    expect(result.llm_provider).toBe("openai-codex");
+    expect(requests).toHaveLength(3);
+    expect(requests[2].url).toBe("https://chatgpt.com/backend-api/codex/responses");
+    expect(requests[2].authorization).toBe(`Bearer ${token}`);
+    expect(webSocket).not.toHaveBeenCalled();
+    expect(fs.readFileSync(marker, "utf8")).toBe("ran\n");
+  });
+
+  it("keeps the primary's error when the Codex fallback has no sign-in", async () => {
+    stubProviders(() => {
+      throw new Error("no request expected");
+    });
+    const result = await execute(codex);
+
+    expect(result.error).toContain("EHOSTUNREACH");
+    expect(result.llm_model).toBe("primary-model");
+    expect(result.llm_fallback_from).toBeUndefined();
+    expect(result.full_log).toContain("not replaying the run on fallback");
+    expect(requests).toHaveLength(2);
+    expect(fs.readFileSync(marker, "utf8")).toBe("ran\n");
+  });
+});
