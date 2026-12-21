@@ -153,7 +153,7 @@ mirror is removed.
 - Slack remember command (`slack_remember.go`): a thread reply `remember: X`, `/remember X` or
   `!remember X` (with or without the bot mention) is stored as an operator feedback memory on the
   thread's work with the note "operator asked to remember it", with no classifier and no LLM;
-  ack = 👍, plus the short text on the mention path. Checked before the classifier in both paths
+  ack = short text on the mention path only, no reaction. Checked before the classifier in both paths
 - usage tracking (`memory_usage.go`, plan D8): `memory_uses` (`memory_id`, `run_id`, `incident_uuid`,
   `kind` = `search | get | cited`, `at`; `ON DELETE CASCADE`, plus an explicit delete in
   `DeleteMemory` and the gateway `memory.delete` for SQLite) and the denormalised

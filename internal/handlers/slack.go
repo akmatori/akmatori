@@ -61,8 +61,8 @@ type SlackHandler struct {
 	// spinning up the real agent path.
 	runMentionContinuation func(channel, threadTS, messageTS, text, user string)
 
-	// feedbackAcker performs the Slack-side acknowledgment (reaction + text)
-	// after a confident feedback verdict. Wired to a default adapter only when
+	// feedbackAcker performs the Slack-side text acknowledgment after
+	// a confident feedback verdict on an @mention. Wired to a default adapter only when
 	// client != nil (mirrors graceful degradation); tests override it to assert
 	// ack call counts without a live client.
 	feedbackAcker feedbackAcker
@@ -341,7 +341,7 @@ func (h *SlackHandler) handleAppMention(event *slackevents.AppMentionEvent) {
 
 // routeBotMentionThreadReply is the classify-first entry point for an @mention
 // thread reply in an incident thread. Confident operator feedback short-circuits
-// to persist + 👍 + ack; every other branch (low confidence, classifier error,
+// to persist + text ack; every other branch (low confidence, classifier error,
 // worker offline, no incident match, empty text, classifier/memory manager
 // unavailable) falls through to the existing agent continuation path via
 // runMentionContinuation.
@@ -363,15 +363,14 @@ func (h *SlackHandler) routeBotMentionThreadReply(channel, threadTS, messageTS, 
 	go func() {
 		// A remember command is stored as is: no classifier, no LLM.
 		if body, ok := rememberCommand(text, h.botUserID); ok {
-			h.captureRemember(channel, threadTS, messageTS, body, true)
+			h.captureRemember(channel, threadTS, body, true)
 			return
 		}
 		verdict, incident, err := h.classifyThreadReplyForFeedback(threadTS, text)
 		if err == nil && incident != nil && verdict.IsConfidentFeedback() {
-			// Mention path keeps today's behaviour: persist + emoji + short text
-			// ack (Akmatori posts text in a thread only when @mentioned).
+			// Mention path: persist + short text ack (Akmatori posts text in a
+			// thread only when @mentioned).
 			if mem := h.persistFeedback(threadTS, text, verdict, incident); mem != nil {
-				h.reactFeedback(channel, messageTS)
 				h.postFeedbackTextAck(channel, threadTS, mem.Name)
 			}
 			return
@@ -452,7 +451,7 @@ func (h *SlackHandler) handleMessage(event *slackevents.MessageEvent) {
 			// noise (those wouldn't survive the alert-channel filter above) and
 			// silently no-ops when the classifier or memory manager is offline.
 			if event.SubType == "" && event.User != "" && event.User != h.botUserID {
-				go h.maybeCaptureSlackFeedback(event.Channel, event.ThreadTimeStamp, event.TimeStamp, event.Text, event.User)
+				go h.maybeCaptureSlackFeedback(event.Channel, event.ThreadTimeStamp, event.Text, event.User)
 			}
 			slog.Info("ignoring thread reply in alert channel (no bot mention)",
 				"channel", event.Channel,
