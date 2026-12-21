@@ -158,7 +158,15 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     expect(JSON.stringify(messages)).not.toContain("EHOSTUNREACH");
   });
 
-  it("reports a run cancelled while it waits for the fallback's first token as cancelled", async () => {
+  it.each(["the runner", "an extension"])("reports a run that %s aborts before the fallback's first token as cancelled", async (by) => {
+    // ctx.abort() stops the session without going through runner.cancel().
+    let extensionAbort!: () => void;
+    vi.stubGlobal("akmatoriTestAgentStart", (ctx: { abort(): void }) => (extensionAbort = () => ctx.abort()));
+    fs.mkdirSync(path.join(root, "agent", "extensions"));
+    fs.writeFileSync(
+      path.join(root, "agent", "extensions", "abort.js"),
+      `export default (pi) => pi.on("agent_start", (_event, ctx) => { globalThis.akmatoriTestAgentStart(ctx); });`,
+    );
     let started!: () => void;
     const inRequest = new Promise<void>((resolve) => (started = resolve));
     stubProviders(
@@ -182,7 +190,8 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
       runner,
     );
     await inRequest;
-    await runner.cancel("inc-125");
+    if (by === "the runner") await runner.cancel("inc-125");
+    else extensionAbort();
     const result = await run;
 
     expect(result.error).toBe("Execution cancelled");
