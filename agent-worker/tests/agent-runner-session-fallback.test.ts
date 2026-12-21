@@ -38,14 +38,14 @@ function sse(events: unknown[]): Response {
   });
 }
 
-function completion(delta: unknown, finishReason: string): Response {
+function completion(delta: unknown, finishReason: string, promptTokens = 10): Response {
   const base = { id: "c1", object: "chat.completion.chunk", created: 1, model: "m" };
   return sse([
     { ...base, choices: [{ index: 0, delta, finish_reason: null }] },
     {
       ...base,
       choices: [{ index: 0, delta: {}, finish_reason: finishReason }],
-      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      usage: { prompt_tokens: promptTokens, completion_tokens: 5, total_tokens: promptTokens + 5 },
     },
   ]);
 }
@@ -75,9 +75,10 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
 
   /**
    * The primary asks for one bash call that appends to the marker file, then
-   * fails. `answer` serves every other host.
+   * fails. `answer` serves every other host. `firstTurn` sets the text and the
+   * reported prompt size of the primary's one good turn.
    */
-  function stubProviders(answer: () => Response) {
+  function stubProviders(answer: () => Response, firstTurn: { content?: string; promptTokens?: number } = {}) {
     vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
       const raw = await request.text();
@@ -93,6 +94,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
       return completion(
         {
           role: "assistant",
+          content: firstTurn.content,
           tool_calls: [{
             index: 0,
             id: "call_1",
@@ -101,6 +103,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
           }],
         },
         "tool_calls",
+        firstTurn.promptTokens,
       );
     });
   }
@@ -108,11 +111,12 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
   function execute(
     fallback: LLMSettings,
     runner = new AgentRunner({ mcpGatewayUrl: "http://gateway.test" }),
+    llmSettings = primary,
   ) {
     return runner.execute({
       incidentId: "inc-125",
       task: "Restart the service",
-      llmSettings: primary,
+      llmSettings,
       fallbackLlmSettings: fallback,
       workDir,
       onOutput: () => {},
@@ -225,7 +229,8 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     thinking_level: "medium",
   };
 
-  it("continues on a Codex fallback over SSE", async () => {
+  /** Store a ChatGPT sign-in; returns its access token. */
+  function signInToCodex(): string {
     const claims = { "https://api.openai.com/auth": { chatgpt_account_id: "test-account" } };
     const token = `h.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.s`;
     fs.writeFileSync(
@@ -235,18 +240,24 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
       }),
       { mode: 0o600 },
     );
+    return token;
+  }
+
+  const codexAnswer = () =>
+    sse([
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: { type: "message", id: "msg_1", content: [{ type: "output_text", text: "Service restarted." }] },
+      },
+      { type: "response.completed", response: { id: "resp_1", status: "completed" } },
+    ]);
+
+  it("continues on a Codex fallback over SSE", async () => {
+    const token = signInToCodex();
     const webSocket = vi.fn();
     vi.stubGlobal("WebSocket", webSocket);
-    stubProviders(() =>
-      sse([
-        {
-          type: "response.output_item.done",
-          output_index: 0,
-          item: { type: "message", id: "msg_1", content: [{ type: "output_text", text: "Service restarted." }] },
-        },
-        { type: "response.completed", response: { id: "resp_1", status: "completed" } },
-      ]),
-    );
+    stubProviders(codexAnswer);
     const result = await execute(codex);
 
     expect(result.error).toBeUndefined();
@@ -255,6 +266,31 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     expect(requests).toHaveLength(3);
     expect(requests[2].url).toBe("https://chatgpt.com/backend-api/codex/responses");
     expect(requests[2].authorization).toBe(`Bearer ${token}`);
+    expect(webSocket).not.toHaveBeenCalled();
+    expect(fs.readFileSync(marker, "utf8")).toBe("ran\n");
+  });
+
+  it("compacts over SSE when the conversation does not fit the Codex fallback", async () => {
+    const token = signInToCodex();
+    const webSocket = vi.fn();
+    vi.stubGlobal("WebSocket", webSocket);
+    // Fits the primary's 1M window, not the fallback's. The long text is more
+    // than pi keeps uncompacted, so there is something to summarize.
+    stubProviders(codexAnswer, { content: "x".repeat(100_000), promptTokens: 600_000 });
+    const result = await execute(codex, undefined, {
+      ...primary,
+      provider: "openrouter",
+      model: "google/gemini-2.5-pro",
+    });
+
+    expect(result.error).toBeUndefined();
+    expect(result.response).toBe("Service restarted.");
+    expect(fs.readFileSync(path.join(workDir, "session_export.jsonl"), "utf8")).toContain('"type":"compaction"');
+    // The summary, then the continuation; both with the stored sign-in.
+    expect(requests.slice(2).map((r) => [r.url, r.authorization])).toEqual([
+      ["https://chatgpt.com/backend-api/codex/responses", `Bearer ${token}`],
+      ["https://chatgpt.com/backend-api/codex/responses", `Bearer ${token}`],
+    ]);
     expect(webSocket).not.toHaveBeenCalled();
     expect(fs.readFileSync(marker, "utf8")).toBe("ran\n");
   });

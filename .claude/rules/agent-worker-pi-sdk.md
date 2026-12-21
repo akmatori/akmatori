@@ -172,7 +172,8 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   on a bump): `transformMessages` drops errored assistant messages; requests use the base URL of the
   `model` object, not of the registered provider (two `custom` configs share `akmatori-custom`); a
   session keeps ONE runtime, so a Codex fallback makes the primary session start on
-  `createCodexRuntime()` with SSE. One-shot calls via `runOneshotWithFallback`: the primary
+  `createCodexRuntime()` with SSE (forced in the runtime's `streamSimple`, because pi's compaction
+  requests omit the session's `transport`). One-shot calls via `runOneshotWithFallback`: the primary
   gets 60% of the frame's `timeout_ms` (the Go caller's remaining wait), the fallback the rest. One
   process-wide `primaryBreaker` (3 failures in a row → skip for 5 min → half-open: exactly ONE probe,
   `shouldSkipPrimary` reserves it) serves both paths. Result frames report `llm_provider`/`llm_model`/

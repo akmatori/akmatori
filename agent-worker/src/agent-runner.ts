@@ -1076,6 +1076,7 @@ export class AgentRunner {
       // one-shot calls: it is plain fetch through the dispatcher that
       // applyProxyConfig sets, so a proxied worker does not wait for a
       // WebSocket connect timeout first. Only the Codex API reads this.
+      // Compaction ignores it; createCodexRuntime() covers those requests.
       ...(usesCodex ? { transport: "sse" as const } : {}),
     });
 
