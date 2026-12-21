@@ -60,6 +60,8 @@ function createMockSession() {
       }
     }),
     abort: vi.fn(async () => {}),
+    setModel: vi.fn(async (_model: any) => {}),
+    setThinkingLevel: vi.fn((_level: string) => {}),
     messages: [
       { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Analysis complete." }] },
     ] as any[],
@@ -2259,20 +2261,214 @@ describe("AgentRunner fallback LLM", () => {
     expect(createAgentSessionCalls).toHaveLength(1);
   });
 
-  it("does not replay a run whose primary attempt ran a side-effect tool", async () => {
-    mockSession.prompt.mockImplementationOnce(async () => {
+  /** prompt() implementation that runs a side-effect tool, then fails. */
+  function failingAfterTool(errorMessage: string) {
+    return async () => {
       mockSession._emitEvent({ type: "tool_execution_start", toolCallId: "t0", toolName: "read", args: { path: "/x" } });
       mockSession._emitEvent({ type: "tool_execution_start", toolCallId: "t1", toolName: "gateway_call", args: {} });
-      await failingPrompt("500 status code (no body)")();
-    });
+      mockSession._emitEvent({
+        type: "turn_end",
+        message: { role: "assistant", stopReason: "toolUse", usage: { totalTokens: 100, input: 80, output: 20 } },
+        toolResults: [],
+      });
+      await failingPrompt(errorMessage)();
+    };
+  }
+
+  it("continues in the same session on the fallback after a side-effect tool", async () => {
+    const { primaryBreaker, llmKey } = await import("../src/llm-fallback.js");
+    let failuresAtContinue = -1;
+    const answer = mockSession.prompt.getMockImplementation()!;
+    mockSession.prompt
+      .mockImplementationOnce(failingAfterTool("500 status code (no body)"))
+      .mockImplementationOnce(async (text) => {
+        failuresAtContinue = primaryBreaker.failures(llmKey(primary));
+        await answer(text);
+      });
+    const onOutput = vi.fn();
+    const result = await runner.execute(
+      makeExecuteParams({
+        llmSettings: primary,
+        fallbackLlmSettings: { ...fallback, thinking_level: "high" },
+        onOutput,
+      }),
+    );
+
+    expect(result.error).toBeUndefined();
+    expect(result.response).toBe("Analysis complete.");
+    expect(createAgentSessionCalls).toHaveLength(1);
+    expect(mockSession.setModel.mock.calls.map(([m]) => m.id)).toEqual(["openai/gpt-5.5"]);
+    expect(mockSession.setThinkingLevel).toHaveBeenCalledWith("high");
+    expect(mockSession.prompt).toHaveBeenCalledTimes(2);
+    expect(mockSession.prompt.mock.calls[1][0]).toContain("Continue the task from where it stopped");
+    expect(result.llm_model).toBe("openai/gpt-5.5");
+    expect(result.llm_fallback_from).toBe("custom/deepseek-v4.1-flash");
+    expect(result.llm_fallback_reason).toBe("500 status code (no body)");
+    expect(onOutput.mock.calls.map((c) => c[0]).join("")).toContain("switched to fallback");
+    expect(result.full_log).toContain("switched to fallback");
+    // One subscription counts both parts of the run, each once.
+    expect(result.tokens_used).toBe(1600);
+    expect(result.input_tokens).toBe(1080);
+    // The breaker learned of the failure when it happened, and only once.
+    expect(failuresAtContinue).toBe(1);
+    expect(primaryBreaker.failures(llmKey(primary))).toBe(1);
+  });
+
+  it("does not report the primary's partial text as the answer of an empty fallback turn", async () => {
+    mockSession.prompt
+      .mockImplementationOnce(async () => {
+        mockSession._emitEvent({
+          type: "message_update",
+          message: {},
+          assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "The root cause is", partial: {} },
+        });
+        await failingAfterTool("500 status code (no body)")();
+      })
+      .mockImplementationOnce(async () => {
+        const message = {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "thinking", thinking: "Nothing to add." }],
+          usage: { totalTokens: 50 },
+        };
+        mockSession.messages.push(message);
+        mockSession._emitEvent({ type: "turn_end", message, toolResults: [] });
+      });
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.llm_model).toBe("openai/gpt-5.5");
+    expect(result.response).toBe("");
+    // The log and the totals still cover both parts of the run.
+    expect(result.full_log).toContain("The root cause is");
+    expect(result.tokens_used).toBe(150);
+  });
+
+  it("does not continue after a side-effect tool when no fallback is set", async () => {
+    mockSession.prompt.mockImplementationOnce(failingAfterTool("500 status code (no body)"));
+    const result = await runner.execute(makeExecuteParams({ llmSettings: primary }));
+    expect(result.error).toBe("500 status code (no body)");
+    expect(mockSession.prompt).toHaveBeenCalledTimes(1);
+    expect(mockSession.setModel).not.toHaveBeenCalled();
+  });
+
+  it("does not continue after a side-effect tool on a non-transient error", async () => {
+    mockSession.prompt.mockImplementationOnce(failingAfterTool("401 Incorrect API key provided"));
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    expect(result.error).toBe("401 Incorrect API key provided");
+    expect(mockSession.prompt).toHaveBeenCalledTimes(1);
+    expect(result.llm_fallback_from).toBeUndefined();
+  });
+
+  it("keeps the no-replay error when the switch itself fails", async () => {
+    const { primaryBreaker, llmKey } = await import("../src/llm-fallback.js");
+    mockSession.prompt.mockImplementationOnce(failingAfterTool("500 status code (no body)"));
+    mockSession.setModel.mockRejectedValueOnce(new Error("No API key for openrouter/openai/gpt-5.5"));
     const onOutput = vi.fn();
     const result = await runner.execute(
       makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback, onOutput }),
     );
     expect(result.error).toBe("500 status code (no body)");
     expect(createAgentSessionCalls).toHaveLength(1);
+    expect(mockSession.prompt).toHaveBeenCalledTimes(1);
+    expect(result.llm_model).toBe("deepseek-v4.1-flash");
     expect(result.llm_fallback_from).toBeUndefined();
-    expect(onOutput.mock.calls.map((c) => c[0]).join("")).toContain("after 1 tool call(s)");
+    const output = onOutput.mock.calls.map((c) => c[0]).join("");
+    expect(output).toContain("after 1 tool call(s)");
+    expect(output).not.toContain("switched to fallback");
+    expect(primaryBreaker.failures(llmKey(primary))).toBe(1);
+  });
+
+  it("does not continue a run that was cancelled during the switch", async () => {
+    mockSession.prompt.mockImplementationOnce(failingAfterTool("500 status code (no body)"));
+    mockSession.setModel.mockImplementationOnce(async () => {
+      expect(runner.hasActiveSession("inc-001")).toBe(true);
+      await runner.cancel("inc-001");
+    });
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    expect(mockSession.setModel).toHaveBeenCalledTimes(1);
+    expect(mockSession.prompt).toHaveBeenCalledTimes(1);
+    expect(result.error).toBe("500 status code (no body)");
+    expect(result.llm_fallback_from).toBeUndefined();
+    expect(runner.hasActiveSession("inc-001")).toBe(false);
+  });
+
+  it("does not continue a run when the runner is disposed during the switch", async () => {
+    let releaseAbort!: () => void;
+    let disposing: Promise<void> | undefined;
+    mockSession.prompt.mockImplementationOnce(failingAfterTool("500 status code (no body)"));
+    mockSession.setModel.mockImplementationOnce(async () => {
+      // dispose() still waits for a session to unwind while this run goes on.
+      mockSession.abort.mockImplementationOnce(() => new Promise<void>((resolve) => (releaseAbort = resolve)));
+      disposing = runner.dispose();
+    });
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    releaseAbort();
+    await disposing;
+    expect(mockSession.prompt).toHaveBeenCalledTimes(1);
+    expect(createAgentSessionCalls).toHaveLength(1);
+    expect(result.error).toBe("500 status code (no body)");
+    expect(result.llm_fallback_from).toBeUndefined();
+  });
+
+  it("aborts the compaction before the continue prompt when the run was cancelled in preflight", async () => {
+    mockSession.prompt
+      .mockImplementationOnce(failingAfterTool("500 status code (no body)"))
+      .mockImplementationOnce(async () => {
+        await runner.cancel("inc-001"); // pi ignores this abort: no active run yet
+        mockSession.abort.mockClear();
+        mockSession._emitEvent({ type: "compaction_start", reason: "threshold" });
+      });
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    expect(mockSession.abort).toHaveBeenCalledTimes(1);
+    expect(result.error).toBe("500 status code (no body)");
+  });
+
+  it("reports the fallback's error when the continued run fails too", async () => {
+    mockSession.prompt
+      .mockImplementationOnce(failingAfterTool("503 Service Unavailable"))
+      .mockImplementationOnce(failingPrompt("502 Bad Gateway"));
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    expect(result.error).toBe("502 Bad Gateway");
+    expect(mockSession.prompt).toHaveBeenCalledTimes(2);
+    expect(result.llm_model).toBe("openai/gpt-5.5");
+    expect(result.llm_fallback_from).toBe("custom/deepseek-v4.1-flash");
+  });
+
+  it("replaces the primary's sampling settings with the fallback's", async () => {
+    const upstream = vi.fn(async (payload: any) => ({ ...payload, fromExtension: true }));
+    mockSession.agent.onPayload = upstream;
+    const model = { api: "openai-completions", provider: "openrouter" };
+    const payloads: any[] = [];
+    mockSession.prompt
+      .mockImplementationOnce(async () => {
+        payloads.push(await mockSession.agent.onPayload!({}, model));
+        await failingAfterTool("500 status code (no body)")();
+      })
+      .mockImplementationOnce(async () => {
+        payloads.push(await mockSession.agent.onPayload!({}, model));
+      });
+    await runner.execute(
+      makeExecuteParams({
+        llmSettings: { ...primary, temperature: 0.1, top_p: 0.5 },
+        fallbackLlmSettings: { ...fallback, temperature: 0.9 },
+      }),
+    );
+    expect(payloads).toEqual([
+      { temperature: 0.1, top_p: 0.5, fromExtension: true },
+      { temperature: 0.9, fromExtension: true },
+    ]);
   });
 
   it("still falls back when the primary only read files", async () => {

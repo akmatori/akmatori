@@ -28,6 +28,7 @@ import { applyProxyConfig } from "./proxy.js";
 import { CODEX_PROVIDER, createCodexRuntime, isCodexAuthError, resolveCodexAccessToken } from "./codex-auth.js";
 import { createSamplingPayloadHook, pickSamplingParams } from "./sampling.js";
 import {
+  describeLLM,
   emptyStopFailure,
   isFallbackEligibleError,
   llmKey,
@@ -43,7 +44,34 @@ import {
 /** Flags a fallback-enabled run as cancelled or replaced. */
 interface RunToken {
   cancelled: boolean;
+  /** A newer run was launched for the scope; it owns the shared workDir files. */
+  replaced: boolean;
 }
+
+/** Lets the primary attempt's session continue on the fallback LLM. */
+interface SessionFallback {
+  settings: LLMSettings;
+  /** Called when the primary's error is final, before the switch. */
+  onPrimaryFailure: () => void;
+  /** True once a newer run was launched for the same scope. */
+  isReplaced: () => boolean;
+}
+
+/** One attempt of a run. Only the primary attempt gets a sessionFallback. */
+type RunAttempt<P> = (
+  p: P,
+  ownerCheck?: () => boolean,
+  sessionFallback?: SessionFallback,
+) => Promise<ExecuteResult>;
+
+/**
+ * Sent to the fallback model when it takes over a session. pi leaves the
+ * failed assistant message out of the request; finished tool calls and their
+ * results stay in it.
+ */
+const CONTINUE_PROMPT =
+  "The previous model call failed. Continue the task from where it stopped. " +
+  "The tool calls that already finished are in this conversation with their results; do not repeat them.";
 
 /**
  * Tools that only read: running them again on the fallback model cannot
@@ -760,6 +788,23 @@ export async function setRuntimeApiKeyTolerantly(
   }
 }
 
+/** Give the runtime the credential (and the provider entry) that `model` needs. */
+async function authorizeModel(
+  modelRuntime: ModelRuntime,
+  settings: LLMSettings,
+  model: Model<any>,
+): Promise<void> {
+  if (settings.provider === CODEX_PROVIDER) {
+    await resolveCodexAccessToken(modelRuntime, model);
+    return;
+  }
+  const runtime = modelRuntime as unknown as ProviderRegisteringRuntime;
+  const providerId = runtimeProviderId(settings.provider);
+  await setRuntimeApiKeyTolerantly(runtime, providerId, settings.api_key);
+  if (await ensureProviderAuthResolvable(runtime, providerId, settings.api_key, model)) {
+    console.log(`[agent-runner] registered provider "${providerId}" on the parent runtime (not a pi built-in)`);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // AgentRunner
@@ -781,14 +826,16 @@ export class AgentRunner {
    * Execute a new agent session for an incident.
    */
   async execute(params: ExecuteParams): Promise<ExecuteResult> {
-    return this.runWithFallback(params, (p, ownerCheck) => this.runSession(p, p.task, false, ownerCheck));
+    return this.runWithFallback(params, (p, ownerCheck, sessionFallback) =>
+      this.runSession(p, p.task, false, ownerCheck, sessionFallback));
   }
 
   /**
    * Resume an existing session with a follow-up message.
    */
   async resume(params: ResumeParams): Promise<ExecuteResult> {
-    return this.runWithFallback(params, (p, ownerCheck) => this.runSession(p, p.message, true, ownerCheck));
+    return this.runWithFallback(params, (p, ownerCheck, sessionFallback) =>
+      this.runSession(p, p.message, true, ownerCheck, sessionFallback));
   }
 
   /**
@@ -797,21 +844,28 @@ export class AgentRunner {
    * request again on the fallback in a fresh session (resume: the session
    * file the primary attempt left).
    *
-   * The fresh session does not know what the primary attempt did, so the
-   * switch happens only when that attempt ran NO tool call: a tool may have
+   * The fresh session does not know what the primary attempt did, so it is
+   * used only when that attempt ran no side-effect tool: a tool may have
    * changed something (an ssh command, a restart), and replaying the task
-   * could repeat it. The usual outage case (the endpoint is down, the first
-   * turn fails with 0 tokens) has no tool calls.
+   * could repeat it. After such a tool, runSession continues in the SAME
+   * session on the fallback model, because the session keeps the record of
+   * the finished tool calls (#125). If that switch fails, the run ends with
+   * the primary's error.
    *
    * Skips the primary at once while the shared circuit breaker is open. No
    * fallback config → exactly the old single-attempt behaviour.
    */
   private async runWithFallback<P extends ExecuteParams | ResumeParams>(
     params: P,
-    run: (p: P, ownerCheck?: () => boolean) => Promise<ExecuteResult>,
+    run: RunAttempt<P>,
   ): Promise<ExecuteResult> {
     const primary = params.llmSettings;
     const fallback = params.fallbackLlmSettings;
+    const previous = this.runTokens.get(params.incidentId);
+    if (previous) {
+      previous.cancelled = true;
+      previous.replaced = true;
+    }
     if (!fallback) {
       return withUsed(await run(params), usedInfo(primary));
     }
@@ -819,9 +873,7 @@ export class AgentRunner {
     // between the primary session ending and the fallback session
     // registering: hasActiveSession() stays true, so a replacement launch or
     // cancel_incident reaches cancel(), which flags the token.
-    const token: RunToken = { cancelled: false };
-    const previous = this.runTokens.get(params.incidentId);
-    if (previous) previous.cancelled = true;
+    const token: RunToken = { cancelled: false, replaced: false };
     this.runTokens.set(params.incidentId, token);
     try {
       return await this.attemptWithFallback(params, run, primary, fallback, token);
@@ -834,7 +886,7 @@ export class AgentRunner {
 
   private async attemptWithFallback<P extends ExecuteParams | ResumeParams>(
     params: P,
-    run: (p: P, ownerCheck?: () => boolean) => Promise<ExecuteResult>,
+    run: RunAttempt<P>,
     primary: LLMSettings,
     fallback: LLMSettings,
     token: RunToken,
@@ -851,9 +903,22 @@ export class AgentRunner {
       return withUsed(result, usedInfo(fallback, primary, "primary skipped: circuit breaker open"));
     }
 
+    // The session reports the failure itself when it may continue on the
+    // fallback, so the breaker does not wait for the end of the run.
+    let failureRecorded = false;
+    const recordPrimaryFailure = () => {
+      if (failureRecorded) return;
+      failureRecorded = true;
+      primaryBreaker.recordFailure(key);
+    };
+
     let first: ExecuteResult;
     try {
-      first = await run(params, ownerCheck);
+      first = await run(params, ownerCheck, {
+        settings: fallback,
+        onPrimaryFailure: recordPrimaryFailure,
+        isReplaced: () => token.replaced,
+      });
     } catch (err) {
       // A Codex config without a usable token throws before its session
       // exists: no tool ran, and the fallback uses other credentials.
@@ -875,6 +940,9 @@ export class AgentRunner {
         usedInfo(fallback, primary, reason),
       );
     }
+    // The session continued on the fallback after the primary failed; the
+    // result already names both configs.
+    if (first.llm_fallback_from) return first;
     if (!first.error) {
       primaryBreaker.recordSuccess(key);
       return withUsed(first, usedInfo(primary));
@@ -884,7 +952,7 @@ export class AgentRunner {
       primaryBreaker.releaseProbe(key);
       return withUsed(first, usedInfo(primary));
     }
-    primaryBreaker.recordFailure(key);
+    recordPrimaryFailure();
     // Cancelled, or replaced by a newer launch for the same scope: the API
     // no longer waits for this run, so do not start a second attempt.
     if (token.cancelled) {
@@ -939,6 +1007,8 @@ export class AgentRunner {
      * whose bootstrap raced a cancel never starts work.
      */
     ownerCheck?: () => boolean,
+    /** Set for the primary attempt of a run that has a fallback config. */
+    sessionFallback?: SessionFallback,
   ): Promise<ExecuteResult> {
     const startTime = Date.now();
 
@@ -953,25 +1023,20 @@ export class AgentRunner {
     // object resolved below); `allowModelNetwork: false` keeps startup offline —
     // since pi 0.84.0 that flag is the *only* thing gating network access here,
     // because setRuntimeApiKey no longer accepts catalog-refresh options.
-    const { provider, api_key: apiKey } = params.llmSettings;
     const model = resolveModel(
-      provider,
+      params.llmSettings.provider,
       params.llmSettings.model,
       params.llmSettings.base_url,
     );
-    const modelRuntime = provider === CODEX_PROVIDER
+    // The session keeps one runtime, so a Codex fallback needs the Codex
+    // credential file from the start. Runtime API keys work on it as usual.
+    const usesCodex = [params.llmSettings, sessionFallback?.settings].some(
+      (settings) => settings?.provider === CODEX_PROVIDER,
+    );
+    const modelRuntime = usesCodex
       ? await createCodexRuntime(true)
       : await ModelRuntime.create({ modelsPath: null, allowModelNetwork: false });
-    if (provider === CODEX_PROVIDER) {
-      await resolveCodexAccessToken(modelRuntime, model);
-    } else {
-      const runtime = modelRuntime as unknown as ProviderRegisteringRuntime;
-      const providerId = runtimeProviderId(provider);
-      await setRuntimeApiKeyTolerantly(runtime, providerId, apiKey);
-      if (await ensureProviderAuthResolvable(runtime, providerId, apiKey, model)) {
-        console.log(`[agent-runner] registered provider "${providerId}" on the parent runtime (not a pi built-in)`);
-      }
-    }
+    await authorizeModel(modelRuntime, params.llmSettings, model);
 
     const thinkingLevel = mapThinkingLevel(params.llmSettings.thinking_level);
 
@@ -1010,8 +1075,9 @@ export class AgentRunner {
       // pi's default "auto" tries a WebSocket first for Codex. Use SSE, like
       // one-shot calls: it is plain fetch through the dispatcher that
       // applyProxyConfig sets, so a proxied worker does not wait for a
-      // WebSocket connect timeout first.
-      ...(provider === CODEX_PROVIDER ? { transport: "sse" as const } : {}),
+      // WebSocket connect timeout first. Only the Codex API reads this.
+      // Compaction ignores it; createCodexRuntime() covers those requests.
+      ...(usesCodex ? { transport: "sse" as const } : {}),
     });
 
     // Create resource loader with skills directory for pi-mono's native skill system.
@@ -1132,20 +1198,23 @@ export class AgentRunner {
     // settings can reach a provider on the agent path. Left unset (undefined)
     // when nothing is configured, which keeps requests byte-identical to the
     // pre-feature behaviour.
-    const samplingHook = createSamplingPayloadHook(
-      pickSamplingParams(params.llmSettings),
-      (message) => console.warn(`[agent-runner] incident ${params.incidentId}: ${message}`),
-    );
-    if (samplingHook) {
+    const samplingHookFor = (settings: LLMSettings) =>
+      createSamplingPayloadHook(
+        pickSamplingParams(settings),
+        (message) => console.warn(`[agent-runner] incident ${params.incidentId}: ${message}`),
+      );
+    // Replaced when the session continues on the fallback LLM.
+    let samplingHook = samplingHookFor(params.llmSettings);
+    if (samplingHook || sessionFallback) {
       // createAgentSession already installs an onPayload of its own that
       // dispatches the `before_provider_request` extension event, so this must
       // chain rather than assign — a bare assignment would silently drop that
       // event for the whole session. Extensions transform the payload first;
       // the operator's sampling settings are applied to their result and win.
       const upstream = session.agent.onPayload;
-      session.agent.onPayload = async (payload: unknown, model: Parameters<typeof samplingHook>[1]) => {
+      session.agent.onPayload = async (payload: unknown, model: unknown) => {
         const base = (await upstream?.(payload, model as never)) ?? payload;
-        return samplingHook(base, model) ?? base;
+        return samplingHook?.(base, model) ?? base;
       };
     }
 
@@ -1191,12 +1260,36 @@ export class AgentRunner {
     const thinkingBuffers = new Map<number, string>();
 
     let lastErrorMessage = "";
+    // The last prompt was aborted: by session.abort(), or by an extension's
+    // ctx.abort(), which does not cancel the run token. The stop reason cannot
+    // tell: an abort during a retry wait or at agent_end leaves it unchanged.
+    let promptAborted = false;
     let lastSkillName: string | undefined;
     // Tool calls that can change something (see READ_ONLY_TOOLS); a fallback
     // replay is safe only while this stays 0.
     let sideEffectToolCalls = 0;
+    // Set once the fallback model took over this session.
+    let fallbackUsed: LLMUsedInfo | undefined;
+    const owned = () => ownerCheck?.() ?? true;
+    // A replaced run can end after its replacement, and both write to the same
+    // file. A run that was only cancelled still exports.
+    const exportSession = () =>
+      sessionFallback?.isReplaced() ? undefined : this.exportSession(sessionManager, params.workDir);
     const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
       params.onEvent?.(event);
+
+      // pi awaits input handlers and auth before it marks a run active, and
+      // session.abort() does nothing until then. A run cancelled or replaced
+      // in that gap stops here: pi emits both events before the request.
+      if (
+        fallbackUsed &&
+        (event.type === "agent_start" || event.type === "compaction_start") &&
+        !owned()
+      ) {
+        session.abort().catch(() => {}); // not awaited: it waits for this run to end
+      }
+
+      if (event.type === "agent_settled") promptAborted = event.aborted;
 
       // Track the last skill the agent consulted: pi-mono skills are invoked
       // by reading <skillsDir>/<name>/SKILL.md with the read tool. Latched on
@@ -1252,7 +1345,40 @@ export class AgentRunner {
     try {
       await session.prompt(promptText);
 
-      const sessionExportPath = this.exportSession(sessionManager, params.workDir);
+      if (
+        sessionFallback &&
+        !promptAborted &&
+        sideEffectToolCalls > 0 &&
+        isFallbackEligibleError(lastErrorMessage)
+      ) {
+        sessionFallback.onPrimaryFailure();
+        const { settings: fallback } = sessionFallback;
+        // Checked again after the switch: session.abort() does nothing on an
+        // idle session, so only the owner check stops a run that was
+        // cancelled or replaced meanwhile.
+        const switched =
+          owned() &&
+          (await this.switchSessionModel(params.incidentId, session, modelRuntime, fallback)) &&
+          owned();
+        if (switched) {
+          samplingHook = samplingHookFor(fallback);
+          const reason = shortError(lastErrorMessage);
+          const notice = switchNotice(params.llmSettings, fallback, reason);
+          console.warn(`[agent-runner] incident ${params.incidentId}: ${notice}`);
+          params.onOutput(`\n⚠️ ${notice}\n`);
+          fullLog += `\n⚠️ ${notice}\n`;
+          fallbackUsed = usedInfo(fallback, params.llmSettings, reason);
+          // The primary's partial text is not the fallback's answer.
+          responseText = "";
+          await session.prompt(CONTINUE_PROMPT);
+        }
+      }
+
+      // An aborted continuation can end without an error message: without this
+      // the cancelled run would be a success.
+      const continuationCancelled = fallbackUsed !== undefined && (!owned() || promptAborted);
+
+      const sessionExportPath = exportSession();
 
       // Use SDK's getLastAssistantText() for a clean final response.
       // The accumulated responseText includes text from ALL turns (e.g.
@@ -1267,16 +1393,17 @@ export class AgentRunner {
         full_log: fullLog,
         // Propagate API-level errors (quota, auth, model not found) even when
         // partial response text was collected from earlier turns.
-        error: lastErrorMessage || undefined,
+        error: lastErrorMessage || (continuationCancelled ? "Execution cancelled" : undefined),
         tokens_used: usageTotals.totalTokens,
         execution_time_ms: Date.now() - startTime,
         ...usageResultFields(usageTotals),
         session_export: sessionExportPath,
         last_skill: lastSkillName,
         tool_calls: sideEffectToolCalls,
+        ...fallbackUsed,
       };
     } catch (err) {
-      const sessionExportPath = this.exportSession(sessionManager, params.workDir);
+      const sessionExportPath = exportSession();
 
       return {
         session_id: session.sessionId,
@@ -1289,6 +1416,7 @@ export class AgentRunner {
         session_export: sessionExportPath,
         last_skill: lastSkillName,
         tool_calls: sideEffectToolCalls,
+        ...fallbackUsed,
       };
     } finally {
       unsubscribe();
@@ -1302,6 +1430,32 @@ export class AgentRunner {
       if (this.activeSessions.get(params.incidentId) === session) {
         this.activeSessions.delete(params.incidentId);
       }
+    }
+  }
+
+  /**
+   * Point an idle session at another LLM config: credential, model, thinking
+   * level. The conversation stays. Returns false when the config cannot be
+   * used (for example no Codex sign-in); the caller then keeps the first error.
+   */
+  private async switchSessionModel(
+    incidentId: string,
+    session: AgentSession,
+    modelRuntime: ModelRuntime,
+    settings: LLMSettings,
+  ): Promise<boolean> {
+    try {
+      const model = resolveModel(settings.provider, settings.model, settings.base_url);
+      await authorizeModel(modelRuntime, settings, model);
+      await session.setModel(model);
+      // After setModel(), which resets the level to pi's default.
+      session.setThinkingLevel(mapThinkingLevel(settings.thinking_level));
+      return true;
+    } catch (err) {
+      console.warn(
+        `[agent-runner] incident ${incidentId}: could not switch the session to fallback ${describeLLM(settings)}: ${(err as Error).message}`,
+      );
+      return false;
     }
   }
 
@@ -1332,6 +1486,9 @@ export class AgentRunner {
    * Clean up all active sessions.
    */
   async dispose(): Promise<void> {
+    // First, before any await: session.abort() does nothing on a session that
+    // is idle between the primary and the fallback, so only the token stops it.
+    for (const token of this.runTokens.values()) token.cancelled = true;
     for (const [id, session] of this.activeSessions) {
       try {
         await session.abort();
