@@ -1260,7 +1260,10 @@ export class AgentRunner {
     const thinkingBuffers = new Map<number, string>();
 
     let lastErrorMessage = "";
-    let lastStopReason: string | undefined;
+    // The last prompt was aborted: by session.abort(), or by an extension's
+    // ctx.abort(), which does not cancel the run token. The stop reason cannot
+    // tell: an abort during a retry wait or at agent_end leaves it unchanged.
+    let promptAborted = false;
     let lastSkillName: string | undefined;
     // Tool calls that can change something (see READ_ONLY_TOOLS); a fallback
     // replay is safe only while this stays 0.
@@ -1286,6 +1289,8 @@ export class AgentRunner {
         session.abort().catch(() => {}); // not awaited: it waits for this run to end
       }
 
+      if (event.type === "agent_settled") promptAborted = event.aborted;
+
       // Track the last skill the agent consulted: pi-mono skills are invoked
       // by reading <skillsDir>/<name>/SKILL.md with the read tool. Latched on
       // tool_execution_start so even an aborted run keeps the observation.
@@ -1310,7 +1315,6 @@ export class AgentRunner {
       if (event.type === "message_end" || event.type === "turn_end") {
         const msg = event.message;
         if (msg && "role" in msg && msg.role === "assistant") {
-          lastStopReason = msg.stopReason;
           // An upstream failure that OpenRouter reports as an empty `stop`
           // ends the run quietly in pi 1.9; report it as an error so the run
           // is not a silent success and the fallback can take over.
@@ -1341,7 +1345,12 @@ export class AgentRunner {
     try {
       await session.prompt(promptText);
 
-      if (sessionFallback && sideEffectToolCalls > 0 && isFallbackEligibleError(lastErrorMessage)) {
+      if (
+        sessionFallback &&
+        !promptAborted &&
+        sideEffectToolCalls > 0 &&
+        isFallbackEligibleError(lastErrorMessage)
+      ) {
         sessionFallback.onPrimaryFailure();
         const { settings: fallback } = sessionFallback;
         // Checked again after the switch: session.abort() does nothing on an
@@ -1365,12 +1374,9 @@ export class AgentRunner {
         }
       }
 
-      // An abort ends the continuation with an "aborted" message, which clears
-      // lastErrorMessage: without this the cancelled run would be a success.
-      // The stop reason covers an extension's ctx.abort(), which stops the
-      // session but does not cancel the run token.
-      const continuationCancelled =
-        fallbackUsed !== undefined && (!owned() || lastStopReason === "aborted");
+      // An aborted continuation can end without an error message: without this
+      // the cancelled run would be a success.
+      const continuationCancelled = fallbackUsed !== undefined && (!owned() || promptAborted);
 
       const sessionExportPath = exportSession();
 

@@ -166,7 +166,9 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   `ownerCheck` stops a fallback session whose bootstrap raced a cancel/replacement; it is checked
   again right before the continue prompt, because `session.abort()` does nothing on an idle session,
   and on the continuation's `agent_start`/`compaction_start`: pi awaits input handlers and auth before
-  it marks a run active, so an abort in that gap is lost. A replaced run (`RunToken.replaced`) can end
+  it marks a run active, so an abort in that gap is lost. An extension's `ctx.abort()` does not reach the
+  token: `agent_settled.aborted` stops the switch or marks the continuation cancelled (the last stop
+  reason misses an abort during a retry wait or at `agent_end`). A replaced run (`RunToken.replaced`) can end
   after its replacement, so it does not write the shared `session_export.jsonl`; a cancelled one does.
   pi 1.9.1 facts this needs (`tests/agent-runner-session-fallback.test.ts` runs the real SDK, re-check
   on a bump): `transformMessages` drops errored assistant messages; requests use the base URL of the

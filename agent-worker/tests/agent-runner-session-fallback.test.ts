@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { AgentRunner } from "../src/agent-runner.js";
+import { AgentRunner, type ExecuteParams } from "../src/agent-runner.js";
 import { primaryBreaker } from "../src/llm-fallback.js";
 import type { LLMSettings } from "../src/types.js";
 
@@ -30,6 +30,15 @@ const primary: LLMSettings = {
   base_url: "https://primary.test/v1",
   thinking_level: "off",
   temperature: 0.1,
+};
+
+const customBackup: LLMSettings = {
+  provider: "custom",
+  name: "Backup",
+  model: "backup-model",
+  api_key: "backup-key",
+  base_url: "https://backup.test/v1",
+  thinking_level: "off",
 };
 
 function sse(events: unknown[]): Response {
@@ -75,10 +84,14 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
 
   /**
    * The primary asks for one bash call that appends to the marker file, then
-   * fails. `answer` serves every other host. `firstTurn` sets the text and the
-   * reported prompt size of the primary's one good turn.
+   * fails with `outage`. `answer` serves every other host. `firstTurn` sets the
+   * text and the reported prompt size of the primary's one good turn.
    */
-  function stubProviders(answer: (request: Request) => Response | Promise<Response>, firstTurn: { content?: string; promptTokens?: number } = {}) {
+  function stubProviders(
+    answer: (request: Request) => Response | Promise<Response>,
+    firstTurn: { content?: string; promptTokens?: number } = {},
+    outage = OUTAGE,
+  ) {
     vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
       const raw = await request.text();
@@ -90,7 +103,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
       }
       requests.push({ url: request.url, authorization: request.headers.get("authorization"), body });
       if (!request.url.startsWith("https://primary.test/")) return answer(request);
-      if (requests.length > 1) return Response.json({ error: { message: OUTAGE } }, { status: 400 });
+      if (requests.length > 1) return Response.json({ error: { message: outage } }, { status: 400 });
       return completion(
         {
           role: "assistant",
@@ -108,10 +121,21 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     });
   }
 
+  /** An operator extension that hands its context to `handler` on every `event`. */
+  function installExtension(event: "agent_start" | "agent_end", handler: (ctx: { abort(): void }) => void) {
+    vi.stubGlobal("akmatoriTestHandler", handler);
+    fs.mkdirSync(path.join(root, "agent", "extensions"));
+    fs.writeFileSync(
+      path.join(root, "agent", "extensions", "hook.js"),
+      `export default (pi) => pi.on("${event}", (_event, ctx) => { globalThis.akmatoriTestHandler(ctx); });`,
+    );
+  }
+
   function execute(
     fallback: LLMSettings,
     runner = new AgentRunner({ mcpGatewayUrl: "http://gateway.test" }),
     llmSettings = primary,
+    onEvent?: ExecuteParams["onEvent"],
   ) {
     return runner.execute({
       incidentId: "inc-125",
@@ -120,6 +144,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
       fallbackLlmSettings: fallback,
       workDir,
       onOutput: () => {},
+      onEvent,
     });
   }
 
@@ -161,12 +186,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
   it.each(["the runner", "an extension"])("reports a run that %s aborts before the fallback's first token as cancelled", async (by) => {
     // ctx.abort() stops the session without going through runner.cancel().
     let extensionAbort!: () => void;
-    vi.stubGlobal("akmatoriTestAgentStart", (ctx: { abort(): void }) => (extensionAbort = () => ctx.abort()));
-    fs.mkdirSync(path.join(root, "agent", "extensions"));
-    fs.writeFileSync(
-      path.join(root, "agent", "extensions", "abort.js"),
-      `export default (pi) => pi.on("agent_start", (_event, ctx) => { globalThis.akmatoriTestAgentStart(ctx); });`,
-    );
+    installExtension("agent_start", (ctx) => (extensionAbort = () => ctx.abort()));
     let started!: () => void;
     const inRequest = new Promise<void>((resolve) => (started = resolve));
     stubProviders(
@@ -178,17 +198,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
       { content: "The root cause is" },
     );
     const runner = new AgentRunner({ mcpGatewayUrl: "http://gateway.test" });
-    const run = execute(
-      {
-        provider: "custom",
-        name: "Backup",
-        model: "backup-model",
-        api_key: "backup-key",
-        base_url: "https://backup.test/v1",
-        thinking_level: "off",
-      },
-      runner,
-    );
+    const run = execute(customBackup, runner);
     await inRequest;
     if (by === "the runner") await runner.cancel("inc-125");
     else extensionAbort();
@@ -201,15 +211,44 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     expect(runner.hasActiveSession("inc-125")).toBe(false);
   });
 
+  it("does not continue a run that an extension aborts while the primary waits to retry", async () => {
+    let extensionAbort!: () => void;
+    installExtension("agent_start", (ctx) => (extensionAbort = () => ctx.abort()));
+    // On pi's retry list, unlike OUTAGE.
+    stubProviders(
+      () => completion({ role: "assistant", content: "Service restarted." }, "stop"),
+      {},
+      "503 Service Unavailable",
+    );
+    let retries = 0;
+    const result = await execute(customBackup, undefined, primary, (event) => {
+      if (event.type !== "auto_retry_start") return;
+      retries++;
+      queueMicrotask(extensionAbort); // pi starts the wait right after this event
+    });
+
+    expect(retries).toBe(1);
+    expect(result.error).toContain("503 Service Unavailable");
+    expect(result.llm_model).toBe("primary-model");
+    expect(result.llm_fallback_from).toBeUndefined();
+    expect(requests.map((r) => new URL(r.url).host)).toEqual(["primary.test", "primary.test"]);
+    expect(fs.readFileSync(marker, "utf8")).toBe("ran\n");
+  });
+
+  it("reports a run that an extension aborts after the fallback's last message as cancelled", async () => {
+    installExtension("agent_end", (ctx) => {
+      if (requests.some((r) => r.url.startsWith("https://backup.test/"))) ctx.abort();
+    });
+    stubProviders(() => completion({ role: "assistant", content: "Service restarted." }, "stop"));
+    const result = await execute(customBackup);
+
+    expect(result.error).toBe("Execution cancelled");
+    expect(result.llm_model).toBe("backup-model");
+    expect(requests).toHaveLength(3);
+    expect(fs.readFileSync(marker, "utf8")).toBe("ran\n");
+  });
+
   it.each(["cancelled", "disposed", "replaced", "replaced without a fallback"])("sends nothing to the fallback when the run is %s during prompt preflight", async (how) => {
-    const backup: LLMSettings = {
-      provider: "custom",
-      name: "Backup",
-      model: "backup-model",
-      api_key: "backup-key",
-      base_url: "https://backup.test/v1",
-      thinking_level: "off",
-    };
     // An operator extension whose input handler holds the continue prompt.
     fs.mkdirSync(path.join(root, "agent", "extensions"));
     fs.writeFileSync(
@@ -231,7 +270,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     stubProviders(() => completion({ role: "assistant", content: "Service restarted." }, "stop"));
 
     const runner = new AgentRunner({ mcpGatewayUrl: "http://gateway.test" });
-    const run = execute(backup, runner);
+    const run = execute(customBackup, runner);
     await inPreflight;
     if (how === "cancelled") {
       await runner.cancel("inc-125");
@@ -241,8 +280,8 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
       const replacement = await runner.execute({
         incidentId: "inc-125",
         task: "Newer task",
-        llmSettings: { ...backup, base_url: "https://replacement.test/v1" },
-        fallbackLlmSettings: how === "replaced" ? backup : undefined,
+        llmSettings: { ...customBackup, base_url: "https://replacement.test/v1" },
+        fallbackLlmSettings: how === "replaced" ? customBackup : undefined,
         workDir,
         onOutput: () => {},
       });
