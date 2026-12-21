@@ -2136,22 +2136,27 @@ func migrateBackfillAlerts(db *gorm.DB) error {
 // migrateResolveMergedBackfillAlerts resolves the firing alert rows that
 // migrateBackfillAlerts added to merged incidents on every start before it
 // skipped them. Such a row holds the uniq_firing_alert slot of a real alert, so
-// the next fire of that alert could not be stored. Only rows whose event is a
-// backfill event are touched: a real alert can land on a merged incident when
-// the redirect to the survivor fails. Idempotent.
+// the next fire of that alert could not be stored. A real alert can land on a
+// merged incident too (the redirect to the survivor can fail), so only rows
+// with the backfill's signature are touched: it copies created_at and fired_at
+// from the incident, while a real alert row is created after its incident.
+// Idempotent.
 func migrateResolveMergedBackfillAlerts(db *gorm.DB) error {
 	db = db.Session(&gorm.Session{NewDB: true})
-	if !db.Migrator().HasTable("alerts") || !db.Migrator().HasTable("events") {
+	if !db.Migrator().HasTable("alerts") {
 		return nil
 	}
 	res := db.Exec(`
-		UPDATE alerts SET status = 'resolved', resolved_at = (
+		UPDATE alerts SET status = 'resolved', resolved_by = ?, resolved_at = (
 			SELECT COALESCE(i.completed_at, i.started_at) FROM incidents i WHERE i.uuid = alerts.incident_uuid
 		)
 		WHERE status = 'firing'
-		  AND EXISTS (SELECT 1 FROM incidents i WHERE i.uuid = alerts.incident_uuid AND i.status = 'merged')
-		  AND EXISTS (SELECT 1 FROM events e WHERE e.uuid = alerts.event_uuid AND e.classification = ?)`,
-		EventClassificationBackfill)
+		  AND EXISTS (
+			SELECT 1 FROM incidents i WHERE i.uuid = alerts.incident_uuid
+			  AND (i.status = 'merged' OR COALESCE(i.merged_into_uuid, '') <> '')
+			  AND i.created_at = alerts.created_at AND i.started_at = alerts.fired_at
+		  )`,
+		AlertResolvedByMigration)
 	if res.Error != nil {
 		return fmt.Errorf("migrateResolveMergedBackfillAlerts: %w", res.Error)
 	}

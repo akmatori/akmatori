@@ -156,7 +156,8 @@ and merges the newer incident into the earlier survivor on a confident match.
   `uniq_firing_alert` is global), extend survivor `monitor_until`, set merged row `status=merged` +
   `merged_into_uuid`; merged incidents drop out of all candidate pools
 - a merged incident has no `alerts` rows: startup migrations must skip it (`migrateBackfillAlerts`),
-  or the false firing row holds a `uniq_firing_alert` slot and the next real alert is not investigated
+  or the false firing row holds a `uniq_firing_alert` slot and the next real alert is not investigated.
+  `migrateResolveMergedBackfillAlerts` retires old false rows (`resolved_by=migration`)
 - Slack: best-effort note only in the merged incident's thread; failure never rolls back the merge
 - `LinkAlertToIncident` follows `merged_into_uuid` (bounded hops, each row locked) so a correlator
   verdict targeting a just-merged incident attaches to the survivor
