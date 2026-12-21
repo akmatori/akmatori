@@ -78,7 +78,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
    * fails. `answer` serves every other host. `firstTurn` sets the text and the
    * reported prompt size of the primary's one good turn.
    */
-  function stubProviders(answer: () => Response, firstTurn: { content?: string; promptTokens?: number } = {}) {
+  function stubProviders(answer: (request: Request) => Response | Promise<Response>, firstTurn: { content?: string; promptTokens?: number } = {}) {
     vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
       const request = new Request(input, init);
       const raw = await request.text();
@@ -89,7 +89,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
         body = raw; // compressed Codex body
       }
       requests.push({ url: request.url, authorization: request.headers.get("authorization"), body });
-      if (!request.url.startsWith("https://primary.test/")) return answer();
+      if (!request.url.startsWith("https://primary.test/")) return answer(request);
       if (requests.length > 1) return Response.json({ error: { message: OUTAGE } }, { status: 400 });
       return completion(
         {
@@ -158,7 +158,41 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     expect(JSON.stringify(messages)).not.toContain("EHOSTUNREACH");
   });
 
-  it.each(["cancelled", "replaced", "replaced without a fallback"])("sends nothing to the fallback when the run is %s during prompt preflight", async (how) => {
+  it("reports a run cancelled while it waits for the fallback's first token as cancelled", async () => {
+    let started!: () => void;
+    const inRequest = new Promise<void>((resolve) => (started = resolve));
+    stubProviders(
+      (request) =>
+        new Promise<Response>((_resolve, reject) => {
+          request.signal.addEventListener("abort", () => reject(request.signal.reason));
+          started();
+        }),
+      { content: "The root cause is" },
+    );
+    const runner = new AgentRunner({ mcpGatewayUrl: "http://gateway.test" });
+    const run = execute(
+      {
+        provider: "custom",
+        name: "Backup",
+        model: "backup-model",
+        api_key: "backup-key",
+        base_url: "https://backup.test/v1",
+        thinking_level: "off",
+      },
+      runner,
+    );
+    await inRequest;
+    await runner.cancel("inc-125");
+    const result = await run;
+
+    expect(result.error).toBe("Execution cancelled");
+    expect(result.llm_model).toBe("backup-model");
+    expect(requests.filter((r) => r.url.startsWith("https://backup.test/"))).toHaveLength(1);
+    expect(fs.readFileSync(marker, "utf8")).toBe("ran\n");
+    expect(runner.hasActiveSession("inc-125")).toBe(false);
+  });
+
+  it.each(["cancelled", "disposed", "replaced", "replaced without a fallback"])("sends nothing to the fallback when the run is %s during prompt preflight", async (how) => {
     const backup: LLMSettings = {
       provider: "custom",
       name: "Backup",
@@ -192,6 +226,8 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     await inPreflight;
     if (how === "cancelled") {
       await runner.cancel("inc-125");
+    } else if (how === "disposed") {
+      await runner.dispose();
     } else {
       const replacement = await runner.execute({
         incidentId: "inc-125",
@@ -209,7 +245,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     expect(result.error).toBe("Execution cancelled");
     // Both runs share the work directory: the export belongs to the newest run.
     const exported = fs.readFileSync(path.join(workDir, "session_export.jsonl"), "utf8");
-    if (how === "cancelled") {
+    if (how === "cancelled" || how === "disposed") {
       expect(exported).toContain("Restart the service");
     } else {
       expect(exported).toContain("Newer task");

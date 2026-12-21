@@ -1266,7 +1266,6 @@ export class AgentRunner {
     let sideEffectToolCalls = 0;
     // Set once the fallback model took over this session.
     let fallbackUsed: LLMUsedInfo | undefined;
-    let continuationStopped = false;
     const owned = () => ownerCheck?.() ?? true;
     // A replaced run can end after its replacement, and both write to the same
     // file. A run that was only cancelled still exports.
@@ -1283,7 +1282,6 @@ export class AgentRunner {
         (event.type === "agent_start" || event.type === "compaction_start") &&
         !owned()
       ) {
-        continuationStopped = true;
         session.abort().catch(() => {}); // not awaited: it waits for this run to end
       }
 
@@ -1365,6 +1363,10 @@ export class AgentRunner {
         }
       }
 
+      // An abort ends the continuation with an "aborted" message, which clears
+      // lastErrorMessage: without this the cancelled run would be a success.
+      const continuationCancelled = fallbackUsed !== undefined && !owned();
+
       const sessionExportPath = exportSession();
 
       // Use SDK's getLastAssistantText() for a clean final response.
@@ -1380,7 +1382,7 @@ export class AgentRunner {
         full_log: fullLog,
         // Propagate API-level errors (quota, auth, model not found) even when
         // partial response text was collected from earlier turns.
-        error: lastErrorMessage || (continuationStopped ? "Execution cancelled" : undefined),
+        error: lastErrorMessage || (continuationCancelled ? "Execution cancelled" : undefined),
         tokens_used: usageTotals.totalTokens,
         execution_time_ms: Date.now() - startTime,
         ...usageResultFields(usageTotals),
@@ -1473,6 +1475,9 @@ export class AgentRunner {
    * Clean up all active sessions.
    */
   async dispose(): Promise<void> {
+    // First, before any await: session.abort() does nothing on a session that
+    // is idle between the primary and the fallback, so only the token stops it.
+    for (const token of this.runTokens.values()) token.cancelled = true;
     for (const [id, session] of this.activeSessions) {
       try {
         await session.abort();

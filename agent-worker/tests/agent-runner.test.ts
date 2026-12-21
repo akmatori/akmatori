@@ -2398,6 +2398,26 @@ describe("AgentRunner fallback LLM", () => {
     expect(runner.hasActiveSession("inc-001")).toBe(false);
   });
 
+  it("does not continue a run when the runner is disposed during the switch", async () => {
+    let releaseAbort!: () => void;
+    let disposing: Promise<void> | undefined;
+    mockSession.prompt.mockImplementationOnce(failingAfterTool("500 status code (no body)"));
+    mockSession.setModel.mockImplementationOnce(async () => {
+      // dispose() still waits for a session to unwind while this run goes on.
+      mockSession.abort.mockImplementationOnce(() => new Promise<void>((resolve) => (releaseAbort = resolve)));
+      disposing = runner.dispose();
+    });
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    releaseAbort();
+    await disposing;
+    expect(mockSession.prompt).toHaveBeenCalledTimes(1);
+    expect(createAgentSessionCalls).toHaveLength(1);
+    expect(result.error).toBe("500 status code (no body)");
+    expect(result.llm_fallback_from).toBeUndefined();
+  });
+
   it("aborts the compaction before the continue prompt when the run was cancelled in preflight", async () => {
     mockSession.prompt
       .mockImplementationOnce(failingAfterTool("500 status code (no body)"))
