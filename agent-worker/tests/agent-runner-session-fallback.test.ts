@@ -154,7 +154,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     expect(JSON.stringify(messages)).not.toContain("EHOSTUNREACH");
   });
 
-  it.each(["cancelled", "replaced"])("sends nothing to the fallback when the run is %s during prompt preflight", async (how) => {
+  it.each(["cancelled", "replaced", "replaced without a fallback"])("sends nothing to the fallback when the run is %s during prompt preflight", async (how) => {
     const backup: LLMSettings = {
       provider: "custom",
       name: "Backup",
@@ -193,7 +193,7 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
         incidentId: "inc-125",
         task: "Newer task",
         llmSettings: { ...backup, base_url: "https://replacement.test/v1" },
-        fallbackLlmSettings: backup,
+        fallbackLlmSettings: how === "replaced" ? backup : undefined,
         workDir,
         onOutput: () => {},
       });
@@ -203,6 +203,15 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     const result = await run;
 
     expect(result.error).toBe("Execution cancelled");
+    // Both runs share the work directory: the export belongs to the newest run.
+    const exported = fs.readFileSync(path.join(workDir, "session_export.jsonl"), "utf8");
+    if (how === "cancelled") {
+      expect(exported).toContain("Restart the service");
+    } else {
+      expect(exported).toContain("Newer task");
+      expect(exported).toContain("Service restarted.");
+      expect(exported).not.toContain("Restart the service");
+    }
     expect(requests.filter((r) => r.url.startsWith("https://backup.test/"))).toEqual([]);
     expect(fs.readFileSync(marker, "utf8")).toBe("ran\n");
     expect(runner.hasActiveSession("inc-125")).toBe(false);

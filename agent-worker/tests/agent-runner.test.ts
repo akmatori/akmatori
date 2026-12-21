@@ -2314,6 +2314,37 @@ describe("AgentRunner fallback LLM", () => {
     expect(primaryBreaker.failures(llmKey(primary))).toBe(1);
   });
 
+  it("does not report the primary's partial text as the answer of an empty fallback turn", async () => {
+    mockSession.prompt
+      .mockImplementationOnce(async () => {
+        mockSession._emitEvent({
+          type: "message_update",
+          message: {},
+          assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "The root cause is", partial: {} },
+        });
+        await failingAfterTool("500 status code (no body)")();
+      })
+      .mockImplementationOnce(async () => {
+        const message = {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "thinking", thinking: "Nothing to add." }],
+          usage: { totalTokens: 50 },
+        };
+        mockSession.messages.push(message);
+        mockSession._emitEvent({ type: "turn_end", message, toolResults: [] });
+      });
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.llm_model).toBe("openai/gpt-5.5");
+    expect(result.response).toBe("");
+    // The log and the totals still cover both parts of the run.
+    expect(result.full_log).toContain("The root cause is");
+    expect(result.tokens_used).toBe(150);
+  });
+
   it("does not continue after a side-effect tool when no fallback is set", async () => {
     mockSession.prompt.mockImplementationOnce(failingAfterTool("500 status code (no body)"));
     const result = await runner.execute(makeExecuteParams({ llmSettings: primary }));

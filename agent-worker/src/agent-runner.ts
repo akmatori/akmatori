@@ -44,6 +44,8 @@ import {
 /** Flags a fallback-enabled run as cancelled or replaced. */
 interface RunToken {
   cancelled: boolean;
+  /** A newer run was launched for the scope; it owns the shared workDir files. */
+  replaced: boolean;
 }
 
 /** Lets the primary attempt's session continue on the fallback LLM. */
@@ -51,6 +53,8 @@ interface SessionFallback {
   settings: LLMSettings;
   /** Called when the primary's error is final, before the switch. */
   onPrimaryFailure: () => void;
+  /** True once a newer run was launched for the same scope. */
+  isReplaced: () => boolean;
 }
 
 /** One attempt of a run. Only the primary attempt gets a sessionFallback. */
@@ -857,6 +861,11 @@ export class AgentRunner {
   ): Promise<ExecuteResult> {
     const primary = params.llmSettings;
     const fallback = params.fallbackLlmSettings;
+    const previous = this.runTokens.get(params.incidentId);
+    if (previous) {
+      previous.cancelled = true;
+      previous.replaced = true;
+    }
     if (!fallback) {
       return withUsed(await run(params), usedInfo(primary));
     }
@@ -864,9 +873,7 @@ export class AgentRunner {
     // between the primary session ending and the fallback session
     // registering: hasActiveSession() stays true, so a replacement launch or
     // cancel_incident reaches cancel(), which flags the token.
-    const token: RunToken = { cancelled: false };
-    const previous = this.runTokens.get(params.incidentId);
-    if (previous) previous.cancelled = true;
+    const token: RunToken = { cancelled: false, replaced: false };
     this.runTokens.set(params.incidentId, token);
     try {
       return await this.attemptWithFallback(params, run, primary, fallback, token);
@@ -910,6 +917,7 @@ export class AgentRunner {
       first = await run(params, ownerCheck, {
         settings: fallback,
         onPrimaryFailure: recordPrimaryFailure,
+        isReplaced: () => token.replaced,
       });
     } catch (err) {
       // A Codex config without a usable token throws before its session
@@ -1259,6 +1267,10 @@ export class AgentRunner {
     let fallbackUsed: LLMUsedInfo | undefined;
     let continuationStopped = false;
     const owned = () => ownerCheck?.() ?? true;
+    // A replaced run can end after its replacement, and both write to the same
+    // file. A run that was only cancelled still exports.
+    const exportSession = () =>
+      sessionFallback?.isReplaced() ? undefined : this.exportSession(sessionManager, params.workDir);
     const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
       params.onEvent?.(event);
 
@@ -1346,11 +1358,13 @@ export class AgentRunner {
           params.onOutput(`\n⚠️ ${notice}\n`);
           fullLog += `\n⚠️ ${notice}\n`;
           fallbackUsed = usedInfo(fallback, params.llmSettings, reason);
+          // The primary's partial text is not the fallback's answer.
+          responseText = "";
           await session.prompt(CONTINUE_PROMPT);
         }
       }
 
-      const sessionExportPath = this.exportSession(sessionManager, params.workDir);
+      const sessionExportPath = exportSession();
 
       // Use SDK's getLastAssistantText() for a clean final response.
       // The accumulated responseText includes text from ALL turns (e.g.
@@ -1375,7 +1389,7 @@ export class AgentRunner {
         ...fallbackUsed,
       };
     } catch (err) {
-      const sessionExportPath = this.exportSession(sessionManager, params.workDir);
+      const sessionExportPath = exportSession();
 
       return {
         session_id: session.sessionId,
