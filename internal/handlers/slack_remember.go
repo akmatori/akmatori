@@ -45,10 +45,9 @@ func rememberCommand(text, botUserID string) (string, bool) {
 
 // captureRemember stores a remember command as an operator feedback memory
 // on the thread's work (incident or request scope; none when the thread is
-// unknown) and acknowledges it: the 👍 reaction, plus a short text when the
-// bot was mentioned. It returns the saved memory, nil when nothing was
-// stored.
-func (h *SlackHandler) captureRemember(channel, threadTS, messageTS, body string, mentioned bool) *database.Memory {
+// unknown). It posts a short text confirmation only when the bot was
+// mentioned. It returns the saved memory, nil when nothing was stored.
+func (h *SlackHandler) captureRemember(channel, threadTS, body string, mentioned bool) *database.Memory {
 	if h.memoryManager == nil {
 		return nil
 	}
@@ -64,7 +63,6 @@ func (h *SlackHandler) captureRemember(channel, threadTS, messageTS, body string
 		return nil
 	}
 	slog.Info("stored a remember command as memory", "scope", scope, "name", mem.Name)
-	h.reactFeedback(channel, messageTS)
 	if mentioned {
 		h.postFeedbackTextAck(channel, threadTS, mem.Name)
 	}

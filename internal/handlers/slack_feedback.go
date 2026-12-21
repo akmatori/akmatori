@@ -12,17 +12,12 @@ import (
 	"github.com/slack-go/slack"
 )
 
-// feedbackReaction is the emoji name we attach to messages that the
-// classifier accepted as feedback. "+1" renders as 👍 in Slack.
-const feedbackReaction = "+1"
-
-// feedbackAcker abstracts the Slack-side acknowledgment calls used after a
+// feedbackAcker abstracts the Slack-side acknowledgment call used after a
 // confident feedback verdict. It mirrors the runMentionContinuation seam: a
 // default adapter is wired only when a real *slack.Client is present, and
 // tests substitute a fake so ack behaviour can be asserted without a live
 // client.
 type feedbackAcker interface {
-	AddReaction(name string, item slack.ItemRef) error
 	PostThreadText(channel, threadTS, text string) error
 }
 
@@ -32,10 +27,6 @@ type slackFeedbackAcker struct {
 	client *slack.Client
 }
 
-func (a slackFeedbackAcker) AddReaction(name string, item slack.ItemRef) error {
-	return a.client.AddReaction(name, item)
-}
-
 func (a slackFeedbackAcker) PostThreadText(channel, threadTS, text string) error {
 	_, _, err := a.client.PostMessage(channel, slack.MsgOptionText(text, false), slack.MsgOptionTS(threadTS))
 	return err
@@ -43,20 +34,19 @@ func (a slackFeedbackAcker) PostThreadText(channel, threadTS, text string) error
 
 // maybeCaptureSlackFeedback runs the LLM-backed classifier against a single
 // non-mention thread reply on an incident thread. When the classifier is
-// confident the reply is operator feedback, it persists a Memory and
-// acknowledges with the 👍 reaction only — Akmatori must not post text into a
-// thread unless explicitly @mentioned. Stays silent on negatives so we don't
-// spam non-feedback chatter.
+// confident the reply is operator feedback, it persists a Memory. It never
+// acknowledges in Slack: no reaction, and no text, because Akmatori must not
+// post into a thread unless explicitly @mentioned.
 //
 // All branches are intentionally fire-and-forget — Slack's Socket Mode
 // handler thread cannot afford to block on an LLM round-trip.
-func (h *SlackHandler) maybeCaptureSlackFeedback(channel, threadTS, messageTS, text, user string) {
+func (h *SlackHandler) maybeCaptureSlackFeedback(channel, threadTS, text, user string) {
 	if user == h.botUserID {
 		return
 	}
 	// A remember command is stored as is: no classifier, no LLM.
 	if body, ok := rememberCommand(text, h.botUserID); ok {
-		h.captureRemember(channel, threadTS, messageTS, body, false)
+		h.captureRemember(channel, threadTS, body, false)
 		return
 	}
 	verdict, incident, err := h.classifyThreadReplyForFeedback(threadTS, text)
@@ -68,12 +58,7 @@ func (h *SlackHandler) maybeCaptureSlackFeedback(channel, threadTS, messageTS, t
 		// noisy logging is not.
 		return
 	}
-	// Non-mention path: persist + emoji reaction only. Akmatori must not post
-	// text into a thread unless it was explicitly @mentioned, so there is no
-	// text ack here.
-	if mem := h.persistFeedback(threadTS, text, verdict, incident); mem != nil {
-		h.reactFeedback(channel, messageTS)
-	}
+	h.persistFeedback(threadTS, text, verdict, incident)
 }
 
 // classifyThreadReplyForFeedback resolves a thread reply to an incident and
@@ -130,18 +115,6 @@ func (h *SlackHandler) persistFeedback(threadTS, originalText string, verdict se
 	}
 	slog.Info("captured slack feedback as memory", "scope", incident.ScopeUUID, "name", mem.Name, "confidence", verdict.Confidence)
 	return mem
-}
-
-// reactFeedback attaches the 👍 reaction to the operator's message. Best-effort
-// and routed through the feedbackAcker seam: a nil acker (no live client) skips
-// silently, and a failed reaction must never roll back the persisted memory.
-func (h *SlackHandler) reactFeedback(channel, messageTS string) {
-	if h.feedbackAcker == nil {
-		return
-	}
-	if err := h.feedbackAcker.AddReaction(feedbackReaction, slack.ItemRef{Channel: channel, Timestamp: messageTS}); err != nil {
-		slog.Debug("feedback reaction failed", "err", err)
-	}
 }
 
 // postFeedbackTextAck posts the short threaded confirmation. Only the @mention
