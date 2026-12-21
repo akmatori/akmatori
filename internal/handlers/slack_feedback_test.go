@@ -213,7 +213,7 @@ func TestLookupSlackThread_NoMatch(t *testing.T) {
 
 // TestMaybeCaptureSlackFeedback_PersistsConfidentFeedback exercises the full
 // integration with mock dependencies. We don't drive a real slack.Client —
-// the handler tolerates a nil client (skipping the reaction/post calls).
+// the handler tolerates a nil client (skipping the post call).
 func TestMaybeCaptureSlackFeedback_PersistsConfidentFeedback(t *testing.T) {
 	mock := newMockMemoryService()
 	caller := &fakeOneShotLLMCallerH{response: `{"is_feedback": true, "summary": "data dir is /mnt/data", "confidence": 0.92}`}
@@ -241,7 +241,7 @@ func TestMaybeCaptureSlackFeedback_PersistsConfidentFeedback(t *testing.T) {
 		botUserID:          "BOT",
 	}
 
-	h.maybeCaptureSlackFeedback("C", "TX", "M-1", "the postgres data dir is /mnt/data not /var/lib/postgresql", "U")
+	h.maybeCaptureSlackFeedback("C", "TX", "the postgres data dir is /mnt/data not /var/lib/postgresql", "U")
 
 	if mock.lastUpserted == nil {
 		t.Fatalf("expected memory upserted")
@@ -275,7 +275,7 @@ func TestMaybeCaptureSlackFeedback_NotConfidentDoesNothing(t *testing.T) {
 		feedbackClassifier: classifier,
 	}
 
-	h.maybeCaptureSlackFeedback("C", "T", "M", "any update?", "U")
+	h.maybeCaptureSlackFeedback("C", "T", "any update?", "U")
 
 	if mock.lastUpserted != nil {
 		t.Errorf("expected NO memory written for non-feedback, got %+v", mock.lastUpserted)
@@ -285,12 +285,12 @@ func TestMaybeCaptureSlackFeedback_NotConfidentDoesNothing(t *testing.T) {
 func TestMaybeCaptureSlackFeedback_MissingDepsIsNoOp(t *testing.T) {
 	// No classifier wired — should not panic, should not call DB.
 	h := &SlackHandler{}
-	h.maybeCaptureSlackFeedback("C", "T", "M", "anything", "U")
+	h.maybeCaptureSlackFeedback("C", "T", "anything", "U")
 
 	// Memory manager nil should also short-circuit.
 	mock := newMockMemoryService()
 	h2 := &SlackHandler{memoryManager: mock} // classifier nil
-	h2.maybeCaptureSlackFeedback("C", "T", "M", "anything", "U")
+	h2.maybeCaptureSlackFeedback("C", "T", "anything", "U")
 	if mock.lastUpserted != nil {
 		t.Error("nil classifier should skip memory write")
 	}
@@ -307,7 +307,7 @@ func TestMaybeCaptureSlackFeedback_BotMessageSkipped(t *testing.T) {
 	}
 
 	// User == botUserID — should bail before classifying.
-	h.maybeCaptureSlackFeedback("C", "T", "M", "anything", "BOT")
+	h.maybeCaptureSlackFeedback("C", "T", "anything", "BOT")
 
 	if caller.calls != 0 {
 		t.Errorf("expected 0 LLM calls when message is from bot, got %d", caller.calls)
@@ -360,26 +360,15 @@ func (f *fakeOneShotLLMCallerH) setResponse(resp string) {
 	f.response = resp
 }
 
-// fakeFeedbackAcker is a feedbackAcker test double recording reaction and
+// fakeFeedbackAcker is a feedbackAcker test double recording
 // text-post calls so ack behaviour can be asserted without a live
 // *slack.Client. The mutex guards the counters because acks may run on a
 // worker goroutine.
 type fakeFeedbackAcker struct {
 	mu           sync.Mutex
-	reactions    int
 	posts        int
-	lastReaction string
 	lastPostText string
-	reactErr     error
 	postErr      error
-}
-
-func (f *fakeFeedbackAcker) AddReaction(name string, _ slack.ItemRef) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.reactions++
-	f.lastReaction = name
-	return f.reactErr
 }
 
 func (f *fakeFeedbackAcker) PostThreadText(_, _, text string) error {
@@ -390,22 +379,10 @@ func (f *fakeFeedbackAcker) PostThreadText(_, _, text string) error {
 	return f.postErr
 }
 
-func (f *fakeFeedbackAcker) reactionCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.reactions
-}
-
 func (f *fakeFeedbackAcker) postCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.posts
-}
-
-func (f *fakeFeedbackAcker) lastReactionSnap() string {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.lastReaction
 }
 
 func (f *fakeFeedbackAcker) lastPostTextSnap() string {
@@ -489,31 +466,24 @@ func newFeedbackAckFixture(t *testing.T, threadTS string, wireAcker bool) *feedb
 	return &feedbackAckFixture{handler: h, mockMem: mock, caller: caller, acker: acker}
 }
 
-// TestMaybeCaptureSlackFeedback_NonMentionEmojiOnly verifies the core Task-2
-// contract: a confident non-mention feedback reply gets the emoji reaction and
-// a persisted memory, but NO threaded text post.
-func TestMaybeCaptureSlackFeedback_NonMentionEmojiOnly(t *testing.T) {
+// TestMaybeCaptureSlackFeedback_NonMentionSilent verifies that a confident
+// non-mention feedback reply is persisted with no acknowledgment in Slack.
+func TestMaybeCaptureSlackFeedback_NonMentionSilent(t *testing.T) {
 	fx := newFeedbackAckFixture(t, "TX", true)
 
-	fx.handler.maybeCaptureSlackFeedback("C", "TX", "M-1", "the data dir is /mnt/data, not /var/lib", "U")
+	fx.handler.maybeCaptureSlackFeedback("C", "TX", "the data dir is /mnt/data, not /var/lib", "U")
 
 	if fx.mockMem.lastUpserted == nil {
 		t.Fatal("expected memory upserted")
 	}
-	if got := fx.acker.reactionCount(); got != 1 {
-		t.Errorf("reactions = %d, want 1", got)
-	}
 	if got := fx.acker.postCount(); got != 0 {
-		t.Errorf("text posts = %d, want 0 (non-mention must be emoji-only)", got)
-	}
-	if got := fx.acker.lastReactionSnap(); got != feedbackReaction {
-		t.Errorf("reaction = %q, want %q", got, feedbackReaction)
+		t.Errorf("text posts = %d, want 0 (non-mention must be silent)", got)
 	}
 }
 
-// TestRouteBotMentionThreadReply_FeedbackEmojiAndText verifies the mention path
-// keeps emoji + text ack on a confident feedback verdict.
-func TestRouteBotMentionThreadReply_FeedbackEmojiAndText(t *testing.T) {
+// TestRouteBotMentionThreadReply_FeedbackTextAck verifies the mention path
+// posts a text ack on a confident feedback verdict.
+func TestRouteBotMentionThreadReply_FeedbackTextAck(t *testing.T) {
 	fx := newFeedbackAckFixture(t, "TX", true)
 
 	fx.handler.routeBotMentionThreadReply("C", "TX", "M-1", "<@BOT> the data dir is /mnt/data, not /var/lib", "U")
@@ -526,9 +496,6 @@ func TestRouteBotMentionThreadReply_FeedbackEmojiAndText(t *testing.T) {
 		return fx.acker.postCount() == 1
 	}, "mention feedback should post a text ack")
 
-	if got := fx.acker.reactionCount(); got != 1 {
-		t.Errorf("reactions = %d, want 1", got)
-	}
 	// The text ack must reference the persisted memory's name verbatim.
 	if got, want := fx.acker.lastPostTextSnap(), fx.mockMem.lastUpsertedSnap().Name; !strings.Contains(got, want) {
 		t.Errorf("post text %q should contain memory name %q", got, want)
@@ -537,60 +504,34 @@ func TestRouteBotMentionThreadReply_FeedbackEmojiAndText(t *testing.T) {
 
 // TestMaybeCaptureSlackFeedback_NilAckerPersistsWithoutAck verifies graceful
 // degradation: a nil feedbackAcker still persists the memory and never panics,
-// posting/reacting nothing.
+// posting nothing.
 func TestMaybeCaptureSlackFeedback_NilAckerPersistsWithoutAck(t *testing.T) {
 	fx := newFeedbackAckFixture(t, "TX", false) // acker NOT wired
 	if fx.handler.feedbackAcker != nil {
 		t.Fatal("precondition: feedbackAcker should be nil")
 	}
 
-	fx.handler.maybeCaptureSlackFeedback("C", "TX", "M-1", "the data dir is /mnt/data", "U")
+	fx.handler.maybeCaptureSlackFeedback("C", "TX", "the data dir is /mnt/data", "U")
 
 	if fx.mockMem.lastUpserted == nil {
 		t.Fatal("expected memory upserted even with nil acker")
 	}
 	// fx.acker exists but was never wired into the handler — counts must stay 0.
-	if got := fx.acker.reactionCount(); got != 0 {
-		t.Errorf("reactions = %d, want 0 with nil acker", got)
-	}
 	if got := fx.acker.postCount(); got != 0 {
 		t.Errorf("posts = %d, want 0 with nil acker", got)
 	}
 }
 
 // TestMaybeCaptureSlackFeedback_NonFeedbackNoAck verifies a non-feedback verdict
-// touches nothing: no memory, no reaction, no post.
+// touches nothing: no memory, no post.
 func TestMaybeCaptureSlackFeedback_NonFeedbackNoAck(t *testing.T) {
 	fx := newFeedbackAckFixture(t, "TX", true)
 	fx.caller.setResponse(`{"is_feedback": false, "summary": "chat", "confidence": 0.95}`)
 
-	fx.handler.maybeCaptureSlackFeedback("C", "TX", "M-1", "any update?", "U")
+	fx.handler.maybeCaptureSlackFeedback("C", "TX", "any update?", "U")
 
 	if fx.mockMem.lastUpserted != nil {
 		t.Errorf("expected NO memory for non-feedback, got %+v", fx.mockMem.lastUpserted)
-	}
-	if got := fx.acker.reactionCount(); got != 0 {
-		t.Errorf("reactions = %d, want 0", got)
-	}
-	if got := fx.acker.postCount(); got != 0 {
-		t.Errorf("posts = %d, want 0", got)
-	}
-}
-
-// TestMaybeCaptureSlackFeedback_ReactionErrorDoesNotRollBack verifies the
-// best-effort contract on the non-mention path: a failing reaction is swallowed
-// and never rolls back the persisted memory.
-func TestMaybeCaptureSlackFeedback_ReactionErrorDoesNotRollBack(t *testing.T) {
-	fx := newFeedbackAckFixture(t, "TX", true)
-	fx.acker.reactErr = errors.New("slack rate limited")
-
-	fx.handler.maybeCaptureSlackFeedback("C", "TX", "M-1", "the data dir is /mnt/data", "U")
-
-	if fx.mockMem.lastUpserted == nil {
-		t.Fatal("memory must persist even when the reaction call fails")
-	}
-	if got := fx.acker.reactionCount(); got != 1 {
-		t.Errorf("reactions = %d, want 1 (attempted despite error)", got)
 	}
 	if got := fx.acker.postCount(); got != 0 {
 		t.Errorf("posts = %d, want 0", got)
@@ -598,8 +539,7 @@ func TestMaybeCaptureSlackFeedback_ReactionErrorDoesNotRollBack(t *testing.T) {
 }
 
 // TestRouteBotMentionThreadReply_PostErrorDoesNotRollBack verifies the mention
-// path is best-effort and the two acks are independent: a failing text post
-// neither rolls back the memory nor suppresses the reaction.
+// path is best-effort: a failing text post does not roll back the memory.
 func TestRouteBotMentionThreadReply_PostErrorDoesNotRollBack(t *testing.T) {
 	fx := newFeedbackAckFixture(t, "TX", true)
 	fx.acker.postErr = errors.New("slack post failed")
@@ -613,23 +553,17 @@ func TestRouteBotMentionThreadReply_PostErrorDoesNotRollBack(t *testing.T) {
 	if fx.mockMem.lastUpsertedSnap() == nil {
 		t.Fatal("memory must persist even when the text post fails")
 	}
-	if got := fx.acker.reactionCount(); got != 1 {
-		t.Errorf("reactions = %d, want 1 (reaction must still fire when post fails)", got)
-	}
 }
 
 // TestMaybeCaptureSlackFeedback_PersistFailureSkipsAck verifies that when the
-// memory upsert fails, neither ack helper fires (ack is gated on a non-nil
+// memory upsert fails, no ack is posted (ack is gated on a non-nil
 // persisted memory).
 func TestMaybeCaptureSlackFeedback_PersistFailureSkipsAck(t *testing.T) {
 	fx := newFeedbackAckFixture(t, "TX", true)
 	fx.mockMem.upsertErr = errors.New("db down")
 
-	fx.handler.maybeCaptureSlackFeedback("C", "TX", "M-1", "the data dir is /mnt/data", "U")
+	fx.handler.maybeCaptureSlackFeedback("C", "TX", "the data dir is /mnt/data", "U")
 
-	if got := fx.acker.reactionCount(); got != 0 {
-		t.Errorf("reactions = %d, want 0 when persist fails", got)
-	}
 	if got := fx.acker.postCount(); got != 0 {
 		t.Errorf("posts = %d, want 0 when persist fails", got)
 	}
@@ -637,7 +571,7 @@ func TestMaybeCaptureSlackFeedback_PersistFailureSkipsAck(t *testing.T) {
 
 // TestRouteBotMentionThreadReply_NilAckerPersistsWithoutAck verifies the
 // mention path also degrades gracefully with a nil acker: the memory persists,
-// nothing is posted/reacted, and postFeedbackTextAck does not panic.
+// nothing is posted, and postFeedbackTextAck does not panic.
 func TestRouteBotMentionThreadReply_NilAckerPersistsWithoutAck(t *testing.T) {
 	fx := newFeedbackAckFixture(t, "TX", false) // acker NOT wired
 	if fx.handler.feedbackAcker != nil {
@@ -650,9 +584,6 @@ func TestRouteBotMentionThreadReply_NilAckerPersistsWithoutAck(t *testing.T) {
 		return fx.mockMem.lastUpsertedSnap() != nil
 	}, "memory should persist even with a nil acker")
 
-	if got := fx.acker.reactionCount(); got != 0 {
-		t.Errorf("reactions = %d, want 0 with nil acker", got)
-	}
 	if got := fx.acker.postCount(); got != 0 {
 		t.Errorf("posts = %d, want 0 with nil acker", got)
 	}

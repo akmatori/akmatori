@@ -36,8 +36,8 @@ func TestRememberCommand(t *testing.T) {
 }
 
 // TestMaybeCaptureSlackFeedback_RememberCommand: a remember command is
-// stored without the classifier (no LLM needed) and acknowledged with the
-// reaction only on the non-mention path.
+// stored without the classifier (no LLM needed) and acknowledged with
+// a text only on the mention path.
 func TestMaybeCaptureSlackFeedback_RememberCommand(t *testing.T) {
 	mock := newMockMemoryService()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
@@ -54,7 +54,7 @@ func TestMaybeCaptureSlackFeedback_RememberCommand(t *testing.T) {
 	acker := &fakeFeedbackAcker{}
 	h := &SlackHandler{memoryManager: mock, botUserID: "BOT", feedbackAcker: acker} // classifier nil
 
-	h.maybeCaptureSlackFeedback("C", "TX", "M-1", "remember: the postgres data dir is /mnt/data", "U")
+	h.maybeCaptureSlackFeedback("C", "TX", "remember: the postgres data dir is /mnt/data", "U")
 
 	mem := mock.lastUpsertedSnap()
 	if mem == nil {
@@ -69,17 +69,17 @@ func TestMaybeCaptureSlackFeedback_RememberCommand(t *testing.T) {
 	if !strings.Contains(mem.EvidenceNote, "asked to remember") {
 		t.Errorf("note: %q", mem.EvidenceNote)
 	}
-	if acker.reactionCount() != 1 || acker.postCount() != 0 {
-		t.Errorf("acks: reactions=%d texts=%d, want 1/0 on the non-mention path", acker.reactionCount(), acker.postCount())
+	if got := acker.postCount(); got != 0 {
+		t.Errorf("text acks = %d, want 0 on the non-mention path", got)
 	}
 
-	// The mention path also posts the short text ack.
-	h.captureRemember("C", "TX", "M-2", "second fact", true)
-	if acker.reactionCount() != 2 || acker.postCount() != 1 {
-		t.Errorf("mention acks: reactions=%d texts=%d, want 2/1", acker.reactionCount(), acker.postCount())
+	// The mention path posts the short text ack.
+	h.captureRemember("C", "TX", "second fact", true)
+	if got := acker.postCount(); got != 1 {
+		t.Errorf("mention text acks = %d, want 1", got)
 	}
 	// A plain reply without the classifier stores nothing.
-	h.maybeCaptureSlackFeedback("C", "TX", "M-3", "looks resolved now", "U")
+	h.maybeCaptureSlackFeedback("C", "TX", "looks resolved now", "U")
 	if last := mock.lastUpsertedSnap(); last == nil || last.Body != "second fact" {
 		t.Errorf("a plain reply was stored without the classifier: %+v", last)
 	}
