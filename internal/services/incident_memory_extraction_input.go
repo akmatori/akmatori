@@ -383,6 +383,8 @@ func alertResolvedByText(by string) string {
 		return "an operator (manual resolve or close; not observed to recover)"
 	case database.AlertResolvedBySweep:
 		return "a sweep (monitor window or stale close; not observed to recover)"
+	case database.AlertResolvedByMigration:
+		return "a startup migration (a false row, not a real alert)"
 	default:
 		return "unknown"
 	}

@@ -17,7 +17,8 @@ type Alert struct {
 	ResolvedAt        *time.Time  `json:"resolved_at,omitempty"`
 	// ResolvedBy says who resolved the alert, stamped in the same UPDATE as
 	// ResolvedAt: source (the monitoring system sent a resolve), operator
-	// (manual resolve or close) or sweep (monitor or stale close). Empty on
+	// (manual resolve or close), sweep (monitor or stale close) or migration
+	// (a false row retired at startup). Empty on
 	// rows resolved before the column existed: unknown. The post-incident
 	// memory pass reads it: an alert a sweep resolved was not seen to recover.
 	ResolvedBy string `gorm:"size:16" json:"resolved_by,omitempty"`
@@ -126,6 +127,8 @@ const (
 	AlertResolvedBySource   = "source"
 	AlertResolvedByOperator = "operator"
 	AlertResolvedBySweep    = "sweep"
+	// AlertResolvedByMigration marks a false row that a startup migration retired.
+	AlertResolvedByMigration = "migration"
 )
 
 // GetSeverityEmoji returns an emoji for the alert severity
