@@ -1257,8 +1257,22 @@ export class AgentRunner {
     let sideEffectToolCalls = 0;
     // Set once the fallback model took over this session.
     let fallbackUsed: LLMUsedInfo | undefined;
+    let continuationStopped = false;
+    const owned = () => ownerCheck?.() ?? true;
     const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
       params.onEvent?.(event);
+
+      // pi awaits input handlers and auth before it marks a run active, and
+      // session.abort() does nothing until then. A run cancelled or replaced
+      // in that gap stops here: pi emits both events before the request.
+      if (
+        fallbackUsed &&
+        (event.type === "agent_start" || event.type === "compaction_start") &&
+        !owned()
+      ) {
+        continuationStopped = true;
+        session.abort().catch(() => {}); // not awaited: it waits for this run to end
+      }
 
       // Track the last skill the agent consulted: pi-mono skills are invoked
       // by reading <skillsDir>/<name>/SKILL.md with the read tool. Latched on
@@ -1320,7 +1334,6 @@ export class AgentRunner {
         // Checked again after the switch: session.abort() does nothing on an
         // idle session, so only the owner check stops a run that was
         // cancelled or replaced meanwhile.
-        const owned = () => ownerCheck?.() ?? true;
         const switched =
           owned() &&
           (await this.switchSessionModel(params.incidentId, session, modelRuntime, fallback)) &&
@@ -1352,7 +1365,7 @@ export class AgentRunner {
         full_log: fullLog,
         // Propagate API-level errors (quota, auth, model not found) even when
         // partial response text was collected from earlier turns.
-        error: lastErrorMessage || undefined,
+        error: lastErrorMessage || (continuationStopped ? "Execution cancelled" : undefined),
         tokens_used: usageTotals.totalTokens,
         execution_time_ms: Date.now() - startTime,
         ...usageResultFields(usageTotals),

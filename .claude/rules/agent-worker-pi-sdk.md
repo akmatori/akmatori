@@ -164,7 +164,9 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   fallback's sampling hook, a short continue prompt. If the switch fails, the run keeps the primary's
   error (`noReplayNotice`). A `RunToken` keeps `hasActiveSession()` true across both attempts and
   `ownerCheck` stops a fallback session whose bootstrap raced a cancel/replacement; it is checked
-  again right before the continue prompt, because `session.abort()` does nothing on an idle session.
+  again right before the continue prompt, because `session.abort()` does nothing on an idle session,
+  and on the continuation's `agent_start`/`compaction_start`: pi awaits input handlers and auth before
+  it marks a run active, so an abort in that gap is lost.
   pi 1.9.1 facts this needs (`tests/agent-runner-session-fallback.test.ts` runs the real SDK, re-check
   on a bump): `transformMessages` drops errored assistant messages; requests use the base URL of the
   `model` object, not of the registered provider (two `custom` configs share `akmatori-custom`); a

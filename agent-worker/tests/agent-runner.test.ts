@@ -2367,6 +2367,21 @@ describe("AgentRunner fallback LLM", () => {
     expect(runner.hasActiveSession("inc-001")).toBe(false);
   });
 
+  it("aborts the compaction before the continue prompt when the run was cancelled in preflight", async () => {
+    mockSession.prompt
+      .mockImplementationOnce(failingAfterTool("500 status code (no body)"))
+      .mockImplementationOnce(async () => {
+        await runner.cancel("inc-001"); // pi ignores this abort: no active run yet
+        mockSession.abort.mockClear();
+        mockSession._emitEvent({ type: "compaction_start", reason: "threshold" });
+      });
+    const result = await runner.execute(
+      makeExecuteParams({ llmSettings: primary, fallbackLlmSettings: fallback }),
+    );
+    expect(mockSession.abort).toHaveBeenCalledTimes(1);
+    expect(result.error).toBe("500 status code (no body)");
+  });
+
   it("reports the fallback's error when the continued run fails too", async () => {
     mockSession.prompt
       .mockImplementationOnce(failingAfterTool("503 Service Unavailable"))

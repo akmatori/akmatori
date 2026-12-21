@@ -105,8 +105,10 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     });
   }
 
-  function execute(fallback: LLMSettings) {
-    const runner = new AgentRunner({ mcpGatewayUrl: "http://gateway.test" });
+  function execute(
+    fallback: LLMSettings,
+    runner = new AgentRunner({ mcpGatewayUrl: "http://gateway.test" }),
+  ) {
     return runner.execute({
       incidentId: "inc-125",
       task: "Restart the service",
@@ -150,6 +152,60 @@ describe("fallback LLM continues a session on the real pi SDK", () => {
     expect(JSON.stringify(messages[3].content)).toContain("tool-output");
     expect(JSON.stringify(messages[4].content)).toContain("Continue the task");
     expect(JSON.stringify(messages)).not.toContain("EHOSTUNREACH");
+  });
+
+  it.each(["cancelled", "replaced"])("sends nothing to the fallback when the run is %s during prompt preflight", async (how) => {
+    const backup: LLMSettings = {
+      provider: "custom",
+      name: "Backup",
+      model: "backup-model",
+      api_key: "backup-key",
+      base_url: "https://backup.test/v1",
+      thinking_level: "off",
+    };
+    // An operator extension whose input handler holds the continue prompt.
+    fs.mkdirSync(path.join(root, "agent", "extensions"));
+    fs.writeFileSync(
+      path.join(root, "agent", "extensions", "gate.js"),
+      `export default (pi) => pi.on("input", async (event) => {
+        await globalThis.akmatoriTestInputGate(event.text);
+        return { action: "continue" };
+      });`,
+    );
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let entered!: () => void;
+    const inPreflight = new Promise<void>((resolve) => (entered = resolve));
+    vi.stubGlobal("akmatoriTestInputGate", async (text: string) => {
+      if (!text.includes("Continue the task")) return;
+      entered();
+      await released;
+    });
+    stubProviders(() => completion({ role: "assistant", content: "Service restarted." }, "stop"));
+
+    const runner = new AgentRunner({ mcpGatewayUrl: "http://gateway.test" });
+    const run = execute(backup, runner);
+    await inPreflight;
+    if (how === "cancelled") {
+      await runner.cancel("inc-125");
+    } else {
+      const replacement = await runner.execute({
+        incidentId: "inc-125",
+        task: "Newer task",
+        llmSettings: { ...backup, base_url: "https://replacement.test/v1" },
+        fallbackLlmSettings: backup,
+        workDir,
+        onOutput: () => {},
+      });
+      expect(replacement.response).toBe("Service restarted.");
+    }
+    release();
+    const result = await run;
+
+    expect(result.error).toBe("Execution cancelled");
+    expect(requests.filter((r) => r.url.startsWith("https://backup.test/"))).toEqual([]);
+    expect(fs.readFileSync(marker, "utf8")).toBe("ran\n");
+    expect(runner.hasActiveSession("inc-125")).toBe(false);
   });
 
   const codex: LLMSettings = {
