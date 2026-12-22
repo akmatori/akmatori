@@ -311,3 +311,50 @@ func TestLatestRunResponses(t *testing.T) {
 		t.Fatalf("got %v, want only a=second", got)
 	}
 }
+
+func TestCleanText(t *testing.T) {
+	tests := []struct{ name, in, want string }{
+		{"empty", "", ""},
+		{"plain text unchanged", "line 1\n\tline 2 é 🛠️", "line 1\n\tline 2 é 🛠️"},
+		{"nul bytes", "A=1\x00B=2\x00", "A=1\uFFFDB=2\uFFFD"},
+		{"invalid utf-8", "a\xffb", "a\uFFFDb"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := CleanText(tt.in); got != tt.want {
+				t.Errorf("CleanText(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+		})
+	}
+}
+
+// SQLite accepts NUL bytes and PostgreSQL does not, so this checks the stored
+// text, not the write error.
+func TestAgentRunWrites_StoreCleanText(t *testing.T) {
+	setupAgentRunsDB(t)
+	runID := uuid.NewString()
+	if err := BeginAgentRun(DB, &AgentRun{RunID: runID, ScopeUUID: uuid.NewString()}); err != nil {
+		t.Fatalf("BeginAgentRun: %v", err)
+	}
+
+	if err := UpdateAgentRunLog(runID, "log\x00"); err != nil {
+		t.Fatalf("UpdateAgentRunLog: %v", err)
+	}
+	if got := mustGetRun(t, runID).FullLog; got != "log\uFFFD" {
+		t.Errorf("streamed full_log = %q", got)
+	}
+
+	if err := FailAgentRun(runID, "err\x00"); err != nil {
+		t.Fatalf("FailAgentRun: %v", err)
+	}
+	if err := FinishAgentRun(DB, runID, AgentRunResult{FullLog: "full\x00", Response: "answer\xff"}); err != nil {
+		t.Fatalf("FinishAgentRun: %v", err)
+	}
+	run := mustGetRun(t, runID)
+	if run.FullLog != "full\uFFFD" || run.Response != "answer\uFFFD" || run.ErrorMessage != "err\uFFFD" {
+		t.Errorf("stored full_log = %q, response = %q, error_message = %q", run.FullLog, run.Response, run.ErrorMessage)
+	}
+	if run.Status != AgentRunStatusCompleted {
+		t.Errorf("status = %s, want completed", run.Status)
+	}
+}

@@ -820,7 +820,7 @@ func (s *SkillService) BeginRun(start RunStart) (string, error) {
 
 // UpdateRunLog replaces a run's streamed log (progress while it runs).
 func (s *SkillService) UpdateRunLog(runID, fullLog string) error {
-	if err := s.db.Model(&database.AgentRun{}).Where("run_id = ?", runID).Update("full_log", fullLog).Error; err != nil {
+	if err := s.db.Model(&database.AgentRun{}).Where("run_id = ?", runID).Update("full_log", database.CleanText(fullLog)).Error; err != nil {
 		return fmt.Errorf("failed to update run log: %w", err)
 	}
 	return nil

@@ -1,6 +1,7 @@
 package database
 
 import (
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -224,12 +225,21 @@ func RecordAgentRunFallback(runID, provider, model, thinkingLevel, fallbackFrom,
 	return DB.Model(&AgentRun{}).Where("run_id = ?", runID).Updates(updates).Error
 }
 
+// CleanText makes agent text safe for a PostgreSQL text column. PostgreSQL
+// rejects NUL bytes and invalid UTF-8, and tool output can hold both (a binary
+// file, /proc/<pid>/environ). A rejected write would lose the log and leave
+// the run "running" with no answer. Both become U+FFFD, so the reader sees
+// that something was there.
+func CleanText(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
+}
+
 // UpdateAgentRunLog replaces the run's streamed log.
 func UpdateAgentRunLog(runID, fullLog string) error {
 	if DB == nil {
 		return gorm.ErrInvalidDB
 	}
-	return DB.Model(&AgentRun{}).Where("run_id = ?", runID).Update("full_log", fullLog).Error
+	return DB.Model(&AgentRun{}).Where("run_id = ?", runID).Update("full_log", CleanText(fullLog)).Error
 }
 
 // AgentRunResult is the agent work a finished run stores.
@@ -256,8 +266,8 @@ func FinishAgentRun(db *gorm.DB, runID string, result AgentRunResult) error {
 	now := time.Now()
 	return db.Model(&AgentRun{}).Where("run_id = ?", runID).Updates(map[string]any{
 		"session_id": result.SessionID,
-		"full_log":   result.FullLog,
-		"response":   result.Response,
+		"full_log":   CleanText(result.FullLog),
+		"response":   CleanText(result.Response),
 		"status": gorm.Expr("CASE WHEN status = ? THEN ? ELSE status END",
 			string(AgentRunStatusRunning), string(terminal)),
 		"completed_at": gorm.Expr("COALESCE(completed_at, ?)", now),
@@ -332,7 +342,7 @@ func CompleteAgentRun(runID string, metrics AgentRunMetrics, outcome string) err
 // which stores the error answer with FinishAgentRun(Failed: true).
 func FailAgentRun(runID, errorMessage string) error {
 	return recordAgentRunEnd(runID, map[string]any{
-		"error_message": errorMessage,
+		"error_message": CleanText(errorMessage),
 	})
 }
 
