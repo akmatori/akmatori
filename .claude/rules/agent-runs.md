@@ -38,6 +38,8 @@ An `incidents` row is a production problem and nothing else: only alerts open in
   status) never sees a finished run with no answer while the formatter runs. `last_skill_used` is
   written on the run by `run_id` before `OnCompleted`; `result_status` stays on the incident (guarded by
   `isCurrentRun`). Frames with no live callback are dropped — there is no legacy DB fallback
+- agent text (`full_log`, `response`, `error_message`) goes through `database.CleanText` before a write:
+  PostgreSQL rejects NUL bytes and invalid UTF-8, and a rejected final write leaves the run `running`
 - `RecordAgentRunDispatch` stamps the model at dispatch and creates the row when a caller made none
 - `FinishRun` records the memories the final answer cites (`Memory used:` block → `memory_uses`,
   see the `memory-and-runbooks` rule) before the manifest refresh
