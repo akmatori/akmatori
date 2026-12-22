@@ -27,6 +27,7 @@ describe('kindConfig', () => {
 describe('statusConfig', () => {
   it('maps each status to a label and badge class', () => {
     expect(statusConfig('pending').badgeClass).toBe('badge-warning');
+    expect(statusConfig('applying').label).toBe('Applying');
     expect(statusConfig('approved').label).toBe('Applied');
     expect(statusConfig('apply_failed').badgeClass).toBe('badge-error');
     expect(statusConfig('superseded').label).toBe('Superseded');

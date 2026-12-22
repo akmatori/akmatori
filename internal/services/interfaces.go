@@ -98,7 +98,9 @@ type AlertManager interface {
 // RunbookManager defines the interface for runbook CRUD and file sync.
 type RunbookManager interface {
 	CreateRunbook(title, content string) (*database.Runbook, error)
+	CreateRunbookIfTitleFree(title, content string) (*database.Runbook, error)
 	UpdateRunbook(id uint, title, content string) (*database.Runbook, error)
+	UpdateRunbookIfUnchanged(read *database.Runbook, title, content string) (*database.Runbook, error)
 	DeleteRunbook(id uint) error
 	GetRunbook(id uint) (*database.Runbook, error)
 	ListRunbooks() ([]database.Runbook, error)
@@ -113,6 +115,7 @@ type MemoryManager interface {
 	CreateWithUniqueName(m *database.Memory) (*database.Memory, error)
 	UpdateMemory(id uint, m *database.Memory, set MemoryUpdateSet) (*database.Memory, error)
 	UpsertByName(m *database.Memory) (*database.Memory, error)
+	UpdateAgentMemory(m, read *database.Memory) (*database.Memory, error)
 	DeleteMemory(id uint) error
 	GetMemory(id uint) (*database.Memory, error)
 	ListMemories(f MemoryFilter) ([]database.Memory, error)
@@ -220,12 +223,19 @@ type ProposalManager interface {
 	ListProposals(status, kind string, limit, offset int) ([]database.Proposal, int64, error)
 	GetProposal(uuid string) (*database.Proposal, error)
 	CountPending() (int64, error)
-	Approve(ctx context.Context, uuid string) (*database.Proposal, error)
-	Reject(uuid string) (*database.Proposal, error)
+	Approve(ctx context.Context, uuid string, reviewedAt time.Time) (*database.Proposal, error)
+	Reject(uuid string, reviewedAt time.Time) (*database.Proposal, error)
 	SetChatIncident(uuid, incidentUUID string) error
 	AppendChatMessage(proposalUUID, role, content string) error
 	ListChatMessages(proposalUUID string) ([]database.ProposalChatMessage, error)
 	ChatToolAllowlist() []ToolAllowlistEntry
+}
+
+// ProposalAutoApprover applies the proposals of a finished
+// improvement-evaluator run that the operator's policy allows. Satisfied by
+// *ProposalService; the cron runner depends on this interface.
+type ProposalAutoApprover interface {
+	AutoApproveRun(ctx context.Context, evaluationRunUUID string) error
 }
 
 // MCPServerManager defines the interface for MCP server configuration CRUD operations.

@@ -289,6 +289,12 @@ func runMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Resolve the firing rows that older releases backfilled onto merged
+	// incidents, so they release their uniq_firing_alert slot.
+	if err := migrateResolveMergedBackfillAlerts(db); err != nil {
+		return err
+	}
+
 	// Backfill alert rows for pre-existing alert-sourced incidents.
 	if err := migrateBackfillAlerts(db); err != nil {
 		return err
@@ -1328,9 +1334,10 @@ func refreshSystemCronPrompt(job *CronJob, current string) {
 	slog.Warn("system cron prompt was edited by an operator and is kept; compare it with the current default", "name", job.Name)
 }
 
-// improvementEvaluatorCronName is the canonical name of the seeded
-// improvement-evaluator system cron. Hoisted so tests can pin idempotency.
-const improvementEvaluatorCronName = "improvement-evaluator"
+// ImprovementEvaluatorCronName is the canonical name of the seeded
+// improvement-evaluator system cron. Exported because the cron runner
+// auto-approves proposals only after a run of this job.
+const ImprovementEvaluatorCronName = "improvement-evaluator"
 
 // improvementEvaluatorCronSchedule runs the self-improvement review daily at
 // 05:00 UTC, after the 02:00 Dreaming pass has consolidated memory.
@@ -1362,7 +1369,7 @@ const improvementEvaluatorCronPrompt = `You are running the periodic self-improv
 // rows refuse the seed).
 func SeedImprovementEvaluatorCron() error {
 	var existing CronJob
-	err := DB.Where("name = ? AND is_system = ?", improvementEvaluatorCronName, true).First(&existing).Error
+	err := DB.Where("name = ? AND is_system = ?", ImprovementEvaluatorCronName, true).First(&existing).Error
 	if err == nil {
 		// Row exists — preserve operator edits to schedule/prompt/tools/enabled,
 		// but move a never-edited prompt to the current default.
@@ -1370,24 +1377,24 @@ func SeedImprovementEvaluatorCron() error {
 		return nil
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return fmt.Errorf("lookup system cron %s: %w", improvementEvaluatorCronName, err)
+		return fmt.Errorf("lookup system cron %s: %w", ImprovementEvaluatorCronName, err)
 	}
 
 	// Refuse to create when a non-system row shadows the slot (same recovery
 	// semantics as SeedSystemCronJobs).
 	var shadow int64
-	if err := DB.Model(&CronJob{}).Where("name = ?", improvementEvaluatorCronName).Count(&shadow).Error; err != nil {
-		return fmt.Errorf("shadow check for system cron %s: %w", improvementEvaluatorCronName, err)
+	if err := DB.Model(&CronJob{}).Where("name = ?", ImprovementEvaluatorCronName).Count(&shadow).Error; err != nil {
+		return fmt.Errorf("shadow check for system cron %s: %w", ImprovementEvaluatorCronName, err)
 	}
 	if shadow > 0 {
 		slog.Warn("system cron seed skipped: non-system row shadows the name",
-			"name", improvementEvaluatorCronName)
+			"name", ImprovementEvaluatorCronName)
 		return nil
 	}
 
 	row := &CronJob{
 		UUID:         uuid.New().String(),
-		Name:         improvementEvaluatorCronName,
+		Name:         ImprovementEvaluatorCronName,
 		Schedule:     improvementEvaluatorCronSchedule,
 		Prompt:       improvementEvaluatorCronPrompt,
 		IsSystem:     true,
@@ -1399,19 +1406,19 @@ func SeedImprovementEvaluatorCron() error {
 	// enabled to true without the explicit pin.
 	if err := DB.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Create(row).Error; err != nil {
-			return fmt.Errorf("seed system cron %s: %w", improvementEvaluatorCronName, err)
+			return fmt.Errorf("seed system cron %s: %w", ImprovementEvaluatorCronName, err)
 		}
 		if err := tx.Model(row).Update("enabled", false).Error; err != nil {
-			return fmt.Errorf("pin seeded system cron %s to disabled: %w", improvementEvaluatorCronName, err)
+			return fmt.Errorf("pin seeded system cron %s to disabled: %w", ImprovementEvaluatorCronName, err)
 		}
 		if err := tx.Model(row).Update("tools_enabled", false).Error; err != nil {
-			return fmt.Errorf("pin seeded system cron %s tools_enabled: %w", improvementEvaluatorCronName, err)
+			return fmt.Errorf("pin seeded system cron %s tools_enabled: %w", ImprovementEvaluatorCronName, err)
 		}
 		return nil
 	}); err != nil {
 		return err
 	}
-	slog.Info("seeded system cron job", "name", improvementEvaluatorCronName, "enabled", false)
+	slog.Info("seeded system cron job", "name", ImprovementEvaluatorCronName, "enabled", false)
 	return nil
 }
 
@@ -1993,8 +2000,9 @@ func ensureAlertsIndexes(db *gorm.DB) error {
 // migrateBackfillAlerts inserts one alerts row for each pre-existing
 // alert-sourced incident that does not yet have a matching alerts row.
 // Incidents recorded in alert_suppression_logs (if the table still exists) are
-// skipped. For already-completed incidents the function also sets monitor_until
-// and flips status to "monitor". Failed incidents have their backfilled alert
+// skipped, and so are merged incidents: the merge moved their alerts to the
+// survivor, so having none is their normal state. For already-completed
+// incidents the function also sets monitor_until and flips status to "monitor". Failed incidents have their backfilled alert
 // row resolved immediately to free the partial unique index slot, but are not
 // promoted to monitor (failed investigations should not attract new alerts). Idempotent.
 // computeAlertFingerprintDB mirrors services.ComputeAlertFingerprint without
@@ -2029,6 +2037,8 @@ func migrateBackfillAlerts(db *gorm.DB) error {
 		SELECT uuid, source_uuid, status, started_at, completed_at, created_at, updated_at, context
 		FROM incidents
 		WHERE source_kind = 'alert'
+		  AND status <> 'merged'
+		  AND COALESCE(merged_into_uuid, '') = ''
 		  AND NOT EXISTS (SELECT 1 FROM alerts WHERE alerts.incident_uuid = incidents.uuid)`
 	if db.Migrator().HasTable("alert_suppression_logs") {
 		q += `
@@ -2120,6 +2130,39 @@ func migrateBackfillAlerts(db *gorm.DB) error {
 	}
 
 	slog.Info("migrateBackfillAlerts: backfilled alert rows", "count", len(incidents))
+	return nil
+}
+
+// migrateResolveMergedBackfillAlerts resolves the firing alert rows that
+// migrateBackfillAlerts added to merged incidents on every start before it
+// skipped them. Such a row holds the uniq_firing_alert slot of a real alert, so
+// the next fire of that alert could not be stored. A real alert can land on a
+// merged incident too (the redirect to the survivor can fail), so only rows
+// with the backfill's signature are touched: it copies created_at and fired_at
+// from the incident, while a real alert row is created after its incident.
+// Idempotent.
+func migrateResolveMergedBackfillAlerts(db *gorm.DB) error {
+	db = db.Session(&gorm.Session{NewDB: true})
+	if !db.Migrator().HasTable("alerts") {
+		return nil
+	}
+	res := db.Exec(`
+		UPDATE alerts SET status = 'resolved', resolved_by = ?, resolved_at = (
+			SELECT COALESCE(i.completed_at, i.started_at) FROM incidents i WHERE i.uuid = alerts.incident_uuid
+		)
+		WHERE status = 'firing'
+		  AND EXISTS (
+			SELECT 1 FROM incidents i WHERE i.uuid = alerts.incident_uuid
+			  AND (i.status = 'merged' OR COALESCE(i.merged_into_uuid, '') <> '')
+			  AND i.created_at = alerts.created_at AND i.started_at = alerts.fired_at
+		  )`,
+		AlertResolvedByMigration)
+	if res.Error != nil {
+		return fmt.Errorf("migrateResolveMergedBackfillAlerts: %w", res.Error)
+	}
+	if res.RowsAffected > 0 {
+		slog.Info("resolved backfilled alert rows on merged incidents", "count", res.RowsAffected)
+	}
 	return nil
 }
 

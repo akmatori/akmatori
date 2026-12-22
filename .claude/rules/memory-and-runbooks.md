@@ -36,8 +36,8 @@ mirror is removed.
   `global` or an existing non-system skill, no `file-` prefix
 - protected rows: `created_by = operator` or `source_file_id IS NOT NULL`. The protection is in
   the UPDATE/DELETE `WHERE`, not a prior read (`refused_protected`). An operator upsert
-  (`UpsertByName` with `created_by=operator`: proposal approval, Slack feedback, from-text) takes
-  ownership of an agent row. Legacy rows with empty `created_by` are agent-writable
+  (`UpsertByName` with `created_by=operator`: proposal approval by an operator, Slack feedback,
+  from-text) takes ownership of an agent row. Legacy rows with empty `created_by` are agent-writable
 - writes need `X-Run-ID` of a running, non-proposal run whose `scope_uuid` equals `X-Incident-ID`;
   provenance `incident_uuid` = the run's incident (empty for request runs); caps 20 writes and 10
   deletes per run, charged only by a write that created or updated a row and a delete that removed
@@ -153,7 +153,7 @@ mirror is removed.
 - Slack remember command (`slack_remember.go`): a thread reply `remember: X`, `/remember X` or
   `!remember X` (with or without the bot mention) is stored as an operator feedback memory on the
   thread's work with the note "operator asked to remember it", with no classifier and no LLM;
-  ack = 👍, plus the short text on the mention path. Checked before the classifier in both paths
+  ack = short text on the mention path only, no reaction. Checked before the classifier in both paths
 - usage tracking (`memory_usage.go`, plan D8): `memory_uses` (`memory_id`, `run_id`, `incident_uuid`,
   `kind` = `search | get | cited`, `at`; `ON DELETE CASCADE`, plus an explicit delete in
   `DeleteMemory` and the gateway `memory.delete` for SQLite) and the denormalised
@@ -198,7 +198,8 @@ mirror is removed.
   `renderMemoryRecallSection` swaps "Record durable findings" for a do-not-write note and the
   gateway refuses `memory.write` / `memory.delete`. The gate is checked at each write, so writes
   made before an operator turns it off stay (the old ingest discarded the whole run's writes).
-  Operator writes (UI, API, from-text, Slack feedback, proposals, uploads) still work. A change
+  Operator writes (UI, API, from-text, Slack feedback, proposals, uploads) still work; an
+  auto-approved memory proposal is an agent write, so it stays pending while the gate is off. A change
   regenerates every SKILL.md; AGENTS.md is rendered per run. The gate fails open when the setting
   cannot be read
 - memory types are `fact` (knowledge about hosts, services, tools, incidents, file summaries) and

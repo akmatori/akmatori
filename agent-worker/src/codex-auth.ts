@@ -7,13 +7,21 @@ import { applyProxyConfig } from "./proxy.js";
 export const CODEX_PROVIDER = "openai-codex";
 export const CODEX_DEFAULT_MODEL = "gpt-6.1-sol";
 
-export function createCodexRuntime(refreshOnCreate = false): Promise<ModelRuntime> {
-  return ModelRuntime.create({
+export async function createCodexRuntime(refreshOnCreate = false): Promise<ModelRuntime> {
+  const runtime = await ModelRuntime.create({
     authPath: join(getAgentDir(), "akmatori-codex-auth.json"),
     modelsPath: null,
     allowModelNetwork: false,
     refreshOnCreate,
   });
+  // pi's compaction requests do not carry the session's `transport` setting, so
+  // Codex would try a WebSocket first. Every session request goes through this
+  // method. Do not wrap `agent.streamFunction` instead: pi recognises its own
+  // function there, and for any other one it passes the OAuth token as an API key.
+  const streamSimple = runtime.streamSimple;
+  runtime.streamSimple = (model, context, options) =>
+    streamSimple.call(runtime, model, context, { ...options, transport: "sse" });
+  return runtime;
 }
 
 /**

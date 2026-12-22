@@ -60,8 +60,8 @@ is rejected by the channels API).
   mentions continue the investigation. A `remember: X` / `/remember X` / `!remember X` reply is
   stored as memory before any classification, on both the mention and the non-mention path
   (`rememberCommand`, `captureRemember`); it needs no LLM
-- feedback ack: non-mention confident feedback → 👍 only; @mention confident feedback → emoji +
-  short text; both use injectable `feedbackAcker`, best-effort
+- feedback ack: non-mention confident feedback → stored silently; @mention confident feedback →
+  short text via injectable `feedbackAcker`, best-effort; never a reaction
 - session resume is NOT used — Slack chat starts a fresh agent session per turn
 
 Key files: `internal/handlers/slack_processor.go` (message/mention handling, reads

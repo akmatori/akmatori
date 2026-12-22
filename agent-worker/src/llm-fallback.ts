@@ -4,7 +4,9 @@
  * The API can send a second LLM config (`fallback_llm`) next to the primary
  * one. When the primary fails with a transient provider error after its own
  * retries (5xx, connection refused, timeout, a dropped stream), the worker runs
- * the request again on the fallback and reports which config answered.
+ * the request again on the fallback and reports which config answered. An agent
+ * run that already used a side-effect tool is not run again: its session
+ * continues on the fallback.
  *
  * A small circuit breaker keeps every request from first spending its retries
  * on a primary that is known to be down: after FAILURE_THRESHOLD primary

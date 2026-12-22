@@ -327,11 +327,19 @@ export const proposalsApi = {
 
   pendingCount: () => fetchApi<{ pending: number }>('/api/proposals/count'),
 
-  approve: (uuid: string) =>
-    fetchApi<Proposal>(`/api/proposals/${uuid}/approve`, { method: 'POST' }),
+  // updatedAt is the updated_at of the proposal on screen: 409 when it changed
+  // since, for example because an automatic attempt failed.
+  approve: (uuid: string, updatedAt: string) =>
+    fetchApi<Proposal>(`/api/proposals/${uuid}/approve`, {
+      method: 'POST',
+      body: JSON.stringify({ updated_at: updatedAt }),
+    }),
 
-  reject: (uuid: string) =>
-    fetchApi<Proposal>(`/api/proposals/${uuid}/reject`, { method: 'POST' }),
+  reject: (uuid: string, updatedAt: string) =>
+    fetchApi<Proposal>(`/api/proposals/${uuid}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({ updated_at: updatedAt }),
+    }),
 
   getChat: (uuid: string) => fetchApi<ProposalChatResponse>(`/api/proposals/${uuid}/chat`),
 

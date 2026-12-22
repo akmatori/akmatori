@@ -1,4 +1,4 @@
-import { Cpu, Globe, Settings2, Trash2, Sparkles, Brain } from 'lucide-react';
+import { Cpu, Globe, Settings2, Trash2, Sparkles, Brain, Lightbulb } from 'lucide-react';
 import SectionedPage, { type PageSectionDef } from '../components/shared/SectionedPage';
 import ProxySettings from '../components/ProxySettings';
 import LLMSettingsSection from '../components/settings/LLMSettingsSection';
@@ -6,6 +6,7 @@ import GeneralSettingsSection from '../components/settings/GeneralSettingsSectio
 import RetentionSettingsSection from '../components/settings/RetentionSettingsSection';
 import FormattingRulesSection from '../components/settings/FormattingRulesSection';
 import MemorySettingsSection from '../components/memory/MemorySettingsSection';
+import AutoApproveSettings from '../components/proposals/AutoApproveSettings';
 
 // Each section has its own URL (/settings/<id>) so a section can be linked
 // to directly, e.g. from the top-bar "LLM not configured" status.
@@ -30,6 +31,13 @@ const SECTIONS: PageSectionDef[] = [
     description: 'What the agent remembers across incidents. Edit or delete it, or tell it something new.',
     icon: Brain,
     render: () => <MemorySettingsSection />,
+  },
+  {
+    id: 'proposals',
+    title: 'Proposals',
+    description: 'Which self-improvement proposals are applied without your approval.',
+    icon: Lightbulb,
+    render: () => <AutoApproveSettings />,
   },
   {
     id: 'formatting',

@@ -180,6 +180,11 @@ type UpdateGeneralSettingsRequest struct {
 	IncidentAutoCloseEnabled  *bool   `json:"incident_auto_close_enabled"`
 	IncidentAutoCloseMinutes  *int    `json:"incident_auto_close_minutes"`
 	MemoryGenerationEnabled   *bool   `json:"memory_generation_enabled"`
+	// ProposalAutoApproveKinds replaces the list; [] turns auto-approve off.
+	ProposalAutoApproveKinds *[]string `json:"proposal_auto_approve_kinds"`
+	// ProposalAutoApproveChanges turns single kinds on or off and leaves the
+	// others as stored, so a stale form cannot restore a kind.
+	ProposalAutoApproveChanges map[string]bool `json:"proposal_auto_approve_changes"`
 }
 
 // UpdateRetentionSettingsRequest is the request body for PUT /api/settings/retention.

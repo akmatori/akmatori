@@ -121,6 +121,7 @@ type CronRunner struct {
 	parser    cron.Parser
 	formatter *ResponseFormatter
 	events    *EventService
+	proposals ProposalAutoApprover
 
 	mu       sync.Mutex
 	entries  map[uint]cron.EntryID // cronJob.ID -> scheduler entry
@@ -146,6 +147,13 @@ func (r *CronRunner) SetResponseFormatter(f *ResponseFormatter) {
 // event linked to its run. Optional.
 func (r *CronRunner) SetEventService(e *EventService) {
 	r.events = e
+}
+
+// SetProposalAutoApprover wires the proposal auto-approve that follows a
+// successful improvement-evaluator run. Optional: nil leaves every proposal
+// pending.
+func (r *CronRunner) SetProposalAutoApprover(a ProposalAutoApprover) {
+	r.proposals = a
 }
 
 // newCronRunnerWithDeps is the test seam: injects the DB, the scheduler, and
@@ -543,6 +551,8 @@ func (r *CronRunner) execute(job *database.CronJob) {
 
 	if err := r.skills.FinishRun(runID, RunOutcome{Failed: hasError, SessionID: sessionID, FullLog: fullLog, Response: formattedResponse}); err != nil {
 		slog.Warn("cron agent: failed to store run result", "run", runID, "err", err)
+	} else if !hasError {
+		r.autoApproveProposals(job, scopeUUID)
 	}
 
 	// Post the final summary to the cron's channel as a fresh message. On
@@ -563,6 +573,20 @@ func (r *CronRunner) execute(job *database.CronJob) {
 		return
 	}
 	r.recordResult(job, database.CronJobRunStatusOK, "")
+}
+
+// autoApproveProposals applies the proposals of a successful
+// improvement-evaluator run that the operator's policy allows. Only the seeded
+// system job qualifies: any cron with the proposals built-in can create
+// proposals, and the gateway stamps them all created_by=evaluator. A failure
+// is logged and never fails the tick.
+func (r *CronRunner) autoApproveProposals(job *database.CronJob, scopeUUID string) {
+	if r.proposals == nil || !job.IsSystem || job.Name != database.ImprovementEvaluatorCronName {
+		return
+	}
+	if err := r.proposals.AutoApproveRun(context.Background(), scopeUUID); err != nil {
+		slog.Warn("cron agent: proposal auto-approve failed", "scope", scopeUUID, "err", err)
+	}
 }
 
 // formatCronAgentMessage renders the channel-bound summary for an agent-mode

@@ -21,10 +21,22 @@ export function kindConfig(kind: ProposalKind): KindConfig {
   return KIND_CONFIG[kind] ?? { label: kind, target: 'Target', isUpdate: false };
 }
 
+// Kinds an operator may opt in to auto-approve. The server has the same list
+// (AutoApprovableProposalKinds) and refuses any other kind.
+export const AUTO_APPROVABLE_KINDS: ProposalKind[] = ['memory_new', 'memory_update', 'runbook_new', 'runbook_update'];
+
+export const OPERATOR_ONLY_KINDS: { kind: ProposalKind; risk: string }[] = [
+  { kind: 'cron_new', risk: 'Creates a scheduled run that can have tool access.' },
+  { kind: 'cron_update', risk: 'Changes a scheduled run that can have tool access.' },
+  { kind: 'skill_prompt_update', risk: "Changes the agent's own instructions." },
+];
+
 export function statusConfig(status: ProposalStatus): { label: string; badgeClass: string } {
   switch (status) {
     case 'pending':
       return { label: 'Pending', badgeClass: 'badge-warning' };
+    case 'applying':
+      return { label: 'Applying', badgeClass: 'badge-info' };
     case 'approved':
       return { label: 'Applied', badgeClass: 'badge-success' };
     case 'rejected':

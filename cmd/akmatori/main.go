@@ -391,7 +391,14 @@ func main() {
 	// services operators use (runbooks, memories, crons, skill prompts), so
 	// disk sync / runner reload / SKILL.md regen all behave like manual edits.
 	proposalService := services.NewProposalService(database.GetDB(), runbookService, memoryService, cronRunner, skillService)
+	proposalService.SetManifestRefresher(skillService)
+	if err := proposalService.ResetInterrupted(); err != nil {
+		slog.Warn("failed to reset interrupted proposal applies", "err", err)
+	}
 	apiHandler.SetProposalService(proposalService)
+	// Opt-in: after a successful improvement-evaluator run, apply its
+	// proposals of the kinds the operator chose (none by default).
+	cronRunner.SetProposalAutoApprover(proposalService)
 
 	// Stale incident close: closes alert-sourced incidents that have seen no
 	// alert or investigation activity for the configured window. Constructed
