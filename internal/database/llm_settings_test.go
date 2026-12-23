@@ -715,3 +715,104 @@ func TestMigrateRemoveRetiredProviderPlaceholders_KeepsTouchedSeedRows(t *testin
 		})
 	}
 }
+
+// cronJobOnConfig creates a cron job that uses the given LLM config.
+func cronJobOnConfig(t *testing.T, db *gorm.DB, name string, llmID uint) CronJob {
+	t.Helper()
+	job := CronJob{UUID: name, Name: name, Schedule: "0 * * * *", Prompt: "p", LLMSettingsID: &llmID}
+	if err := db.Create(&job).Error; err != nil {
+		t.Fatalf("create cron job: %v", err)
+	}
+	return job
+}
+
+func TestDeleteLLMSettings_ClearsCronJobs(t *testing.T) {
+	db := setupLLMTestDB(t)
+	if err := db.AutoMigrate(&CronJob{}); err != nil {
+		t.Fatal(err)
+	}
+	active := &LLMSettings{Name: "Active", Provider: LLMProviderOpenAI, Active: true}
+	cheap := &LLMSettings{Name: "Cheap", Provider: LLMProviderAnthropic}
+	other := &LLMSettings{Name: "Other", Provider: LLMProviderAnthropic}
+	for _, s := range []*LLMSettings{active, cheap, other} {
+		if err := CreateLLMSettings(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	onCheap := cronJobOnConfig(t, db, "on-cheap", cheap.ID)
+	onOther := cronJobOnConfig(t, db, "on-other", other.ID)
+
+	if err := DeleteLLMSettings(cheap.ID); err != nil {
+		t.Fatalf("DeleteLLMSettings: %v", err)
+	}
+
+	var got CronJob
+	if err := db.First(&got, onCheap.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.LLMSettingsID != nil {
+		t.Errorf("llm_settings_id = %d after the config was deleted, want NULL", *got.LLMSettingsID)
+	}
+	var kept CronJob
+	if err := db.First(&kept, onOther.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if kept.LLMSettingsID == nil || *kept.LLMSettingsID != other.ID {
+		t.Errorf("job on another config changed: %v", kept.LLMSettingsID)
+	}
+}
+
+// TestCronJob_LLMSettingsForeignKey checks the constraint itself: with foreign
+// keys enforced, a plain row delete sets the column to NULL.
+func TestCronJob_LLMSettingsForeignKey(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file::memory:?_foreign_keys=1"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&LLMSettings{}, &CronJob{}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &LLMSettings{Name: "Cheap", Provider: LLMProviderAnthropic}
+	if err := db.Create(cfg).Error; err != nil {
+		t.Fatal(err)
+	}
+	job := cronJobOnConfig(t, db, "j", cfg.ID)
+	if err := db.Delete(&LLMSettings{}, cfg.ID).Error; err != nil {
+		t.Fatalf("delete config: %v", err)
+	}
+	var got CronJob
+	if err := db.First(&got, job.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.LLMSettingsID != nil {
+		t.Errorf("llm_settings_id = %d, want NULL", *got.LLMSettingsID)
+	}
+}
+
+// TestCronJob_LLMSettingsColumnUpgrade adds the column to a cron_jobs table
+// that already has rows: they keep their data and get NULL.
+func TestCronJob_LLMSettingsColumnUpgrade(t *testing.T) {
+	db := setupLLMTestDB(t)
+	if err := db.AutoMigrate(&CronJob{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		"DROP TABLE cron_jobs",
+		"CREATE TABLE cron_jobs (id INTEGER PRIMARY KEY, uuid TEXT NOT NULL, name TEXT NOT NULL, schedule TEXT NOT NULL, prompt TEXT NOT NULL)",
+		"INSERT INTO cron_jobs (uuid, name, schedule, prompt) VALUES ('u1', 'old', '0 * * * *', 'p')",
+	} {
+		if err := db.Exec(stmt).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.AutoMigrate(&LLMSettings{}, &CronJob{}); err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	var got CronJob
+	if err := db.Where("uuid = ?", "u1").First(&got).Error; err != nil {
+		t.Fatal(err)
+	}
+	if got.Name != "old" || got.LLMSettingsID != nil {
+		t.Errorf("after upgrade: name=%q llm_settings_id=%v", got.Name, got.LLMSettingsID)
+	}
+}

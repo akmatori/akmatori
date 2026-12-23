@@ -18,6 +18,9 @@ const (
 // ToolsEnabled grants the run every enabled connector tool (the same set an
 // incident run gets); BuiltinTools picks the built-in namespaces (events,
 // runbooks, memory, incidents, proposals). See the tool-authorization rule.
+//
+// LLMSettingsID picks the LLM config of the job's runs. NULL means the active
+// config at tick time; deleting the config sets it back to NULL.
 type CronJob struct {
 	ID        uint   `gorm:"primaryKey" json:"id"`
 	UUID      string `gorm:"uniqueIndex;size:36;not null" json:"uuid"`
@@ -42,7 +45,11 @@ type CronJob struct {
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 
+	LLMSettingsID *uint `gorm:"column:llm_settings_id;index" json:"llm_config_id"`
+
 	Channel *Channel `gorm:"foreignKey:ChannelID" json:"channel,omitempty"`
+	// LLMSettings is never serialised: the row carries the API key.
+	LLMSettings *LLMSettings `gorm:"foreignKey:LLMSettingsID;constraint:OnDelete:SET NULL" json:"-"`
 }
 
 func (CronJob) TableName() string {

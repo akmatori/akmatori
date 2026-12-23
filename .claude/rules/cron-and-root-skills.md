@@ -26,6 +26,14 @@ Cron jobs run on a per-job schedule and always execute as a full agent investiga
   `improvement-evaluator` disabled); existing system rows are left untouched (operator edits survive
   restarts); legacy `memory-curator` rows rename to `Dreaming` in place; `DeleteJob` on a system row
   returns `ErrSystemCronImmutable` (409) — editable, not deletable
+- each cron can pick its LLM config: `llm_settings_id` (API `llm_config_id`), NULL = the active config.
+  `resolveLLM` reads it at tick time (scheduled, manual and system jobs). A config that is disabled, not
+  configured, without a model or gone never fails the tick: the active config runs, with a warning and
+  `fallback_from`/`fallback_reason` on the run row (via `RunStart`). Deleting a config sets the column to
+  NULL, which is the normal default (no warning). The worker's transient-error fallback still applies on
+  top. The output formatter and other one-shot calls stay on the active config
+- PUT `llm_config_id`: absent keeps, `null` clears (`api.Nullable`); the response has only id, name,
+  provider and model of the config, never the key or base URL
 - `post_results` (default true) gates channel posting; when false the tick skips channel/provider
   resolution entirely and records its outcome only on the run row
 - crons spawn with ONLY the `cron-agent` root prompt — do NOT wrap the task with

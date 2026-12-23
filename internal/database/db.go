@@ -1795,6 +1795,7 @@ func UpdateLLMSettings(id uint, updates map[string]interface{}) (*LLMSettings, e
 
 // DeleteLLMSettings deletes an LLM config by ID within a transaction.
 // Returns an error if the config is active or is the last remaining config.
+// Cron jobs that use the config go back to the active one.
 // Uses SELECT FOR UPDATE to prevent concurrent deletion races.
 func DeleteLLMSettings(id uint) error {
 	return DB.Transaction(func(tx *gorm.DB) error {
@@ -1818,6 +1819,14 @@ func DeleteLLMSettings(id uint) error {
 		}
 		if len(allConfigs) <= 1 {
 			return fmt.Errorf("cannot delete the last LLM configuration")
+		}
+		// Same effect as the column's ON DELETE SET NULL, for a database that
+		// does not enforce foreign keys.
+		if tx.Migrator().HasTable(&CronJob{}) {
+			if err := tx.Model(&CronJob{}).Where("llm_settings_id = ?", id).
+				Update("llm_settings_id", nil).Error; err != nil {
+				return fmt.Errorf("failed to clear the LLM configuration of cron jobs: %w", err)
+			}
 		}
 		return tx.Delete(&LLMSettings{}, id).Error
 	})

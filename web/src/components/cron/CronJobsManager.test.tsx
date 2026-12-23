@@ -11,7 +11,10 @@ const api = vi.hoisted(() => ({
   run: vi.fn(),
 }));
 
-vi.mock('../../api/client', () => ({ cronJobsApi: api }));
+vi.mock('../../api/client', () => ({
+  cronJobsApi: api,
+  llmSettingsApi: { list: () => Promise.resolve({ configs: [], active_id: 0, fallback_id: 0 }) },
+}));
 vi.mock('../channels/ChannelPicker', () => ({ default: () => null }));
 
 import CronJobsManager from './CronJobsManager';
@@ -74,5 +77,38 @@ describe('CronJobsManager tool fields', () => {
     expect(body.tools_enabled).toBe(true);
     expect(body.builtin_tools).toEqual(['events', 'runbooks', 'memory']);
     expect(body).not.toHaveProperty('tool_instance_ids');
+  });
+});
+
+describe('CronJobsManager model', () => {
+  const cheap = { id: 2, name: 'cheap', provider: 'openai', model: 'cheap-model' };
+
+  it('shows the model of each job', async () => {
+    api.list.mockResolvedValue([
+      job({ uuid: 'a', name: 'A', llm_config_id: 2, llm_config: cheap }),
+      job({ uuid: 'b', name: 'B', llm_config_id: null }),
+    ]);
+    render(
+      <MemoryRouter>
+        <CronJobsManager />
+      </MemoryRouter>,
+    );
+    expect(await screen.findByText('cheap (openai/cheap-model)')).toBeTruthy();
+    expect(screen.getByText('Active config')).toBeTruthy();
+  });
+
+  it('always sends llm_config_id on update, null for the default', async () => {
+    api.list.mockResolvedValue([job({ llm_config_id: 2, llm_config: cheap })]);
+    api.update.mockResolvedValue(job({}));
+    render(
+      <MemoryRouter>
+        <CronJobsManager />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByTitle('Edit'));
+    fireEvent.change(screen.getByLabelText('Model'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save/ }));
+    await waitFor(() => expect(api.update).toHaveBeenCalled());
+    expect(api.update.mock.calls[0][1]).toHaveProperty('llm_config_id', null);
   });
 });
