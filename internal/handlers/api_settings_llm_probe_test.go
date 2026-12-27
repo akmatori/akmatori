@@ -33,7 +33,9 @@ func setupLLMProbeTest(t *testing.T) (*http.ServeMux, *websocket.Conn, func()) {
 }
 
 // answerLLMTests lets the fake worker answer every test request with result.
-// The frames it got arrive on the returned channel.
+// The test requests it got arrive on the returned channel. Other frames are
+// skipped: a new worker is also asked for its Codex sign-in state when a Codex
+// configuration exists by then.
 func answerLLMTests(conn *websocket.Conn, result LLMTestResult) <-chan AgentMessage {
 	frames := make(chan AgentMessage, 10)
 	go func() {
@@ -41,6 +43,9 @@ func answerLLMTests(conn *websocket.Conn, result LLMTestResult) <-chan AgentMess
 			var msg AgentMessage
 			if err := conn.ReadJSON(&msg); err != nil {
 				return
+			}
+			if msg.Type != AgentMessageTypeLLMTestRequest {
+				continue
 			}
 			frames <- msg
 			reply := AgentMessage{Type: AgentMessageTypeLLMTestResponse, RequestID: msg.RequestID, LLMTest: &result}
