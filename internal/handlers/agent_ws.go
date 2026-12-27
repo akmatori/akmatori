@@ -29,6 +29,7 @@ const (
 	AgentMessageTypeProxyConfigUpdate AgentMessageType = "proxy_config_update"
 	AgentMessageTypeOneshotLLMRequest AgentMessageType = "oneshot_llm_request"
 	AgentMessageTypeCodexAuthRequest  AgentMessageType = "codex_auth_request"
+	AgentMessageTypeLLMTestRequest    AgentMessageType = "llm_test_request"
 
 	// Messages from Agent Worker to API
 	AgentMessageTypeAgentOutput        AgentMessageType = "agent_output"
@@ -38,6 +39,7 @@ const (
 	AgentMessageTypeStatus             AgentMessageType = "status"
 	AgentMessageTypeOneshotLLMResponse AgentMessageType = "oneshot_llm_response"
 	AgentMessageTypeCodexAuthResponse  AgentMessageType = "codex_auth_response"
+	AgentMessageTypeLLMTestResponse    AgentMessageType = "llm_test_response"
 )
 
 // oneshotLLMDefaultTimeout is used when callers pass a context with no deadline.
@@ -129,9 +131,11 @@ type AgentMessage struct {
 	RequestID       string           `json:"request_id,omitempty"`
 	CodexAuthAction string           `json:"codex_auth_action,omitempty"`
 	CodexAuth       *CodexAuthStatus `json:"codex_auth,omitempty"`
+	LLMTest         *LLMTestResult   `json:"llm_test,omitempty"`
 	// TimeoutMs is how long the API waits for this one-shot answer (sent only
 	// with a fallback, so the worker can split the time between the primary
 	// and the fallback instead of spending it all on a hanging primary).
+	// On llm_test_request it is the time limit for the provider.
 	TimeoutMs int64  `json:"timeout_ms,omitempty"`
 	System    string `json:"system,omitempty"`
 	User      string `json:"user,omitempty"`
@@ -347,7 +351,7 @@ func (h *AgentWSHandler) handleMessage(msg AgentMessage) {
 	case AgentMessageTypeAgentError:
 		h.handleAgentError(msg)
 
-	case AgentMessageTypeOneshotLLMResponse, AgentMessageTypeCodexAuthResponse:
+	case AgentMessageTypeOneshotLLMResponse, AgentMessageTypeCodexAuthResponse, AgentMessageTypeLLMTestResponse:
 		h.handleOneshotLLMResponse(msg)
 
 	default:

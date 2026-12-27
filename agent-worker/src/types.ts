@@ -17,7 +17,8 @@ export type APIToWorkerMessageType =
   | "cancel_incident"
   | "proxy_config_update"
   | "oneshot_llm_request"
-  | "codex_auth_request";
+  | "codex_auth_request"
+  | "llm_test_request";
 
 /** Messages from agent worker to API */
 export type WorkerToAPIMessageType =
@@ -27,7 +28,8 @@ export type WorkerToAPIMessageType =
   | "heartbeat"
   | "status"
   | "oneshot_llm_response"
-  | "codex_auth_response";
+  | "codex_auth_response"
+  | "llm_test_response";
 
 export type MessageType = APIToWorkerMessageType | WorkerToAPIMessageType;
 
@@ -38,6 +40,25 @@ export interface CodexAuthStatus {
   pending: boolean;
   user_code?: string;
   error?: string;
+}
+
+/** What the operator has to fix when a test of an LLM configuration fails. */
+export type LLMTestReason =
+  | "invalid_key"
+  | "no_credit"
+  | "unknown_model"
+  | "access_denied"
+  | "not_found"
+  | "rate_limited"
+  | "unreachable"
+  | "timeout"
+  | "provider_error";
+
+/** Result of llm_test_request (matches Go LLMTestResult). Never has the API key. */
+export interface LLMTestResult {
+  ok: boolean;
+  reason?: LLMTestReason;
+  message: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -139,6 +160,7 @@ export interface WebSocketMessage {
   type: MessageType;
   codex_auth_action?: CodexAuthAction;
   codex_auth?: CodexAuthStatus;
+  llm_test?: LLMTestResult;
   incident_id?: string;
   task?: string;
   message?: string;
@@ -202,7 +224,7 @@ export interface WebSocketMessage {
 
   // One-shot LLM request/response correlation and payload
   request_id?: string;
-  /** How long the API waits for the one-shot answer (sent with a fallback only). */
+  /** One-shot: how long the API waits (sent with a fallback only). LLM test: the provider's time limit. */
   timeout_ms?: number;
   system?: string;
   user?: string;

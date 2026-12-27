@@ -1600,6 +1600,95 @@ paths:
         '404':
           description: Configuration not found
 
+  /settings/llm/test:
+    post:
+      summary: Test an LLM configuration
+      description: >-
+        Sends one minimal request to the provider, from the agent worker, with
+        the model runtime and proxy settings that investigations use. The
+        provider bills it. Nothing is saved, the fallback configuration is not
+        used, and no configuration has to be tested before it is saved. The
+        provider gets 30 seconds; the call itself answers within 35 seconds.
+        The answer never contains the API key.
+      operationId: testLLMConfig
+      tags: [Settings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: >-
+                With id, the saved configuration is tested and the other fields
+                replace its values for this test. Without id, provider and
+                api_key are required, and base_url for the custom provider.
+              properties:
+                id:
+                  type: integer
+                  description: Saved configuration to test
+                provider:
+                  type: string
+                  enum: [openai, anthropic, google, openrouter, custom]
+                  description: Cannot differ from the saved configuration. A Codex subscription cannot be tested.
+                api_key:
+                  type: string
+                  description: >-
+                    Omit to use the saved key. Required when base_url points to
+                    another host than the saved one.
+                model:
+                  type: string
+                thinking_level:
+                  type: string
+                  enum: [off, minimal, low, medium, high, xhigh, max]
+                base_url:
+                  type: string
+                  format: uri
+                temperature: {type: number, nullable: true, minimum: 0, maximum: 2}
+                top_p: {type: number, nullable: true, minimum: 0, maximum: 1}
+                top_k: {type: integer, nullable: true, minimum: 1, maximum: 1000}
+                max_tokens: {type: integer, nullable: true, minimum: 1}
+            examples:
+              saved: {value: {id: 3}}
+              typed: {value: {provider: openai, api_key: sk-your-key, model: gpt-5.5}}
+      responses:
+        '200':
+          description: The test ran, or the worker or provider could not be reached. See ok.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, message]
+                properties:
+                  ok:
+                    type: boolean
+                  reason:
+                    type: string
+                    description: Only when ok is false
+                    enum:
+                      - invalid_key
+                      - no_credit
+                      - unknown_model
+                      - access_denied
+                      - not_found
+                      - rate_limited
+                      - unreachable
+                      - timeout
+                      - provider_error
+                      - worker_unavailable
+                  message:
+                    type: string
+                    description: Result for the operator
+              example:
+                ok: false
+                reason: invalid_key
+                message: The provider rejected the API key. Check that it is complete, not revoked, and belongs to this provider.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
   /settings/general:
     get:
       summary: Get general settings

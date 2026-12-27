@@ -183,6 +183,10 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   re-stamps the `agent_runs` row (`RecordAgentRunFallback`). No `fallback_llm` → old behaviour.
   A Codex primary with no usable ChatGPT token throws `CodexAuthError` before its session exists;
   both paths treat that as fallback-eligible (agent runs: `attemptWithFallback` catches the throw)
+- **Test button** (`llm-test.ts`, frame `llm_test_request`, `POST /api/settings/llm/test`): one request
+  through `resolveModel` + `authorizeModel` + `runtime.streamSimple`, the calls of an agent session. Not
+  the one-shot path, which skips the provider registry and can answer from the fallback. The result text
+  must never contain the API key; `classifyLLMError()` reads pi's error texts, so re-check them on a bump
 - Bash tool stays local (TypeScript variance friction)
 - import `typebox` from `typebox`, not `@sinclair/typebox`
 - `DefaultResourceLoader` requires `agentDir` (`getAgentDir()` in prod and mocks)

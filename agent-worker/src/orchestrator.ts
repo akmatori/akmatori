@@ -8,6 +8,7 @@
 import { WebSocketClient, type LLMUsedFields } from "./ws-client.js";
 import { AgentRunner, type ExecuteParams, type ResumeParams } from "./agent-runner.js";
 import { runOneshotWithFallback } from "./oneshot-llm.js";
+import { testLLM } from "./llm-test.js";
 import { CodexAuth, CODEX_DEFAULT_MODEL, CODEX_PROVIDER } from "./codex-auth.js";
 import type {
   WebSocketMessage,
@@ -169,6 +170,10 @@ export class Orchestrator {
 
       case "codex_auth_request":
         void this.handleCodexAuth(msg);
+        break;
+
+      case "llm_test_request":
+        void this.handleLLMTest(msg);
         break;
 
       default:
@@ -373,6 +378,19 @@ export class Orchestrator {
     } catch {
       this.wsClient.send({ ...response, error: "Could not access Codex credentials on the agent worker." });
     }
+  }
+
+  private async handleLLMTest(msg: WebSocketMessage): Promise<void> {
+    const requestId = msg.request_id;
+    const llmSettings = this.extractLLMSettings(msg);
+    if (!requestId || !llmSettings) {
+      this.log("llm_test_request without request_id or LLM settings, ignoring");
+      return;
+    }
+    const result = await testLLM(llmSettings, msg.proxy_config ?? this.cachedProxyConfig, msg.timeout_ms);
+    // The message can quote the provider: log only the reason.
+    this.log(`llm_test_request ${requestId}: ${result.ok ? "ok" : result.reason}`);
+    this.wsClient.send({ type: "llm_test_response", request_id: requestId, llm_test: result });
   }
 
   private handleOneshotLLM(msg: WebSocketMessage): void {
