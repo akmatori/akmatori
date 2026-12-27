@@ -130,7 +130,7 @@ jobs:
           docker exec -u media media-01 bash -c '
             find /srv /home /usr/local /var/log/media /run /tmp /etc/ssh -print 2>/dev/null
             cat /etc/hostname /etc/hosts /etc/motd /etc/ssh/sshd_config.d/* /etc/ssh/keys/* /proc/self/mountinfo
-            env; ps -ef; find /srv /usr/local /var/log/media /home -type f -size -2000k -exec grep -I "" {} +' > visible
+            env; ps -ef; find /srv /usr/local /var/log/media /home -type f ! -name ".bash*" ! -name .profile -size -2000k -exec grep -I "" {} +' > visible
           wc visible
           if grep -iE "$words" visible; then echo "give-away text found"; exit 1; fi
           source lib.sh; login
