@@ -1,0 +1,209 @@
+name: Demo
+
+# Does what a visitor does with demo/: from an empty folder, with the published
+# images. A small stand-in answers in place of an LLM, so this checks the path
+# from the alert to the command on the server, not the diagnosis.
+on:
+  pull_request:
+    paths:
+      - 'demo/**'
+      - '.github/workflows/demo.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: demo-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  visitor:
+    name: Visitor path (published images, LLM stand-in)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: /tmp
+    env:
+      REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Helpers
+        run: |
+          shellcheck "$GITHUB_WORKSPACE"/demo/demo.sh "$GITHUB_WORKSPACE"/demo/setup/setup.sh "$GITHUB_WORKSPACE"/demo/host/start-services
+          cat > lib.sh <<'LIB'
+          set -euo pipefail
+          URL=http://localhost:8080
+          timed() { # timed <text> <command>...
+            local name=$1 t0=$EPOCHREALTIME rc=0; shift
+            "$@" || rc=$?
+            printf '| %s | %.0f s |\n' "$name" "$(bc <<< "$EPOCHREALTIME - $t0")" | tee -a /tmp/times
+            return $rc
+          }
+          get() { curl -sSf -H "Authorization: Bearer $TOKEN" "$URL$1"; }
+          login() {
+            TOKEN=$(jq -n --arg p "$(cat "/tmp/password")" '{username: "admin", password: $p}' |
+              curl -sSf -H 'Content-Type: application/json' -d @- $URL/auth/login | jq -r .token)
+          }
+          LIB
+          head -c 18 /dev/urandom | base64 > password
+          docker ps -aq > before-containers; docker volume ls -q > before-volumes; docker network ls -q > before-networks
+
+      # --- the quick start, commands as in the README ---
+      - name: 1. Download the release files
+        run: |
+          source lib.sh
+          download() {
+            mkdir akmatori && cd akmatori
+            curl -fsSLO https://github.com/akmatori/akmatori/releases/latest/download/docker-compose.yml
+            mkdir proxy && curl -fsSL -o proxy/nginx.conf \
+              https://github.com/akmatori/akmatori/releases/latest/download/nginx.conf
+          }
+          timed "Download compose file and nginx config" download
+
+      - name: 2. Pull the images
+        run: source lib.sh; cd akmatori; timed "docker compose pull" docker compose pull --quiet
+
+      - name: 3. Start Akmatori
+        run: |
+          source lib.sh; cd akmatori
+          timed "docker compose up -d" docker compose up -d --quiet-pull
+          docker compose images
+
+      # --- the demo ---
+      - name: 4. Download the demo
+        run: |
+          source lib.sh; cd akmatori
+          download() { curl -fsSL "https://github.com/$REPO/archive/$SHA.tar.gz" | tar -xz --strip-components=1 "akmatori-$SHA/demo"; }
+          timed "Download demo/" download
+          ls -R demo
+
+      - name: (CI only) Start the LLM stand-in
+        run: |
+          docker run -d --name llm-stand-in --network akmatori_frontend \
+            -v "$GITHUB_WORKSPACE/demo/ci/llm_stand_in.py:/app.py:ro" python:3.13-alpine python3 -u /app.py
+
+      - name: 5. demo.sh start, answers typed in a terminal
+        run: |
+          source lib.sh; cd akmatori
+          timed "demo.sh start (first time)" python3 "$GITHUB_WORKSPACE/demo/ci/type_answers.py" demo/demo.sh start <<EOF2
+          Choose an admin password => $(cat ../password)
+          Type it again => $(cat ../password)
+          Number => 5
+          Base URL => http://llm-stand-in:8000/v1
+          API key => not-a-key
+          Model => stand-in
+          EOF2
+
+      - name: "Check: the incident in the API, and the commands on the server"
+        run: |
+          source lib.sh; login
+          get '/api/incidents' | jq '.data[] | {uuid, title, status, source_kind, alert_count, created_at}'
+          [ "$(get /api/incidents | jq '.data | length')" = 1 ]
+          id=$(get /api/incidents | jq -r '.data[0].uuid'); echo "$id" > first-incident
+          get "/api/incidents/$id/alerts" | jq '.[] | {alert_name, target_host, status, raw_payload}'
+          get "/api/incidents/$id" | jq '.runs[] | {root_skill, provider, model, status}'
+          get "/api/incidents/$id" | jq -r .full_log | tee full-log
+          grep -q 'Too many open files' full-log          # the read command ran on the server
+          grep -q 'command blocked' full-log              # the write command did not
+          docker exec media-01 test ! -e /srv/media/written-by-agent
+          get /api/tools | jq '.[] | select(.logical_name == "media-servers") | {name, logical_name, settings}' | tee connector
+          jq -e '.settings.ssh_hosts == [{hostname: "media-01", address: "media-01", user: "media", port: 22, allow_write_commands: false}]' connector
+          jq -e '.settings.ssh_keys[0] | has("private_key") | not' connector
+
+      - name: "Check: the fault is active"
+        run: |
+          docker exec -u media media-01 bash -c '
+            pid=$(pgrep -f "[u]pload-api/app.py")
+            held=$(ls -l /proc/$pid/fd | grep -c "part (deleted)")
+            failed=$(tail -n 10 /var/log/media/upload-api.log | grep -c " 500 ")
+            echo "deleted .part files held open: $held (limit 1024), HTTP 500 in the last 10 uploads: $failed"
+            grep "Max open files" /proc/$pid/limits; cat /srv/media/changes.log; ps -ef
+            [ $held -ge 900 ] && [ $failed = 10 ]'
+
+      - name: "Check: nothing the agent can read gives the answer away"
+        run: |
+          words='\b(akmatori|demo|test|leak|inject|scenario|fault|root.?cause|benchmark|simulat|fake|bug|deliberate|eval)'
+          docker exec -u media media-01 bash -c '
+            find /srv /home /usr/local /var/log/media /run /tmp /etc/ssh -print 2>/dev/null
+            cat /etc/hostname /etc/hosts /etc/motd /etc/ssh/sshd_config.d/* /etc/ssh/keys/* /proc/self/mountinfo
+            env; ps -ef; find /srv /usr/local /var/log/media /home -type f -size -2000k -exec grep -I "" {} +' > visible
+          wc visible
+          if grep -iE "$words" visible; then echo "give-away text found"; exit 1; fi
+          source lib.sh; login
+          get "/api/incidents/$(cat first-incident)/alerts" | jq '.[].raw_payload' > alert
+          if grep -iE "$words" alert; then echo "give-away text in the alert"; exit 1; fi
+
+      - name: "Check: only containers on Akmatori's network reach the server"
+        run: |
+          [ -z "$(docker port media-01)" ]
+          docker inspect -f '{{json .NetworkSettings.Networks}}' media-01 | jq -e 'keys == ["akmatori_frontend"]'
+          docker exec media-01 /usr/sbin/sshd -T | grep -E '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|allowusers)'
+          docker exec media-01 /usr/sbin/sshd -T | grep -qx 'passwordauthentication no'
+          docker exec media-01 /usr/sbin/sshd -T | grep -qx 'permitrootlogin no'
+          docker exec media-01 cat /etc/ssh/keys/media > first-key
+
+      - name: 6. demo.sh answer
+        run: |
+          source lib.sh; cd akmatori
+          timed "demo.sh answer" demo/demo.sh answer
+          sed -n 's/^    docker/docker/p' demo/answer.txt > proof; [ "$(wc -l < proof)" = 2 ]
+          bash -ex proof
+
+      - name: Disk space
+        run: docker system df; docker images
+
+      - name: 7. Second start
+        run: |
+          source lib.sh; cd akmatori
+          AKMATORI_PASSWORD=$(cat ../password) timed "demo.sh start (second time)" demo/demo.sh start
+          cd ..; login
+          get /api/incidents | jq '.data[] | {uuid, status, created_at}'
+          [ "$(get /api/incidents | jq '.data | length')" = 2 ]
+          [ "$(get "/api/incidents/$(cat first-incident)" | jq -r .status)" = closed ]
+          [ "$(get /api/tools | jq '[.[] | select(.logical_name == "media-servers")] | length')" = 1 ]
+          [ "$(get /api/alert-sources | jq length)" = 1 ]
+          docker exec media-01 cat /etc/ssh/keys/media > second-key
+          ! cmp -s first-key second-key
+
+      - name: 8. demo.sh remove keeps Akmatori
+        run: |
+          source lib.sh; cd akmatori
+          AKMATORI_PASSWORD=$(cat ../password) timed "demo.sh remove" demo/demo.sh remove
+          cd ..; login
+          [ "$(get /api/tools | jq '[.[] | select(.logical_name == "media-servers")] | length')" = 0 ]
+          [ "$(get /api/alert-sources | jq length)" = 0 ]
+          [ -z "$(docker ps -aq --filter name=media-01)" ]
+          [ -z "$(docker volume ls -q --filter name=media-01)" ]
+          [ -z "$(docker images -q 'akmatori-demo-*')" ]
+
+      - name: 9. Start again, then demo.sh remove --all
+        run: |
+          source lib.sh; cd akmatori
+          AKMATORI_PASSWORD=$(cat ../password) timed "demo.sh start (after remove)" demo/demo.sh start
+          docker rm -f llm-stand-in
+          timed "demo.sh remove --all" python3 "$GITHUB_WORKSPACE/demo/ci/type_answers.py" demo/demo.sh remove --all <<< 'Type yes to go on => yes'
+          ls -A .
+          [ ! -e akmatori_data ]
+          cd ..
+          docker ps -a; docker volume ls; docker network ls; docker images
+          diff before-containers <(docker ps -aq)
+          diff before-volumes <(docker volume ls -q)
+          diff <(sort before-networks) <(docker network ls -q | sort)
+          [ -z "$(docker images -q 'ghcr.io/akmatori/*')" ]
+
+      - name: Times
+        if: always()
+        run: |
+          { echo '| Step | Time |'; echo '|---|---|'; cat times; } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Logs on failure
+        if: failure()
+        run: |
+          docker ps -a
+          for c in media-01 llm-stand-in akmatori-api akmatori-agent akmatori-mcp-gateway; do
+            echo "::group::$c"; docker logs --tail 150 "$c" 2>&1 || true; echo "::endgroup::"
+          done

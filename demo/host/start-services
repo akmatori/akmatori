@@ -1,0 +1,24 @@
+#!/bin/bash
+# Starts the media services, then sshd.
+set -eu
+
+change() { echo "$(date -u +%FT%TZ) $*" >> /srv/media/changes.log; }
+
+start() { # start <service>
+  (
+    ulimit -Sn 1024
+    cd "/srv/media/$1"
+    exec setsid setpriv --reuid=media --regid=media --init-groups \
+      env -i HOME=/home/media PATH=/usr/local/bin:/usr/bin:/bin \
+      python3 -u "/srv/media/$1/app.py" >> "/var/log/media/$1.log" 2>&1 < /dev/null
+  ) &
+}
+
+mkdir -p /run/sshd
+ssh-keygen -A > /dev/null
+change "deploy partner-sync 2.0.3"
+change "restart upload-api, partner-sync (host maintenance)"
+start upload-api
+sleep 1
+start partner-sync
+exec /usr/sbin/sshd -D -e
