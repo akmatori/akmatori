@@ -122,7 +122,7 @@ In your `akmatori` folder:
 
 ```bash
 curl -fsSL https://github.com/akmatori/akmatori/archive/main.tar.gz | tar -xzf - --strip-components=1 akmatori-main/demo
-demo/demo.sh start           # asks for an admin password and your LLM key if they are not set yet
+demo/demo.sh start           # asks for the admin password (the first time, you choose it) and, if no LLM is set up, for its key
 demo/demo.sh answer          # the true cause: read it after the report
 ```
 
