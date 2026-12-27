@@ -22,8 +22,9 @@ setup() {
 }
 
 start() {
-  running akmatori-api && running akmatori-proxy ||
+  if ! running akmatori-api || ! running akmatori-proxy; then
     die "Akmatori is not running. First do the quick start in the README up to 'docker compose up -d'."
+  fi
   port=$(docker port akmatori-proxy 80/tcp | head -n 1)
   export AKMATORI_URL="http://localhost:${port##*:}"
   echo "==> Build and start the server (the first time takes a minute or two)"
