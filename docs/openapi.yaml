@@ -1639,14 +1639,14 @@ paths:
                   type: string
                 thinking_level:
                   type: string
-                  enum: [off, minimal, low, medium, high, xhigh, max]
+                  enum: ['off', minimal, low, medium, high, xhigh, max]
                 base_url:
                   type: string
                   format: uri
-                temperature: {type: number, nullable: true, minimum: 0, maximum: 2}
-                top_p: {type: number, nullable: true, minimum: 0, maximum: 1}
-                top_k: {type: integer, nullable: true, minimum: 1, maximum: 1000}
-                max_tokens: {type: integer, nullable: true, minimum: 1}
+                temperature: {type: [number, 'null'], minimum: 0, maximum: 2}
+                top_p: {type: [number, 'null'], minimum: 0, maximum: 1}
+                top_k: {type: [integer, 'null'], minimum: 1, maximum: 1000}
+                max_tokens: {type: [integer, 'null'], minimum: 1}
             examples:
               saved: {value: {id: 3}}
               typed: {value: {provider: openai, api_key: sk-your-key, model: gpt-5.5}}
