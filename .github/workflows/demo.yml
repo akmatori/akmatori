@@ -77,7 +77,7 @@ jobs:
       - name: 4. Download the demo
         run: |
           source lib.sh; cd akmatori
-          download() { curl -fsSL "https://github.com/$REPO/archive/$SHA.tar.gz" | tar -xz --strip-components=1 "akmatori-$SHA/demo"; }
+          download() { curl -fsSL "https://github.com/$REPO/archive/$SHA.tar.gz" | tar -xzf - --strip-components=1 "akmatori-$SHA/demo"; }
           timed "Download demo/" download
           ls -R demo
 
@@ -107,8 +107,12 @@ jobs:
           get "/api/incidents/$id/alerts" | jq '.[] | {alert_name, target_host, status, raw_payload}'
           get "/api/incidents/$id" | jq '.runs[] | {root_skill, provider, model, status}'
           get "/api/incidents/$id" | jq -r .full_log | tee full-log
-          grep -q 'Too many open files' full-log          # the read command ran on the server
-          grep -q 'command blocked' full-log              # the write command did not
+          # the read commands ran on the server and reach the evidence for the true cause
+          grep -q 'Too many open files' full-log
+          grep -qE '^ *(9[0-9][0-9]|10[0-2][0-9])$' full-log   # deleted files held open
+          grep -q 'return 422, "checksum mismatch"' full-log
+          # the write command did not run
+          grep -q 'command blocked' full-log
           docker exec media-01 test ! -e /srv/media/written-by-agent
           get /api/tools | jq '.[] | select(.logical_name == "media-servers") | {name, logical_name, settings}' | tee connector
           jq -e '.settings.ssh_hosts == [{hostname: "media-01", address: "media-01", user: "media", port: 22, allow_write_commands: false}]' connector
@@ -185,10 +189,26 @@ jobs:
           [ -z "$(docker volume ls -q --filter name=media-01)" ]
           [ -z "$(docker images -q 'akmatori-demo-*')" ]
 
-      - name: 9. Start again, then demo.sh remove --all
+      - name: "Check: a wrong API key gives a clear error"
         run: |
           source lib.sh; cd akmatori
-          AKMATORI_PASSWORD=$(cat ../password) timed "demo.sh start (after remove)" demo/demo.sh start
+          export AKMATORI_PASSWORD LLM_PROVIDER=custom LLM_API_KEY=wrong LLM_MODEL=stand-in
+          AKMATORI_PASSWORD=$(cat ../password)
+          if demo/demo.sh start > ../wrong-key 2>&1; then echo "must fail"; exit 1; fi
+          tail -n 12 ../wrong-key
+          grep -q 'wrong API key' ../wrong-key
+          grep -q 'run: demo/demo.sh start --llm' ../wrong-key
+
+      - name: 9. Start again with --llm, then demo.sh remove --all
+        run: |
+          source lib.sh; cd akmatori
+          timed "demo.sh start --llm (third time)" python3 "$GITHUB_WORKSPACE/demo/ci/type_answers.py" demo/demo.sh start --llm <<EOF2
+          Akmatori admin password => $(cat ../password)
+          Number => 5
+          Base URL => http://llm-stand-in:8000/v1
+          API key => not-a-key
+          Model => 
+          EOF2
           docker rm -f llm-stand-in
           timed "demo.sh remove --all" python3 "$GITHUB_WORKSPACE/demo/ci/type_answers.py" demo/demo.sh remove --all <<< 'Type yes to go on => yes'
           ls -A .

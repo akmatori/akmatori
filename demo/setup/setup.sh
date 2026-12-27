@@ -1,5 +1,5 @@
 #!/bin/sh
-# Talks to the Akmatori API for demo.sh. usage: setup.sh start|remove
+# Talks to the Akmatori API for demo.sh. usage: setup.sh start [--llm] | remove
 set -eu
 
 API=http://akmatori-api:3000
@@ -76,8 +76,8 @@ choose_llm() {
   all=$(api GET /api/settings/llm)
   active=$(printf '%s' "$all" | jq -r '.active_id as $id | .configs[]
     | select(.id == $id and .is_configured) | "\(.provider) / \(.model)"')
-  if [ -z "${LLM_API_KEY:-}" ] && [ -n "$active" ]; then
-    echo "Akmatori uses $active (change it in Settings, AI models)"
+  if [ -z "${LLM_API_KEY:-}" ] && [ -n "$active" ] && [ "${1:-}" != --llm ]; then
+    echo "Akmatori uses $active (choose again: demo.sh start --llm)"
     return
   fi
 
@@ -200,7 +200,7 @@ watch() { # prints the report when the investigation ends
   jq -r '.response // "(no answer)"' /tmp/answer
   echo
   if [ "$status" = failed ]; then
-    die "the investigation failed. Often the API key or the model name is wrong: check Settings, AI models, then run demo.sh start again."
+    die "the investigation failed. If the API key or the model is wrong, run: demo/demo.sh start --llm"
   fi
 }
 
@@ -209,7 +209,7 @@ watch() { # prints the report when the investigation ends
 case ${1:-} in
   start)
     step "Akmatori login"; login
-    step "LLM"; choose_llm
+    step "LLM"; choose_llm "${2:-}"
     wait_for 120 "the agent worker is not connected, see: docker logs akmatori-agent" worker_up
     step "Connect the server $HOST"; drop_old; connect_host
     step "Wait until uploads fail on $HOST (about a minute)"
@@ -227,5 +227,5 @@ case ${1:-} in
     step "Akmatori login"; login
     drop_old
     ;;
-  *) die "usage: setup.sh start|remove" ;;
+  *) die "usage: setup.sh start [--llm] | remove" ;;
 esac

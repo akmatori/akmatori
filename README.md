@@ -109,17 +109,24 @@ The recommended install pulls pre-built multi-arch images from GHCR — no `git 
 
 ### Try it with a broken server
 
-No server to connect yet? [`demo/`](demo) adds a small one with a real fault. Akmatori gets an alert, investigates the server over read-only SSH and reports the root cause. Then you compare the report with the true cause.
+No server to connect yet? [`demo/`](demo) adds a small one with a real fault next to your new install. Akmatori gets an alert and investigates the server over read-only SSH. Then you judge the report: one command prints the true cause.
 
-You need Akmatori running (steps 1 to 3 above), an LLM API key and a terminal with Bash or sh (on Windows: WSL). **The LLM calls cost money at your provider.** In your `akmatori` folder:
+You need:
+
+- Akmatori running (steps 1 to 3 above)
+- an LLM API key. **The LLM calls cost money at your provider.**
+- about 3.5 GB of disk space for Akmatori and the demo together
+- a terminal with `sh`, `curl` and `tar` (on Windows: WSL)
+
+In your `akmatori` folder:
 
 ```bash
-curl -fsSL https://github.com/akmatori/akmatori/archive/main.tar.gz | tar -xz --strip-components=1 akmatori-main/demo
-demo/demo.sh start           # asks for an admin password and your LLM key, if you have not set them yet
+curl -fsSL https://github.com/akmatori/akmatori/archive/main.tar.gz | tar -xzf - --strip-components=1 akmatori-main/demo
+demo/demo.sh start           # asks for an admin password and your LLM key if they are not set yet
 demo/demo.sh answer          # the true cause: read it after the report
 ```
 
-`start` prints a link to watch the investigation live, and then the report. The server is a container without open ports: only containers on Akmatori's Docker network reach it. Its SSH key is new on every start.
+`start` prints a link to watch the investigation live, and then the report. The server is a container without published ports, and its SSH key is new on every start. To use a Codex subscription, set it up in the web dashboard before `start`.
 
 Clean up with `demo/demo.sh remove` (keeps Akmatori) or `demo/demo.sh remove --all` (**deletes Akmatori too, with all its data**).
 

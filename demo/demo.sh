@@ -2,6 +2,7 @@
 # Akmatori investigates a broken server on your own machine.
 #
 #   demo.sh start          start the server, connect it, send the alert, show the report
+#   demo.sh start --llm    the same, but choose the LLM again
 #   demo.sh answer         print the true cause: read it after the report
 #   demo.sh remove         remove the server and its connectors, keep Akmatori
 #   demo.sh remove --all   remove Akmatori too, with all its data (--yes: do not ask)
@@ -9,6 +10,10 @@
 # "start" asks for what is missing. To run it without questions, set:
 #   AKMATORI_PASSWORD, LLM_PROVIDER (anthropic, openai, google, openrouter, custom),
 #   LLM_API_KEY, and if needed LLM_MODEL and LLM_BASE_URL
+#
+# The alert is handled like a real one: a connected Slack gets a message. On a
+# second start the agent may find its earlier report. For a fresh try, use
+# "remove --all" and install Akmatori again.
 # Needs: Docker with Compose v2 and a running Akmatori (quick start in the README).
 set -eu
 
@@ -18,7 +23,7 @@ demo() { docker compose -f "$here/docker-compose.yml" --profile setup "$@"; }
 running() { [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = true ]; }
 setup() {
   if [ -t 0 ] && [ -t 1 ]; then tty=; else tty=-T; fi
-  demo run --rm $tty setup "$1"
+  demo run --rm $tty setup "$@"
 }
 
 start() {
@@ -30,7 +35,7 @@ start() {
   echo "==> Build and start the server (the first time takes a minute or two)"
   demo build --quiet
   demo up -d --force-recreate media-01
-  setup start
+  setup start "$@"
   echo "Was it right? Compare: $0 answer"
 }
 
@@ -58,11 +63,13 @@ remove_all() {
   images=$(docker images -q --filter 'reference=ghcr.io/akmatori/*' | sort -u)
   # shellcheck disable=SC2086 # one argument per image
   [ -z "$images" ] || docker rmi -f $images > /dev/null || true
-  echo "Removed. Left: the folder $dir, and the public base images (alpine, debian, nginx, postgres)."
+  echo "Removed. Left: the folder $dir, the public images (alpine, nginx, postgres)"
+  echo "and Docker's build cache (delete it with: docker builder prune)."
 }
 
 case "${1:-} ${2:-}" in
   "start ") start ;;
+  "start --llm") start --llm ;;
   "answer ") cat "$here/answer.txt" ;;
   "remove ")
     if running akmatori-api; then setup remove; fi
