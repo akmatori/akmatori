@@ -21,6 +21,8 @@ infrastructure through real tools, and executes remediation behind approval gate
 
 <a href="https://img.akmatori.com/akmatori-demo-2026-11.mp4"><img width="600" alt="Watch the 3-minute Akmatori demo" src="docs/assets/demo-poster.webp" /></a>
 
+**[SRE Bench](https://akmatori.com/srebench)**: 40 LLMs investigate the same recreated incidents through Akmatori. See which ones find the root cause, and what it costs.
+
 </div>
 
 ## How It Works
