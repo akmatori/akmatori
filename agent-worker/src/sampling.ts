@@ -33,7 +33,13 @@ export interface SamplingModel {
   api?: string;
   provider?: string;
   baseUrl?: string;
-  compat?: { maxTokensField?: string };
+  compat?: {
+    maxTokensField?: string;
+    /** pi-ai `AnthropicCompat`: false on Claude models that reject temperature. */
+    supportsTemperature?: boolean;
+    /** pi-ai: true on Claude models with mid-conversation effort, which reject temperature. */
+    supportsMidConvoEffort?: boolean;
+  };
   /** The model's default output limit (pi sends it unless it had to lower it). */
   maxTokens?: number;
 }
@@ -41,13 +47,20 @@ export interface SamplingModel {
 /** Narrow pi-ai's `Model<Api>` (or anything else) to the fields we read. */
 function toSamplingModel(model: unknown): SamplingModel {
   if (!isRecord(model)) return {};
-  const compat = isRecord(model.compat) ? model.compat : undefined;
-  const maxTokensField = compat?.maxTokensField;
+  const rawCompat = isRecord(model.compat) ? model.compat : undefined;
+  const compat: NonNullable<SamplingModel["compat"]> = {};
+  if (typeof rawCompat?.maxTokensField === "string") compat.maxTokensField = rawCompat.maxTokensField;
+  if (typeof rawCompat?.supportsTemperature === "boolean") {
+    compat.supportsTemperature = rawCompat.supportsTemperature;
+  }
+  if (typeof rawCompat?.supportsMidConvoEffort === "boolean") {
+    compat.supportsMidConvoEffort = rawCompat.supportsMidConvoEffort;
+  }
   return {
     api: typeof model.api === "string" ? model.api : undefined,
     provider: typeof model.provider === "string" ? model.provider : undefined,
     baseUrl: typeof model.baseUrl === "string" ? model.baseUrl : undefined,
-    compat: typeof maxTokensField === "string" ? { maxTokensField } : undefined,
+    compat: Object.keys(compat).length > 0 ? compat : undefined,
     maxTokens: typeof model.maxTokens === "number" ? model.maxTokens : undefined,
   };
 }
@@ -166,14 +179,26 @@ export function applySamplingToPayload(
       // Anthropic rejects temperature/top_p/top_k outright once extended
       // thinking is on (and pi-ai already suppresses temperature for the same
       // reason), so honour the same constraint rather than failing the run.
+      // Claude Opus 4.7+, Sonnet 5.x and Haiku 5.5 reject temperature in
+      // every thinking mode; pi-ai (`buildParams`) skips it for models with
+      // `compat.supportsTemperature === false` or `supportsMidConvoEffort`,
+      // so follow the same flags. Not a general "adaptive" rule: synthesized
+      // specs for Anthropic-compatible endpoints set `forceAdaptiveThinking`
+      // and keep their sampling.
       const thinking = next.thinking;
       const thinkingOn = isRecord(thinking) && thinking.type === "enabled";
+      const rejectsTemperature =
+        model.compat?.supportsTemperature === false || model.compat?.supportsMidConvoEffort === true;
       if (thinkingOn) {
         drop("temperature", "Anthropic does not accept temperature with extended thinking enabled");
         drop("top_p", "Anthropic does not accept top_p with extended thinking enabled");
         drop("top_k", "Anthropic does not accept top_k with extended thinking enabled");
       } else {
-        set("temperature", p.temperature);
+        if (rejectsTemperature) {
+          drop("temperature", "this Claude model does not accept temperature");
+        } else {
+          set("temperature", p.temperature);
+        }
         set("top_p", p.top_p);
         set("top_k", p.top_k);
       }

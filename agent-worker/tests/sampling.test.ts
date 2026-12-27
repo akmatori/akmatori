@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
+import { getBuiltinModel } from "@earendil-works/pi-ai/providers/all";
 import {
   applySamplingToPayload,
   createSamplingPayloadHook,
@@ -64,6 +65,53 @@ describe("applySamplingToPayload", () => {
       expect(payload).not.toHaveProperty("top_p");
       expect(payload).not.toHaveProperty("top_k");
       expect(drops.map((d) => d.param).sort()).toEqual(["temperature", "top_k", "top_p"]);
+    });
+
+    describe("models that reject temperature", () => {
+      const thinkingModes: Array<[string, Record<string, unknown>]> = [
+        ["adaptive thinking", { thinking: { type: "adaptive" } }],
+        ["thinking disabled", { thinking: { type: "disabled" } }],
+        ["no thinking field", {}],
+      ];
+      const compats: Array<[string, Record<string, boolean>]> = [
+        ["supportsTemperature: false", { supportsTemperature: false }],
+        ["supportsMidConvoEffort: true", { supportsMidConvoEffort: true }],
+      ];
+      for (const [compatName, compat] of compats) {
+        for (const [modeName, extra] of thinkingModes) {
+          it(`drops temperature with ${compatName} and ${modeName}, keeping top_p/top_k/max_tokens`, () => {
+            const { payload, drops } = applySamplingToPayload(
+              { model: "claude-opus-4-7", max_tokens: 4096, ...extra },
+              { temperature: 0.2, top_p: 0.9, top_k: 40, max_tokens: 8192 },
+              { api: "anthropic-messages", provider: "anthropic", compat },
+            );
+            expect(payload).not.toHaveProperty("temperature");
+            expect(payload).toMatchObject({ top_p: 0.9, top_k: 40, max_tokens: 8192 });
+            expect(drops).toEqual([
+              { param: "temperature", reason: "this Claude model does not accept temperature" },
+            ]);
+          });
+        }
+      }
+
+      it("keeps temperature for forceAdaptiveThinking specs (MiniMax, compatible endpoints)", () => {
+        const { payload, drops } = applySamplingToPayload(
+          { model: "MiniMax-M3", max_tokens: 4096, thinking: { type: "adaptive" } },
+          { temperature: 0.2 },
+          { api: "anthropic-messages", provider: "minimax", compat: { forceAdaptiveThinking: true } as never },
+        );
+        expect(payload).toMatchObject({ temperature: 0.2 });
+        expect(drops).toEqual([]);
+      });
+
+      it("keeps temperature when supportsTemperature is true", () => {
+        const { payload } = applySamplingToPayload(
+          { model: "claude-sonnet-4-6", max_tokens: 4096 },
+          { temperature: 0.2 },
+          { api: "anthropic-messages", provider: "anthropic", compat: { supportsTemperature: true } },
+        );
+        expect(payload).toMatchObject({ temperature: 0.2 });
+      });
     });
   });
 
@@ -261,6 +309,44 @@ describe("createSamplingPayloadHook", () => {
     expect(second).toMatchObject({ temperature: 0.3 });
     expect(onDrop).toHaveBeenCalledTimes(1);
     expect(onDrop.mock.calls[0][0]).toContain("top_k");
+  });
+
+  describe("Claude models from pi's catalog that reject temperature", () => {
+    // Real catalog entries, so the test follows pi's own compat flags.
+    const rejecting = ["claude-opus-4-7", "claude-sonnet-5", "claude-opus-5-5", "claude-haiku-5-5"];
+
+    for (const id of rejecting) {
+      it(`agent hook: does not send temperature to ${id}`, () => {
+        const model = getBuiltinModel("anthropic", id as never);
+        expect(model).toBeDefined();
+        const onDrop = vi.fn();
+        const hook = createSamplingPayloadHook({ temperature: 0.3, top_p: 0.9 }, onDrop)!;
+        const next = hook({ model: id, max_tokens: 4096, thinking: { type: "adaptive" } }, model);
+        expect(next).not.toHaveProperty("temperature");
+        expect(next).toMatchObject({ top_p: 0.9 });
+        expect(onDrop).toHaveBeenCalledWith(
+          "sampling parameter temperature ignored: this Claude model does not accept temperature",
+        );
+      });
+    }
+
+    it("one-shot hook: passes top_p/top_k and adds no temperature", () => {
+      // oneshot-llm.ts gives the hook only top_p/top_k; pi drops temperature itself.
+      const model = getBuiltinModel("anthropic", "claude-opus-4-7" as never);
+      const onDrop = vi.fn();
+      const hook = createSamplingPayloadHook({ top_p: 0.9, top_k: 40 }, onDrop)!;
+      const next = hook({ model: "claude-opus-4-7", max_tokens: 4096 }, model);
+      expect(next).toMatchObject({ top_p: 0.9, top_k: 40 });
+      expect(next).not.toHaveProperty("temperature");
+      expect(onDrop).not.toHaveBeenCalled();
+    });
+
+    it("agent hook: still sends temperature to a Claude model that accepts it", () => {
+      const model = getBuiltinModel("anthropic", "claude-sonnet-4-6" as never);
+      expect(model).toBeDefined();
+      const hook = createSamplingPayloadHook({ temperature: 0.3 })!;
+      expect(hook({ model: "claude-sonnet-4-6", max_tokens: 4096 }, model)).toMatchObject({ temperature: 0.3 });
+    });
   });
 
   it("tolerates a model object it does not recognise", () => {

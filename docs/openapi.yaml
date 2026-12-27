@@ -1495,6 +1495,8 @@ paths:
                   description: >-
                     Sampling override. Omit to leave unchanged, null to clear.
                     When unset, no temperature is sent and the provider default applies.
+                    Ignored on Claude models that reject it (Opus 4.7 and later,
+                    Sonnet 5.x, Haiku 5.5) and under Anthropic extended thinking.
                 top_p:
                   type: number
                   nullable: true
