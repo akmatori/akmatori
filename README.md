@@ -77,17 +77,18 @@ The recommended install pulls pre-built multi-arch images from GHCR — no `git 
      https://github.com/akmatori/akmatori/releases/latest/download/nginx.conf
    ```
 
-2. (Optional) Create an `.env` to pin a specific version or configure a corporate proxy. All secrets (`POSTGRES_PASSWORD`, `JWT_SECRET`, and the admin password) are auto-generated on first run, so the file is only needed for the overrides shown below:
+2. (Optional) Create an `.env` to pin a specific version, set the admin password in advance or configure a corporate proxy. You can skip this step: the database password and the JWT secret are generated on the first start, and you choose the admin password in step 4.
 
    ```bash
    cat > .env <<'EOF'
    # AKMATORI_VERSION=1.2.0
+   # ADMIN_PASSWORD='choose-a-password'
    # HTTP_PROXY=http://proxy.corp:3128
    # HTTPS_PROXY=http://proxy.corp:3128
    EOF
    ```
 
-   `AKMATORI_VERSION` defaults to `latest`. See [Behind an HTTP proxy](#behind-an-http-proxy) for proxy details.
+   `AKMATORI_VERSION` defaults to `latest`. `ADMIN_PASSWORD` replaces the setup wizard and always wins over a password chosen there. It is read on every start and not saved, so keep it in `.env`. See [Behind an HTTP proxy](#behind-an-http-proxy) for proxy details.
 
 3. Pull and start, then verify all services show "Up":
 
@@ -97,7 +98,7 @@ The recommended install pulls pre-built multi-arch images from GHCR — no `git 
    docker compose ps
    ```
 
-4. Open the web dashboard at `http://localhost:8080` (username `admin`). The first visit runs a one-time setup wizard that lets you set the admin password.
+4. Open the web dashboard at `http://localhost:8080`. A one-time setup wizard asks you to choose the admin password (at least 8 characters) and logs you in. The username is `admin`. If you set `ADMIN_PASSWORD` in step 2, there is no wizard: log in with that password.
 
 5. Configure your LLM provider in **Settings → AI models**. For ChatGPT sign-in, follow [Use a Codex subscription](#use-a-codex-subscription).
 
@@ -129,6 +130,26 @@ Bump `AKMATORI_VERSION` in `.env` (or leave it unset to track `latest`) and:
 docker compose pull
 docker compose up -d
 ```
+
+### Uninstall
+
+This deletes Akmatori with **all its data**: database, settings, API keys and incidents. Run it in the folder with `docker-compose.yml`:
+
+```bash
+docker compose down -v --remove-orphans
+docker run --rm -v "$PWD/akmatori_data:/data" alpine:3.19 find /data -mindepth 1 -delete
+rmdir akmatori_data
+```
+
+The first command removes the containers, networks and volumes. The files in `akmatori_data` belong to the user of the containers (UID 1000), which is often not you, so a container deletes them and you need no `sudo`.
+
+The images stay on the machine. To delete Akmatori's own:
+
+```bash
+docker rmi $(docker images -q 'ghcr.io/akmatori/*')
+```
+
+For the Helm chart, see [docs/kubernetes.md](docs/kubernetes.md#uninstall).
 
 ### Kubernetes
 
@@ -234,7 +255,7 @@ Working on Akmatori itself? Build from source with the dev override, which resto
 ```bash
 git clone https://github.com/akmatori/akmatori.git
 cd akmatori
-cp .env.example .env   # edit ADMIN_PASSWORD / POSTGRES_PASSWORD
+cp .env.example .env   # optional: set ADMIN_PASSWORD to skip the setup wizard
 make dev               # docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 ```
 
@@ -248,7 +269,7 @@ make dev               # docker compose -f docker-compose.yml -f docker-compose.
 - [API Reference](https://akmatori.com/docs/api)
 - [Skills Guide](https://akmatori.com/docs/skills)
 
-**Self-hosted API docs:** every install serves interactive documentation — Swagger UI at `http://localhost:8080/api/docs` and the raw OpenAPI 3.1 spec at `http://localhost:8080/api/openapi.yaml` (no authentication required).
+**Self-hosted API docs:** every install serves interactive documentation — Swagger UI at `http://localhost:8080/api/docs` and the raw OpenAPI 3.1 spec at `http://localhost:8080/api/openapi.yaml` (no login needed, but only after the admin password is set).
 
 ## Community
 

@@ -84,9 +84,8 @@ components:
           type: integer
           description: Full reads (memory.get) and citations by runs. A search hit moves last_used_at only.
         last_used_at:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
         incident_count:
           type: integer
           readOnly: true
@@ -269,15 +268,14 @@ components:
         is_system:
           type: boolean
           description: When true, this row was seeded by the platform and cannot be deleted (returns 409). All other fields remain editable.
-        channel_id: {type: integer, nullable: true}
+        channel_id: {type: [integer, 'null']}
         enabled: {type: boolean}
-        last_run_at: {type: string, format: date-time, nullable: true}
+        last_run_at: {type: [string, 'null'], format: date-time}
         last_run_status: {type: string, enum: [ok, error, ""]}
         last_run_error: {type: string}
-        next_run_at: {type: string, format: date-time, nullable: true}
+        next_run_at: {type: [string, 'null'], format: date-time}
         channel:
           allOf: [{$ref: '#/components/schemas/Channel'}]
-          nullable: true
           description: Resolved channel for outbound posts. Omitted when the cron has no `channel_id` assigned and no workspace-default channel can be resolved at read time.
         tools_enabled:
           type: boolean
@@ -306,8 +304,7 @@ components:
         current_snapshot: {type: string, description: JSON document of the target when the proposal was created}
         proposed_content: {type: string, description: JSON document with the proposed content}
         source_incident_uuids:
-          type: object
-          nullable: true
+          type: [object, 'null']
           properties:
             uuids: {type: array, items: {type: string}}
         evaluation_run_uuid: {type: string}
@@ -379,7 +376,8 @@ components:
         description:
           type: string
         schema:
-          type: object
+          type: [object, 'null']
+          description: Settings schema of an HTTP connector type. Null for the other types.
         created_at:
           type: string
           format: date-time
@@ -405,6 +403,12 @@ components:
             Tool-specific settings. Secret values (tokens, passwords) are
             returned as "********" and SSH private keys are omitted from
             ssh_keys entries.
+          properties:
+            ssh_hosts:
+              type: array
+              description: SSH tool only. The hosts that the agent can reach.
+              items:
+                $ref: '#/components/schemas/SSHHost'
         enabled:
           type: boolean
         tool_type:
@@ -464,9 +468,8 @@ components:
           type: string
           format: date-time
         completed_at:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
         memory_extraction:
           type: string
           enum: ['', pending, running, succeeded, no_output, skipped, failed]
@@ -477,18 +480,16 @@ components:
             merged, or the row went away. failed: the retries are used up (see
             memory_extraction_error).
         memory_extraction_at:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
           description: When the current or last pass claimed the incident.
         memory_extraction_error:
           type: string
         memory_extraction_attempts:
           type: integer
         memory_extraction_retry_at:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
           description: Set while a failed attempt waits for its retry.
         memory_extraction_note:
           type: string
@@ -554,9 +555,8 @@ components:
           type: string
           format: date-time
         completed_at:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
 
     RequestDetail:
       type: object
@@ -581,9 +581,8 @@ components:
           type: string
           format: date-time
         completed_at:
-          type: string
+          type: [string, 'null']
           format: date-time
-          nullable: true
         response:
           type: string
         full_log:
@@ -667,8 +666,7 @@ components:
         settings:
           type: object
         notification_channel_id:
-          type: integer
-          nullable: true
+          type: [integer, 'null']
           description: Optional FK to a Channel that overrides the per-provider default for outbound posts.
         enabled:
           type: boolean
@@ -682,6 +680,162 @@ components:
         updated_at:
           type: string
           format: date-time
+
+    LoginResponse:
+      type: object
+      required: [token, username, expires_in]
+      properties:
+        token:
+          type: string
+          description: JWT for the Authorization header (Bearer)
+        username:
+          type: string
+        expires_in:
+          type: integer
+          description: Token expiry in seconds
+
+    LLMConfig:
+      type: object
+      description: An LLM configuration. A null sampling field means the provider default.
+      properties:
+        id:
+          type: integer
+        name:
+          type: string
+        provider:
+          type: string
+          description: One of the providers accepted on create. Older installs can hold a retired provider.
+        model:
+          type: string
+        thinking_level:
+          type: string
+          enum: ['off', minimal, low, medium, high, xhigh, max]
+        base_url:
+          type: string
+        api_key:
+          type: string
+          description: Masked. Only the last 4 characters are readable; empty when no key is stored.
+        is_configured:
+          type: boolean
+          description: >-
+            True when the configuration can be activated: it has an API key (custom also needs
+            base_url), or for openai-codex a model and a connected ChatGPT account.
+        model_in_catalog:
+          type: boolean
+          description: False for a model ID that the built-in model list does not know. Such a model can still work.
+        enabled:
+          type: boolean
+        active:
+          type: boolean
+          description: Agent runs use this configuration
+        fallback:
+          type: boolean
+        temperature:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 2
+        top_p:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+        top_k:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000
+        max_tokens:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000000
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    LLMConfigUpdateRequest:
+      type: object
+      description: >-
+        Partial update. An omitted field keeps its stored value. The provider cannot change.
+        For openai-codex, api_key, base_url and the sampling fields are not accepted.
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        api_key:
+          type: string
+          description: >-
+            The new key. Do not send the masked value from a response: it would be stored as
+            the key. An empty string clears the key, except on the active and the fallback configuration.
+        model:
+          type: string
+          description: Model ID of the provider
+        thinking_level:
+          type: string
+          enum: ['off', minimal, low, medium, high, xhigh, max]
+        base_url:
+          type: string
+          description: HTTP or HTTPS URL. Needed to activate a custom configuration. An empty string clears it.
+        temperature:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 2
+        top_p:
+          type: [number, 'null']
+          minimum: 0
+          maximum: 1
+        top_k:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000
+        max_tokens:
+          type: [integer, 'null']
+          minimum: 1
+          maximum: 1000000
+
+    SSHHost:
+      type: object
+      required: [hostname, address]
+      properties:
+        hostname:
+          type: string
+          description: Display name. The agent uses it to choose the host.
+          examples: [web-prod-1]
+        address:
+          type: string
+          description: IP address or DNS name to connect to. A host with an empty address is ignored.
+          examples: [192.168.1.10]
+        user:
+          type: string
+          default: root
+        port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          default: 22
+        key_id:
+          type: string
+          description: ID of an SSH key of this tool (see /tools/{id}/ssh-keys). Empty or omitted uses the default key.
+        jumphost_address:
+          type: string
+          description: Jump host (bastion). Empty or omitted connects directly. The jump host gets the same SSH key as the host.
+        jumphost_user:
+          type: string
+          description: Empty or omitted uses the value of user.
+        jumphost_port:
+          type: integer
+          minimum: 1
+          maximum: 65535
+          default: 22
+        allow_write_commands:
+          type: boolean
+          default: false
+          description: >-
+            False: a command runs only if it passes the read-only check of the SSH tool or matches
+            ssh_allowed_commands. True: write commands run too. Commands that match
+            ssh_denied_commands are blocked in both cases.
 
     SSHKey:
       type: object
@@ -736,6 +890,9 @@ components:
 paths:
   # ===== Authentication =====
   /auth/login:
+    # The /auth paths are not below /api.
+    servers:
+      - url: /
     post:
       summary: Login
       operationId: login
@@ -759,21 +916,16 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                properties:
-                  token:
-                    type: string
-                  username:
-                    type: string
-                  expires_in:
-                    type: integer
-                    description: Token expiry in seconds
+                $ref: '#/components/schemas/LoginResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
 
   /auth/verify:
+    # The /auth paths are not below /api.
+    servers:
+      - url: /
     get:
       summary: Verify token
       operationId: verifyToken
@@ -792,6 +944,85 @@ paths:
                     type: string
         '401':
           $ref: '#/components/responses/Unauthorized'
+
+  /auth/setup-status:
+    # The /auth paths are not below /api.
+    servers:
+      - url: /
+    get:
+      summary: Check whether the first admin password is still to be set
+      operationId: getSetupStatus
+      security: []
+      tags: [Authentication]
+      responses:
+        '200':
+          description: Setup status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [setup_required, setup_completed]
+                properties:
+                  setup_required:
+                    type: boolean
+                    description: >-
+                      True until an admin password exists. Until then, every path except
+                      /auth/setup, /auth/setup-status and /health answers 503 with the code setup_required.
+                  setup_completed:
+                    type: boolean
+                    description: >-
+                      True after POST /auth/setup. Stays false when the password only comes from
+                      ADMIN_PASSWORD in the environment.
+
+  /auth/setup:
+    # The /auth paths are not below /api.
+    servers:
+      - url: /
+    post:
+      summary: Set the first admin password
+      description: >-
+        Works once, on an install without an admin password. The response has a token, so no
+        login is needed. When ADMIN_PASSWORD is set in the environment, this call answers 403.
+      operationId: completeSetup
+      security: []
+      tags: [Authentication]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password, confirm_password]
+              additionalProperties: false
+              properties:
+                password:
+                  type: string
+                  format: password
+                  minLength: 8
+                  description: 8 to 72 bytes
+                confirm_password:
+                  type: string
+                  format: password
+                  description: The same password again
+      responses:
+        '200':
+          description: Password set, logged in as the admin user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          description: An admin password is already set (code setup_already_completed)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   # ===== Skills =====
   /skills:
@@ -1048,6 +1279,15 @@ paths:
                   description: Optional logical name; auto-derived from name if empty
                 settings:
                   type: object
+                  description: >-
+                    Tool-specific settings. For the SSH tool, send ssh_hosts here and add the
+                    private key afterwards with POST /tools/{id}/ssh-keys.
+                  properties:
+                    ssh_hosts:
+                      type: array
+                      description: SSH tool only. The hosts that the agent can reach.
+                      items:
+                        $ref: '#/components/schemas/SSHHost'
                 connector_uuid:
                   type: string
                   description: Optional connector for the new tool. Without it, a new connector is created. A connector holds at most one tool.
@@ -1105,7 +1345,13 @@ paths:
                     "********" keeps its stored value; an empty string clears it. For an HTTP
                     connector tool type a field once recorded as secret stays masked, a list or
                     object value is masked and kept like a secret, and "********" in any field
-                    keeps the stored value.
+                    keeps the stored value. For the SSH tool, send all ssh_hosts, not only the changed one.
+                  properties:
+                    ssh_hosts:
+                      type: array
+                      description: SSH tool only. The hosts that the agent can reach.
+                      items:
+                        $ref: '#/components/schemas/SSHHost'
                 enabled:
                   type: boolean
       responses:
@@ -1294,6 +1540,67 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  /incidents/{uuid}/close:
+    parameters:
+      - name: uuid
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Close incident
+      description: >-
+        Closes the incident and queues its post-incident memory pass. An incident that is still
+        pending or running, or that has firing alerts, is closed only with confirm true. Its
+        firing alerts are then marked as resolved in Akmatori.
+      operationId: closeIncident
+      tags: [Incidents]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                confirm:
+                  type: boolean
+                  default: false
+      responses:
+        '200':
+          description: Incident closed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    enum: [closed]
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: >-
+            The incident is already closed (only error in the body), or it needs confirm true
+            (requires_confirmation is true).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error:
+                    type: string
+                  requires_confirmation:
+                    type: boolean
+                  firing_alert_count:
+                    type: integer
+                  in_progress:
+                    type: boolean
+                    description: The incident is still pending or running
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /incidents/{uuid}/extract-memory:
     parameters:
       - name: uuid
@@ -1454,12 +1761,34 @@ paths:
 
   /settings/llm:
     get:
-      summary: Get LLM settings
+      summary: List the LLM configurations
+      description: >-
+        A new install already has one configuration without an API key for each provider except
+        openai-codex. To use one, set its key with PUT /settings/llm/{id}, then call
+        PUT /settings/llm/{id}/activate.
       operationId: getLLMSettings
       tags: [Settings]
       responses:
         '200':
-          description: Per-provider LLM settings
+          description: All LLM configurations
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [configs, active_id, fallback_id]
+                properties:
+                  configs:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/LLMConfig'
+                  active_id:
+                    type: integer
+                    description: >-
+                      The configuration that agent runs use. When none is activated, the first
+                      enabled one, else the first one.
+                  fallback_id:
+                    type: integer
+                    description: 0 = no fallback
     post:
       summary: Create an LLM configuration
       operationId: createLLMConfig
@@ -1488,8 +1817,7 @@ paths:
                   type: string
                   format: uri
                 temperature:
-                  type: number
-                  nullable: true
+                  type: [number, 'null']
                   minimum: 0
                   maximum: 2
                   description: >-
@@ -1498,30 +1826,33 @@ paths:
                     Ignored on Claude models that reject it (Opus 4.7 and later,
                     Sonnet 5.x, Haiku 5.5) and under Anthropic extended thinking.
                 top_p:
-                  type: number
-                  nullable: true
+                  type: [number, 'null']
                   minimum: 0
                   maximum: 1
                   description: Nucleus sampling override; null clears it back to the provider default.
                 top_k:
-                  type: integer
-                  nullable: true
+                  type: [integer, 'null']
                   minimum: 1
                   maximum: 1000
                   description: >-
                     Top-k sampling override; null clears it. Dropped for providers whose
                     API has no top_k (OpenAI, Mistral).
                 max_tokens:
-                  type: integer
-                  nullable: true
+                  type: [integer, 'null']
                   minimum: 1
                   maximum: 1000000
                   description: Output token cap override; null clears it back to the model default.
       responses:
         '201':
-          description: Created configuration
+          description: Created configuration. It is not active yet, see PUT /settings/llm/{id}/activate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LLMConfig'
         '400':
           description: Validation error (sampling parameter out of range, invalid provider/thinking_level/base_url)
+        '409':
+          description: A configuration with this name already exists
 
   /settings/llm/codex-auth:
     get:
@@ -1564,6 +1895,115 @@ paths:
       responses:
         '200': *CodexAuthResponse
         '424': *CodexAuthUnavailable
+
+  /settings/llm/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+    get:
+      summary: Get an LLM configuration
+      operationId: getLLMConfig
+      tags: [Settings]
+      responses:
+        '200':
+          description: The configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LLMConfig'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      summary: Change an LLM configuration
+      description: >-
+        Set the API key, the model or other fields. This does not activate the configuration.
+      operationId: updateLLMConfig
+      tags: [Settings]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LLMConfigUpdateRequest'
+      responses:
+        '200':
+          description: The changed configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LLMConfig'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: A configuration with this name already exists
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+    delete:
+      summary: Delete an LLM configuration
+      operationId: deleteLLMConfig
+      tags: [Settings]
+      responses:
+        '200':
+          description: Configuration deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+        '400':
+          description: The active or the last configuration cannot be deleted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /settings/llm/{id}/activate:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema:
+          type: integer
+    put:
+      summary: Activate an LLM configuration
+      description: >-
+        New agent runs use this configuration. The one that was active before is deactivated. If
+        this one was the fallback, there is no fallback afterwards. No request body. The API key
+        is not checked against the provider.
+      operationId: activateLLMConfig
+      tags: [Settings]
+      responses:
+        '200':
+          description: The configuration, with active true
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LLMConfig'
+        '400':
+          description: The configuration has no API key, a custom one has no base_url, or ChatGPT is not connected
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '424':
+          description: openai-codex only. The agent worker could not be asked for the ChatGPT sign-in.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /settings/llm/{id}/fallback:
     parameters:
@@ -2456,9 +2896,8 @@ paths:
                 settings:
                   type: object
                 notification_channel_uuid:
-                  type: string
+                  type: [string, 'null']
                   format: uuid
-                  nullable: true
                   description: Optional UUID of a Channel to route outbound posts to. When omitted, the alert source falls back to the provider's default channel.
       responses:
         '201':
@@ -2509,9 +2948,8 @@ paths:
                 settings:
                   type: object
                 notification_channel_uuid:
-                  type: string
+                  type: [string, 'null']
                   format: uuid
-                  nullable: true
                   description: Optional UUID of a Channel to route outbound posts to. Pass an empty string to clear the override.
                 enabled:
                   type: boolean
@@ -2826,7 +3264,7 @@ paths:
       responses:
         '201': { description: Created, content: { application/json: { schema: { type: object } } } }
         '400': { $ref: '#/components/responses/BadRequest' }
-        '409': { description: Name, namespace or tool name already in use }
+        '409': { description: 'Name, namespace or tool name already in use' }
   /mcp-servers/{id}:
     parameters:
       - { name: id, in: path, required: true, schema: { type: integer } }
