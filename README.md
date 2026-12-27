@@ -146,7 +146,7 @@ The first command removes the containers, networks and volumes. The files in `ak
 The images stay on the machine. To delete Akmatori's own:
 
 ```bash
-docker rmi $(docker images -q 'ghcr.io/akmatori/*')
+docker rmi -f $(docker images -q 'ghcr.io/akmatori/*')
 ```
 
 For the Helm chart, see [docs/kubernetes.md](docs/kubernetes.md#uninstall).
