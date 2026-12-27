@@ -53,6 +53,25 @@ type ToolInstance struct {
 	ToolType ToolType `gorm:"foreignKey:ToolTypeID" json:"tool_type,omitempty"`
 }
 
+// SSHHostKey is the key of one SSH server as one SSH tool instance knows it.
+// The gateway writes the rows on the first connection and compares them on
+// every later one. They are per instance and go away with it. The gateway
+// mirrors the model.
+type SSHHostKey struct {
+	ID             uint         `gorm:"primaryKey" json:"id"`
+	ToolInstanceID uint         `gorm:"not null;uniqueIndex:uniq_ssh_host_key" json:"tool_instance_id"`
+	ToolInstance   ToolInstance `gorm:"foreignKey:ToolInstanceID;constraint:OnDelete:CASCADE" json:"-"`
+	Host           string       `gorm:"type:text;not null;uniqueIndex:uniq_ssh_host_key" json:"host"` // "address:port", with a jumphost "address:port via address:port"
+	KeyType        string       `gorm:"size:64;not null" json:"key_type"`
+	Fingerprint    string       `gorm:"size:64;not null" json:"fingerprint"` // "SHA256:..."
+	CreatedAt      time.Time    `json:"created_at"`
+	UpdatedAt      time.Time    `json:"updated_at"`
+}
+
+func (SSHHostKey) TableName() string {
+	return "ssh_host_keys"
+}
+
 // EventSourceType represents the type of event source
 type EventSourceType string
 

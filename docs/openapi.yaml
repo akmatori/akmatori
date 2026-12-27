@@ -1083,7 +1083,14 @@ paths:
           $ref: '#/components/responses/NotFound'
     put:
       summary: Update tool instance
-      description: Partial update. Omitted or null fields keep their stored value.
+      description: >-
+        Partial update. Omitted or null fields keep their stored value.
+        For the SSH tool, the setting ssh_known_hosts_policy selects the check of server host keys:
+        "auto_add" (default) stores the key of a server on the first connection and refuses to
+        connect when it changes, "strict" also refuses a server whose key is not stored or accepted,
+        "ignore" does not check. The setting ssh_accepted_host_keys lists the keys that an operator
+        accepts, for example after a server was rebuilt: one "<address>:<port> SHA256:<fingerprint>"
+        per line, as the error of the refused connection shows it.
       operationId: updateTool
       tags: [Tools]
       requestBody:
@@ -1117,6 +1124,7 @@ paths:
                 $ref: '#/components/schemas/ToolInstance'
     delete:
       summary: Delete tool instance
+      description: Also deletes the SSH host keys stored for this tool.
       operationId: deleteTool
       tags: [Tools]
       responses:

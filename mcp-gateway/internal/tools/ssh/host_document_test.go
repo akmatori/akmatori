@@ -322,6 +322,7 @@ func TestExecuteOnServer_HostDocument(t *testing.T) {
 		DefaultKeyID:      "k",
 		CommandTimeout:    20,
 		ConnectionTimeout: 10,
+		KnownHostsPolicy:  hostKeyPolicyIgnore,
 		ReadHostDocument:  true,
 	}
 	ctx := context.Background()
@@ -412,6 +413,7 @@ func TestExecuteOnServer_NoHostDocument(t *testing.T) {
 		DefaultKeyID:      "k",
 		CommandTimeout:    20,
 		ConnectionTimeout: 10,
+		KnownHostsPolicy:  hostKeyPolicyIgnore,
 		ReadHostDocument:  true,
 	}
 	// A host without /etc/agents behaves as before: a first write command runs.

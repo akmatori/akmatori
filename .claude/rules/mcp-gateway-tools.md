@@ -144,6 +144,20 @@ rows (mirror models in `database/models_messaging.go`); nothing is configured tw
 - setting `read_host_document` (default true) turns it off per SSH instance
 - the rules for the agent travel in `host_document.note`; do not move them into skill prompts
 
+## SSH host keys
+
+`tools/ssh/host_keys.go`. Every connection (direct, jumphost, target behind a jumphost,
+`test_connectivity`) goes through `checkHostKey`; the check runs in the key exchange, before login.
+
+- keys are in `ssh_host_keys` (the API owns the DDL, the gateway writes the rows), per tool instance
+  and host name `address:port` or `address:port via jumphost:port`; `ON DELETE CASCADE` from
+  `tool_instances`. The gateway has no writable volume, in compose and in Helm
+- `ssh_known_hosts_policy`: `auto_add` (default) stores an unknown key and refuses a changed one,
+  `strict` refuses unknown keys too, `ignore` accepts every key and logs a warning
+- `ssh_accepted_host_keys` (textarea, `<host name> SHA256:<fingerprint>` per line) is how an operator
+  accepts a key; the errors contain the line. A used line replaces the stored key, so the line can go
+- a database error refuses the connection; only `ignore` connects without the database
+
 ## SSH command policy
 
 Read-only mode (`command_validator.go`) blocks write commands unless the host has

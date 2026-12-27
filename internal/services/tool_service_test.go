@@ -461,3 +461,40 @@ func TestUpdateToolInstance_SettingsSecretsAndSSHKeys(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteToolInstance_DeletesSSHHostKeys(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:?_foreign_keys=on"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&database.ToolType{}, &database.ToolInstance{}, &database.SSHHostKey{}); err != nil {
+		t.Fatal(err)
+	}
+	toolType := database.ToolType{Name: "ssh"}
+	if err := db.Create(&toolType).Error; err != nil {
+		t.Fatal(err)
+	}
+	svc := &ToolService{db: db}
+	var ids []uint
+	for _, name := range []string{"deleted", "kept"} {
+		instance, err := svc.CreateToolInstance(toolType.ID, name, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, instance.ID)
+		if err := db.Create(&database.SSHHostKey{ToolInstanceID: instance.ID, Host: "10.0.0.5:22", KeyType: "ssh-ed25519", Fingerprint: "SHA256:x"}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := svc.DeleteToolInstance(ids[0]); err != nil {
+		t.Fatal(err)
+	}
+	var left []uint
+	if err := db.Model(&database.SSHHostKey{}).Pluck("tool_instance_id", &left).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 || left[0] != ids[1] {
+		t.Errorf("host keys left for instances %v, want only %d", left, ids[1])
+	}
+}
