@@ -94,7 +94,8 @@ choose_llm() {
     echo "  1 Anthropic   2 OpenAI   3 Google   4 OpenRouter   5 another OpenAI-compatible endpoint"
   fi
   while [ -z "$provider" ]; do
-    case $(ask "Number") in
+    number=$(ask "Number")
+    case $number in
       1) provider=anthropic ;; 2) provider=openai ;; 3) provider=google ;;
       4) provider=openrouter ;; 5) provider=custom ;;
     esac
