@@ -25,6 +25,13 @@ ask_hidden() {
   printf '%s' "$value"
 }
 
+pick() { # pick <value from the environment> <stored value> <text>
+  if [ -n "$1" ]; then printf '%s' "$1"; return; fi
+  typed=
+  [ ! -t 0 ] || typed=$(ask "$3${2:+, Enter for $2}")
+  printf '%s' "${typed:-$2}"
+}
+
 : > /tmp/auth
 request() { # request <method> <path> [json]; sets $code, the answer is in /tmp/answer
   code=$(printf '%s' "${3:-}" | curl -s --noproxy '*' -m 60 -o /tmp/answer -w '%{http_code}' \
@@ -95,15 +102,13 @@ choose_llm() {
   row=$(printf '%s' "$all" | jq -c --arg p "$provider" '[.configs[] | select(.provider == $p)][0] // empty')
   [ -n "$row" ] || die "Akmatori has no LLM configuration for '$provider'. Add one in Settings, AI models."
   url=${LLM_BASE_URL:-}
-  [ "$provider" != custom ] || [ -n "$url" ] || url=$(ask "Base URL, for example http://192.168.1.10:8000/v1")
+  if [ "$provider" = custom ]; then
+    url=$(pick "$url" "$(printf '%s' "$row" | jq -r '.base_url // ""')" "Base URL (like http://192.168.1.10:8000/v1)")
+    [ -n "$url" ] || die "no base URL given"
+  fi
   key=${LLM_API_KEY:-}
   while [ -z "$key" ]; do key=$(ask_hidden "API key (stored only in your Akmatori)"); done
-  model=${LLM_MODEL:-}
-  if [ -z "$model" ]; then
-    model=$(printf '%s' "$row" | jq -r .model)
-    [ ! -t 0 ] || typed=$(ask "Model${model:+, Enter for $model}")
-    model=${typed:-$model}
-  fi
+  model=$(pick "${LLM_MODEL:-}" "$(printf '%s' "$row" | jq -r .model)" "Model")
   [ -n "$model" ] || die "no model given"
 
   id=$(printf '%s' "$row" | jq -r .id)
