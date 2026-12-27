@@ -32,7 +32,7 @@ start() {
   fi
   port=$(docker port akmatori-proxy 80/tcp | head -n 1)
   export AKMATORI_URL="http://localhost:${port##*:}"
-  echo "==> Build and start the server (the first time takes a minute or two)"
+  echo "==> Build and start the server (slower the first time)"
   demo build --quiet
   demo up -d --force-recreate media-01
   setup start "$@"
@@ -72,9 +72,14 @@ case "${1:-} ${2:-}" in
   "start --llm") start --llm ;;
   "answer ") cat "$here/answer.txt" ;;
   "remove ")
-    if running akmatori-api; then setup remove; fi
+    if running akmatori-api; then
+      setup remove
+      left="Its closed incidents stay in Akmatori."
+    else
+      left="Akmatori is not running: delete its connectors media-servers and media-monitoring yourself."
+    fi
     remove_demo
-    echo "Removed. Akmatori still runs, and closed incidents stay in it." ;;
+    echo "Removed the demo server. $left" ;;
   "remove --all") remove_all "${3:-}" ;;
   *) sed -n '2,/^set /{/^set /d;s/^# \{0,1\}//;p;}' "$0"; exit 2 ;;
 esac

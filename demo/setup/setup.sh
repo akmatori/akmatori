@@ -218,8 +218,8 @@ case ${1:-} in
     step "LLM"; choose_llm "${2:-}"
     wait_for 120 "the agent worker is not connected, see: docker logs akmatori-agent" worker_up
     step "Connect the server $HOST"; drop_old; connect_host
-    step "Wait until uploads fail on $HOST (about a minute)"
-    wait_for 240 "uploads do not fail, or no SSH access." uploads_fail
+    step "Wait until uploads fail on $HOST (one to two minutes)"
+    wait_for 600 "uploads do not fail, or no SSH access." uploads_fail
     echo "the last 10 uploads failed"
     step "Send the alert"; send_alert
     wait_for 180 "no incident, see: docker logs akmatori-api" incident_open
