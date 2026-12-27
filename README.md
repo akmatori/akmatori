@@ -99,7 +99,7 @@ The recommended install pulls pre-built multi-arch images from GHCR — no `git 
 
 4. Open the web dashboard at `http://localhost:8080` (username `admin`). The first visit runs a one-time setup wizard that lets you set the admin password.
 
-5. Configure your LLM provider in **Settings → AI models**. For ChatGPT sign-in, follow [Use a Codex subscription](#use-a-codex-subscription). **Test** in the configuration form checks the key and model with one short request before you save.
+5. Configure your LLM provider in **Settings → AI models**. For ChatGPT sign-in, follow [Use a Codex subscription](#use-a-codex-subscription). **Test** on the welcome screen and in the configuration form checks the key and model with one short request before you save.
 
 6. (Optional) Connect Slack:
    - **Connectors → Add → Browse connectors → Slack** to register your bot/signing/app tokens.

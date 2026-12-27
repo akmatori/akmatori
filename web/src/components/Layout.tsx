@@ -84,7 +84,7 @@ export default function Layout({ children }: LayoutProps) {
   const sidebarRef = useRef<HTMLElement>(null);
   const hamburgerRef = useRef<HTMLButtonElement>(null);
   const drawerWasOpen = useRef(false);
-  const { showOnboarding, dismissOnboarding, markComplete } = useSetupStatus();
+  const { showOnboarding, activeConfig, dismissOnboarding, markComplete } = useSetupStatus();
   const pendingProposals = usePendingProposalsCount();
   const activeItem = findNavItem(location.pathname);
   const showLabels = !collapsed || mobileOpen;
@@ -173,6 +173,7 @@ export default function Layout({ children }: LayoutProps) {
     <>
       {showOnboarding && (
         <OnboardingWizard
+          config={activeConfig}
           onComplete={markComplete}
           onSkip={dismissOnboarding}
         />
