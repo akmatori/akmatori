@@ -141,9 +141,14 @@ jobs:
         run: |
           [ -z "$(docker port media-01)" ]
           docker inspect -f '{{json .NetworkSettings.Networks}}' media-01 | jq -e 'keys == ["akmatori_frontend"]'
-          docker exec media-01 /usr/sbin/sshd -T | grep -E '^(permitrootlogin|passwordauthentication|kbdinteractiveauthentication|allowusers)'
-          docker exec media-01 /usr/sbin/sshd -T | grep -qx 'passwordauthentication no'
-          docker exec media-01 /usr/sbin/sshd -T | grep -qx 'permitrootlogin no'
+          ip=$(docker inspect -f '{{.NetworkSettings.Networks.akmatori_frontend.IPAddress}}' media-01)
+          docker run --rm --network akmatori_frontend alpine:3.19 nc -zw 3 "$ip" 22
+          if docker run --rm alpine:3.19 nc -zw 3 "$ip" 22; then echo "reachable from another network"; exit 1; fi
+          docker exec media-01 /usr/sbin/sshd -T > sshd
+          grep -x 'passwordauthentication no' sshd
+          grep -x 'kbdinteractiveauthentication no' sshd
+          grep -x 'permitrootlogin no' sshd
+          grep -x 'allowusers media' sshd
           docker exec media-01 cat /etc/ssh/keys/media > first-key
 
       - name: 6. demo.sh answer
