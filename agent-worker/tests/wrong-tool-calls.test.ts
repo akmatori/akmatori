@@ -109,6 +109,27 @@ describe("slightly wrong tool calls on the real pi SDK", () => {
   }
 
   describe("gateway_call in a script", () => {
+    it.each([
+      ["positional", 'gateway_call("ssh.execute_command", { command: "uptime" }, "media-servers")'],
+      ["object", 'gateway_call({ tool_name: "ssh.execute_command", args: { command: "uptime" }, instance: "media-servers" })'],
+    ])("sends the same request in the %s form", async (_form, call) => {
+      expect(await toolResult("execute_script", { code: `return await ${call};` })).toBe("stub answer");
+      expect(received).toEqual([
+        { name: "ssh.execute_command", arguments: { command: "uptime" }, instance: "media-servers" },
+      ]);
+    });
+
+    it("is described in the system prompt with both forms and await", async () => {
+      await run({ text: "Report" });
+      const prompt = JSON.stringify(requests[0].messages[0]);
+      expect(prompt).toContain(
+        "In a script, gateway_call({ tool_name, args, instance }) and gateway_call(tool_name, args, instance) both work.",
+      );
+      expect(prompt).toContain("Always await the calls");
+      // The guidelines of our tools are not in it, so a hint there does not help.
+      expect(prompt).not.toContain("you are calling it wrong");
+    });
+
     it("names await when the script does not wait for the call", async () => {
       const text = await toolResult("execute_script", { code: 'const r = gateway_call("ssh.get_server_info"); console.log(r);' });
       expect(text).toMatch(/^Error: Missing await: .*\(gateway_call\).*Put await before the call/);

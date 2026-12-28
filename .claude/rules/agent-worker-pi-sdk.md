@@ -146,6 +146,8 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   powered by the model …"), which pi says makes Qwen4 reason on agent turns
 - **Wrong tool calls.** Each of these texts for the model has fixed words, so that a script can count it
   in a transcript; keep the words:
+  - `Invalid gateway_call: ` (`gateway-call-form.ts`): scripts accept
+    `gateway_call(tool_name, args, instance)` and `gateway_call({ tool_name, args, instance })`
   - `Missing await: ` (error) / `Still running: ` (a line after the output) (`script-calls.ts`): a call
     of a gateway function that is still running when the script ends. It is an error when nothing in the
     script waited for it (its own `then` was never called), and a line otherwise, for example for the

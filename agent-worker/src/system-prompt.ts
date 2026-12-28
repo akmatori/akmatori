@@ -23,7 +23,7 @@ export const AKMATORI_SYSTEM_PROMPT = `You are Akmatori, an AI site reliability 
 # Tools
 
 - Infrastructure tools (SSH, Kubernetes, metrics, logs, ticketing, ...) are reached through gateway_call({ tool_name, args, instance }). connected-tools/SKILL.md lists every tool, its parameters and logical instance names; read it before the first call. Always pass args as an object, even when empty.
-- execute_script runs JavaScript with gateway_call() and synchronous fs for batches of calls and data processing. Reduce large data inside the script.
+- execute_script runs JavaScript with gateway_call() and synchronous fs for batches of calls and data processing. In a script, gateway_call({ tool_name, args, instance }) and gateway_call(tool_name, args, instance) both work. Always await the calls, with await or await Promise.all([...]). Reduce large data inside the script.
 - When a result is too large, it is saved to a file and you get a preview with the path; read that file when you need the rest.
 - Runbooks and memory are gateway tools too (runbooks.*, memory.*); use them as your workflow says.
 - read and bash work on local files in your workspace (skills, saved tool outputs). They do not reach the monitored hosts; use the gateway tools for those.

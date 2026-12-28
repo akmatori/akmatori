@@ -222,6 +222,42 @@ describe("ScriptExecutor", () => {
     });
   });
 
+  describe("forms of gateway_call", () => {
+    it.each([
+      ['gateway_call("a.b", { x: 1 }, "prod")', { x: 1 }, "prod"],
+      ['gateway_call({ tool_name: "a.b", args: { x: 1 }, instance: "prod" })', { x: 1 }, "prod"],
+      ['gateway_call("a.b")', {}, undefined],
+      ['gateway_call({ tool_name: "a.b" })', {}, undefined],
+      ['gateway_call("a.b", null, null)', {}, undefined],
+      ['gateway_call({ tool_name: "a.b", args: null, instance: null })', {}, undefined],
+    ])("accepts %s", async (call, args, instance) => {
+      const { executor, client } = createExecutor();
+      await executor.execute(`return await ${call};`);
+      expect(client.call).toHaveBeenCalledTimes(1);
+      expect(client.call).toHaveBeenCalledWith("a.b", args, instance, expect.any(AbortSignal));
+    });
+
+    const right = 'This call was not sent. Write await gateway_call("ssh.execute_command", { command: "uptime" }, "prod-ssh") or ' +
+      'await gateway_call({ tool_name: "ssh.execute_command", args: { command: "uptime" }, instance: "prod-ssh" })';
+    const noName = `Invalid gateway_call: the first argument must be the tool name or an object with tool_name. ${right}`;
+    it.each([
+      ["gateway_call()", noName],
+      ["gateway_call(42)", noName],
+      ['gateway_call(["a.b"])', noName],
+      ['gateway_call({ command: "uptime" })', noName],
+      ['gateway_call("a.b", "uptime")', `Invalid gateway_call: args must be an object. ${right}`],
+      ['gateway_call({ tool_name: "a.b", args: ["uptime"] })', `Invalid gateway_call: args must be an object. ${right}`],
+      ['gateway_call("a.b", {}, { servers: ["web-01"] })', `Invalid gateway_call: instance must be a string. ${right}`],
+      ['gateway_call("a.b", {}, "prod", ["web-01"])', `Invalid gateway_call: there are more than three arguments. ${right}`],
+      ['gateway_call({ tool_name: "a.b" }, { command: "uptime" })', `Invalid gateway_call: the object must be the only argument. ${right}`],
+    ])("refuses %s, with and without await, and sends nothing", async (call, message) => {
+      const { executor, client } = createExecutor();
+      await expect(executor.execute(`return await ${call};`)).rejects.toThrow(`Script execution error: ${message}`);
+      await expect(executor.execute(`${call}; return "done";`)).rejects.toThrow(`Script execution error: ${message}`);
+      expect(client.call).not.toHaveBeenCalled();
+    });
+  });
+
   describe("calls that are still running when the script ends", () => {
     const FUNCTIONS = ["gateway_call", "list_tools_for_tool_type", "list_tool_types", "get_tool_detail"];
 

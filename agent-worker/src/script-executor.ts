@@ -10,6 +10,7 @@ import * as vm from "node:vm";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { GatewayClient } from "./gateway-client.js";
+import { parseScriptCall } from "./gateway-call-form.js";
 import { errorText, ScriptCalls, type ScriptCallReport } from "./script-calls.js";
 
 // ---------------------------------------------------------------------------
@@ -89,7 +90,8 @@ export class ScriptExecutor {
    * Execute a script in an isolated vm context.
    *
    * The script receives:
-   * - `gateway_call(toolName, args, instance?)` — async, calls MCP Gateway
+   * - `gateway_call(toolName, args?, instance?)` or
+   *   `gateway_call({ tool_name, args?, instance? })` — async, calls MCP Gateway
    * - `list_tools_for_tool_type(toolType)` — async, lists available tools by type
    * - `list_tool_types()` — async, lists all available tool types
    * - `get_tool_detail(toolName)` — async, gets tool schema
@@ -143,15 +145,12 @@ export class ScriptExecutor {
     // and does not become an unhandled rejection when controller.abort() fires.
     const calls = new ScriptCalls();
     internalSignal.addEventListener("abort", () => calls.end(), { once: true });
-    context.__gw_call = (
-      toolName: string,
-      args: Record<string, unknown> = {},
-      instance?: string,
-    ) =>
+    context.__gw_call = (...params: unknown[]) =>
       calls.start("gateway_call", async () => {
         if (internalSignal.aborted) {
           throw new Error("Script aborted");
         }
+        const { toolName, args, instance } = parseScriptCall(params);
         const result = await this.client.call(toolName, args, instance, internalSignal);
         return result.data;
       });
@@ -213,7 +212,7 @@ export class ScriptExecutor {
         // Non-async wrappers return the promise of ScriptCalls directly.
         // Wrapping them in async would create a new follower promise per call,
         // which waits for the call, so a missing await would not be noticed.
-        globalThis.gateway_call = (name, args, instance) => gc(name, args, instance);
+        globalThis.gateway_call = (...params) => gc(...params);
         globalThis.list_tools_for_tool_type = (toolType) => gs(toolType);
         globalThis.list_tool_types = () => glt();
         globalThis.get_tool_detail = (toolName) => gd(toolName);
