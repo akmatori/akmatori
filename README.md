@@ -5,7 +5,7 @@
 **Self-hosted, AI-powered AIOps platform for SRE teams.**
 
 Ingests alerts from your monitoring stack, investigates them with LLM agents that reach your
-infrastructure through real tools, and executes remediation behind approval gates.
+infrastructure through real tools, and reports the root cause with suggested next steps.
 
 [![GitHub release](https://img.shields.io/github/v/release/akmatori/akmatori)](https://github.com/akmatori/akmatori/releases/latest)
 [![License](https://img.shields.io/github/license/akmatori/akmatori)](LICENSE)
@@ -27,15 +27,15 @@ infrastructure through real tools, and executes remediation behind approval gate
 
 1. **An alert fires** — from an Alertmanager, PagerDuty, Grafana, Datadog, or Zabbix webhook, a monitored Slack channel, or a cron schedule.
 2. **An agent investigates** — a full LLM agent session queries your infrastructure through gateway tools (SSH, Kubernetes, Zabbix, Grafana, VictoriaMetrics, …) and consults your runbooks and cross-incident memory through built-in search tools.
-3. **Remediation waits for you** — risky actions become proposals you approve in the UI or Slack before anything executes.
+3. **You get a report** — the root cause with the evidence, and suggested next steps by priority.
 4. **Results land where you work** — findings post back to the dashboard and your Slack channels, and durable learnings are written to memory for the next incident.
 
 ## Key Features
 
 - **Multi-LLM**: OpenAI, ChatGPT sign-in for Codex subscriptions, Anthropic, Google, OpenRouter, or any OpenAI-compatible on-prem endpoint (GLM, Kimi, Mistral, LLaMA, …)
 - **Multi-source alert ingestion**: Alertmanager, PagerDuty, Grafana, Datadog, and Zabbix webhooks, plus Slack channel monitoring
-- **Agentic investigation**: every incident runs a full agent session that searches your runbooks and cross-incident memory before it touches infrastructure
-- **Approval-gated remediation**: risky actions become proposals you approve in the UI or Slack before anything executes
+- **Agentic investigation**: every incident runs a full agent session that is told to search your runbooks and past incidents first
+- **Reviewed suggestions**: an optional job suggests cron jobs and skill prompt changes from past incidents. Each one waits for your approval in the UI
 - **Connectors**: one page for everything the agent connects to: tools (monitoring, Kubernetes, SSH, databases, ticketing, HTTP APIs), alert webhooks, messaging (Slack; Telegram, Discord and Zulip for posting) and custom remote MCP servers (URL + token, API key header or OAuth sign-in). Channels and alert webhooks live inside their connector; every enabled connector is available to every skill
 - **Guarded SSH**: hosts are read-only by default; per SSH connector you can allow specific commands (`systemctl restart nginx`) on read-only hosts and deny commands (`reboot`) on every host
 - **Host notes for the agent**: on the first SSH command of an incident on a host, Akmatori reads the host's `/etc/agents` file and the `agents.d` drop-in directories ([etc-agents.org](https://etc-agents.org), a draft spec) and gives the text to the agent as context: what the machine is for, who owns it, what not to touch. A file counts only if root owns it and group and others cannot write it. If the first command is a write command, it is held once so that the agent reads the notes first. [Details](docs/host-document.md)
@@ -47,20 +47,20 @@ infrastructure through real tools, and executes remediation behind approval gate
 - **[Agent Skills](https://github.com/agentskills/agentskills) format**: skills follow the open Agent Skills specification for portability across AI agents
 - **Context files**: upload reference documents the agent uses during incident analysis
 - **Web dashboard**: manage incidents, skills, tools, and settings through a modern, mobile-responsive UI
-- **Self-hosted**: your data never leaves your infrastructure
+- **Self-hosted**: Akmatori and its database run on your servers. What the agent reads goes to the LLM you choose, a hosted one or your own
 
 ## Supported LLM Providers
 
 | Provider | Models |
 |----------|--------|
-| **OpenAI** | GPT-6.1 Sol, GPT-6 (Sol / Astra / Luna), GPT-5.6 (Terra / Sol / Luna), GPT-5.5, GPT-5.5 Pro, GPT-5.4, GPT-5.4 Mini, GPT-5.3 Codex, GPT-5 Mini, o4-mini |
+| **OpenAI** | GPT-6.1 Sol, GPT-6 (Sol / Astra / Luna), GPT-5.6 (Terra / Sol / Luna), GPT-5.5, GPT-5.5 Pro, GPT-5.4, GPT-5.4 Mini, GPT-5.3 Codex, GPT-5 Mini |
 | **Codex Subscription** | GPT-6.1 Sol, GPT-6 (Sol / Astra / Luna), GPT-5.6 (Terra / Sol / Luna), subject to your ChatGPT account's access |
-| **Anthropic** | Claude Fable 5.1 / 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Opus 4.8 / 4.7, Sonnet 4.6, Haiku 4.5 |
-| **Google** | Gemini 3.1 Pro Preview, Gemini 3.5 – 3.8 Flash, Gemini 3.1 Flash Lite, Gemini 3 Pro / Flash Preview, Gemini 2.5 Pro / Flash, 2.0 Flash |
+| **Anthropic** | Claude Fable 5.1 / 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Opus 4.8 / 4.7, Sonnet 4.6, Haiku 5.5 / 4.5 |
+| **Google** | Gemini 3.1 Pro Preview, Gemini 3.5 – 3.8 Flash, Gemini 3.1 Flash Lite, Gemini 3 Flash Preview, Gemini 2.5 Pro / Flash |
 | **OpenRouter** | 100+ models from every major lab |
 | **Custom / On-prem** | Any OpenAI-compatible endpoint (GLM, Kimi, Mistral, LLaMA, vLLM, …) |
 
-Model lists track the in-app picker. API-key providers also accept custom model IDs.
+These are examples; the in-app picker shows the current list. API-key providers also accept custom model IDs.
 
 ## Quick Start
 
@@ -124,7 +124,7 @@ Docker Compose preserves the worker's credential file in the `agent_sessions` vo
 
 ### Upgrade
 
-Bump `AKMATORI_VERSION` in `.env` (or leave it unset to track `latest`) and:
+Read the [release notes](https://github.com/akmatori/akmatori/releases) first: some releases need a new `docker-compose.yml` or a database backup. Then bump `AKMATORI_VERSION` in `.env` (or leave it unset to track `latest`) and:
 
 ```bash
 docker compose pull
@@ -219,13 +219,16 @@ Akmatori uses a secure multi-container architecture:
 │  Alert Sources  │────▶│    API Server   │◀───▶│   PostgreSQL    │
 │  (Prometheus,   │     │  (Go backend)   │     │   (incidents,   │
 │   PagerDuty,    │     │                 │     │   credentials)  │
-│   Datadog...)   │     └────────┬────────┘     └─────────────────┘
-└─────────────────┘              │
+│   Datadog...)   │     │                 │     └─────────────────┘
+└─────────────────┘     │                 │
+┌─────────────────┐     │                 │
+│  Slack Bot      │◀───▶│                 │
+└─────────────────┘     └────────┬────────┘
                                  │ WebSocket
-┌─────────────────┐              ▼
-│  Slack Bot      │◀───▶┌─────────────────┐     ┌─────────────────┐
-│                 │     │  Agent Worker   │◀───▶│   MCP Gateway   │
-└─────────────────┘     │  (pi-mono)      │     │  (SSH, APIs,    │
+                                 ▼
+                        ┌─────────────────┐     ┌─────────────────┐
+                        │  Agent Worker   │◀───▶│   MCP Gateway   │
+                        │  (pi-mono)      │     │  (SSH, APIs,    │
                         │                 │     │   runbooks,     │
                         │                 │     │   memory)       │
                         └────────┬────────┘     └─────────────────┘
