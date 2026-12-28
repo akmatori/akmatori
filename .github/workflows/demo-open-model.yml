@@ -19,9 +19,9 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - { model: 'qwen3.5:4b-q4_K_M', run: first look }
-          - { model: 'qwen3.5:9b-q4_K_M', run: first look }
-          - { model: 'lfm2.5:8b-a1b-q4_K_M', run: first look }
+          - { model: 'qwen3.5:9b-q4_K_M', run: fresh run 1 }
+          - { model: 'qwen3.5:9b-q4_K_M', run: fresh run 2 }
+          - { model: 'qwen3.5:9b-q4_K_M', run: fresh run 3 }
     defaults:
       run:
         shell: bash
@@ -145,7 +145,43 @@ jobs:
       - name: All files as text (tar.xz, base64)
         if: always()
         run: |
-          sudo tar -C akmatori/akmatori_data -cf out/workspaces.tar incidents 2>/dev/null || true
-          sudo chown "$USER" out/workspaces.tar || true
-          tar -cJf out.tar.xz out; ls -l out out.tar.xz; sha256sum out.tar.xz
+          ls -l out
+          sudo python3 "$TOOLS/pack.py" out akmatori/akmatori_data/incidents
+          sha256sum out.tar.xz
           echo "----- BEGIN FILES -----"; base64 -w 1000 out.tar.xz; echo "----- END FILES -----"
+
+  # No model: prints the log of the first job with qwen3.5:4b again, without its
+  # largest files. The original is too long to read.
+  earlier-log:
+    name: Log of job 161392900229 again, shorter
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: /tmp
+    env:
+      TOOLS: ${{ github.workspace }}/.github/open-model
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and print
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/akmatori/akmatori/actions/jobs/161392900229/logs > earlier.log
+          ls -l earlier.log
+          python3 -I "$TOOLS/unpack.py" earlier.log earlier
+          stop=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n'); echo "::stop-commands::$stop"
+          head -c 1500000 earlier/job.log; echo
+          echo "printed at most 1500000 of $(wc -c < earlier/job.log) bytes; the complete files are at the end"
+          echo "== files of that job"; ls -lS earlier/out
+          echo "== largest files in its workspaces.tar"
+          tar -tvf earlier/out/workspaces.tar | sort -k3 -n -r > list; sed -n 1,25p list
+          echo "LEFT OUT: workspaces.tar, $(wc -c < earlier/out/workspaces.tar) bytes"; rm earlier/out/workspaces.tar
+          python3 -I "$TOOLS/pack.py" earlier/out
+          sha256sum out.tar.xz
+          echo "----- BEGIN FILES -----"; base64 -w 1000 out.tar.xz; echo "----- END FILES -----"
+          echo "::$stop::"
