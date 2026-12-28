@@ -5,7 +5,8 @@
 **Self-hosted, AI-powered AIOps platform for SRE teams.**
 
 Ingests alerts from your monitoring stack, investigates them with LLM agents that reach your
-infrastructure through real tools, and reports the root cause with suggested next steps.
+infrastructure through real tools, and reports the likely root cause or what is still unknown,
+with suggested next steps.
 
 [![GitHub release](https://img.shields.io/github/v/release/akmatori/akmatori)](https://github.com/akmatori/akmatori/releases/latest)
 [![License](https://img.shields.io/github/license/akmatori/akmatori)](LICENSE)
@@ -27,14 +28,14 @@ infrastructure through real tools, and reports the root cause with suggested nex
 
 1. **An alert fires** — from an Alertmanager, PagerDuty, Grafana, Datadog, or Zabbix webhook, a monitored Slack channel, or a cron schedule.
 2. **An agent investigates** — a full LLM agent session queries your infrastructure through gateway tools (SSH, Kubernetes, Zabbix, Grafana, VictoriaMetrics, …) and consults your runbooks and cross-incident memory through built-in search tools.
-3. **You get a report** — the root cause with the evidence, and suggested next steps by priority.
-4. **Results land where you work** — findings post back to the dashboard and your Slack channels, and durable learnings are written to memory for the next incident.
+3. **You get a report** — the likely root cause or what is still unknown, with the evidence, and suggested next steps by priority.
+4. **Results land where you work** — findings go to the dashboard and, if you connect them, to your Slack channels. Durable learnings can be saved to memory for the next incident.
 
 ## Key Features
 
 - **Multi-LLM**: OpenAI, ChatGPT sign-in for Codex subscriptions, Anthropic, Google, OpenRouter, or any OpenAI-compatible on-prem endpoint (GLM, Kimi, Mistral, LLaMA, …)
 - **Multi-source alert ingestion**: Alertmanager, PagerDuty, Grafana, Datadog, and Zabbix webhooks, plus Slack channel monitoring
-- **Agentic investigation**: every incident runs a full agent session that is told to search your runbooks and past incidents first
+- **Agentic investigation**: an investigation is a full agent session that is told to search your runbooks and past incidents first
 - **Reviewed suggestions**: an optional job suggests cron jobs and skill prompt changes from past incidents. Each one waits for your approval in the UI
 - **No approval step**: commands and connector actions run without asking you, as far as the connector allows them. Give the agent its own SSH user without write rights and without `sudo` (if you leave the user of a host empty, Akmatori logs in as `root`)
 - **Connectors**: one page for everything the agent connects to: tools (monitoring, Kubernetes, SSH, databases, ticketing, HTTP APIs), alert webhooks, messaging (Slack; Telegram, Discord and Zulip for posting) and custom remote MCP servers (URL + token, API key header or OAuth sign-in). Channels and alert webhooks live inside their connector; every enabled connector is available to every skill
@@ -99,7 +100,7 @@ The recommended install pulls pre-built multi-arch images from GHCR — no `git 
    docker compose ps
    ```
 
-4. Open the web dashboard at `http://localhost:8080`. A one-time setup wizard asks you to choose the admin password (at least 8 characters) and logs you in. The username is `admin`. If you set `ADMIN_PASSWORD` in step 2, there is no wizard: log in with that password.
+4. Open the web dashboard at `http://localhost:8080`. A one-time setup wizard asks you to choose the admin password (at least 8 characters, at most 72 bytes) and logs you in. The username is `admin`. If you set `ADMIN_PASSWORD` in step 2, there is no wizard: log in with that password.
 
 5. Configure your LLM provider in **Settings → AI models**. For ChatGPT sign-in, follow [Use a Codex subscription](#use-a-codex-subscription).
 
@@ -142,7 +143,7 @@ docker run --rm -v "$PWD/akmatori_data:/data" alpine:3.19 find /data -mindepth 1
 rmdir akmatori_data
 ```
 
-The first command removes the containers, networks and volumes. The files in `akmatori_data` belong to the user of the containers (UID 1000), which is often not you, so a container deletes them and you need no `sudo`.
+The first command removes the containers, networks and volumes. The files in `akmatori_data` belong to the users of the containers (UID 1000 and 1001), which are often not you, so a container deletes them and you need no `sudo`.
 
 The images stay on the machine. To delete Akmatori's own:
 

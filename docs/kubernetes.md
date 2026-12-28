@@ -6,7 +6,7 @@ The Helm chart in [`charts/akmatori`](../charts/akmatori) installs the same serv
 | Component | Kind | Notes |
 |---|---|---|
 | `akmatori-api` | Deployment (1 replica) | REST API, webhooks, crons, agent WebSocket |
-| `akmatori-agent` | Deployment (1 replica) | pi agent worker; no database access |
+| `akmatori-agent` | Deployment (1 replica) | pi agent worker; no database credentials |
 | `akmatori-mcp-gateway` | Deployment | Tool calls with run-scoped auth |
 | `akmatori-frontend` | Deployment | Web UI (static files) |
 | `akmatori` | Deployment + Service | nginx proxy, the only entry point |
