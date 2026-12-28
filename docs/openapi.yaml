@@ -1812,7 +1812,7 @@ paths:
                   type: string
                 thinking_level:
                   type: string
-                  enum: [off, minimal, low, medium, high, xhigh, max]
+                  enum: ['off', minimal, low, medium, high, xhigh, max]
                 base_url:
                   type: string
                   format: uri
