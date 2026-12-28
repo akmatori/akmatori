@@ -11,6 +11,7 @@ import { Type, type Static } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { GatewayClient, CallResult, ListToolsResult, ToolDetailResult } from "./gateway-client.js";
 import { ScriptError, ScriptExecutor } from "./script-executor.js";
+import { misplacedFieldError } from "./gateway-call-form.js";
 import { limitToolOutput } from "./tool-output-limit.js";
 
 // Re-export the ToolDefinition type from pi-coding-agent for convenience.
@@ -106,6 +107,8 @@ export function createGatewayFetchTool(ctx: GatewayToolContext) {
       _onUpdate: unknown,
     ) => {
       try {
+        const misplaced = misplacedFieldError(params, "gateway_fetch");
+        if (misplaced) throw new Error(misplaced);
         const result: CallResult = await ctx.client.call(
           params.tool_name,
           params.args as Record<string, unknown>,
@@ -156,6 +159,9 @@ export function createGatewayCallTool(ctx: GatewayToolContext) {
       _onUpdate: unknown,
     ) => {
       try {
+        // pi's validation lets unknown fields through.
+        const misplaced = misplacedFieldError(params);
+        if (misplaced) throw new Error(misplaced);
         const result: CallResult = await ctx.client.call(
           params.tool_name,
           params.args as Record<string, unknown>,

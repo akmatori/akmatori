@@ -250,6 +250,11 @@ describe("ScriptExecutor", () => {
       ['gateway_call("a.b", {}, { servers: ["web-01"] })', `Invalid gateway_call: instance must be a string. ${right}`],
       ['gateway_call("a.b", {}, "prod", ["web-01"])', `Invalid gateway_call: there are more than three arguments. ${right}`],
       ['gateway_call({ tool_name: "a.b" }, { command: "uptime" })', `Invalid gateway_call: the object must be the only argument. ${right}`],
+      [
+        'gateway_call({ tool_name: "a.b", args: {}, servers: ["web-01"], user: "root" })',
+        'Misplaced field: gateway_call has no field "servers", "user". This call was not sent. ' +
+          'If it is a parameter of the tool, put it inside args: gateway_call({ tool_name: "a.b", args: { ..., "servers": ..., "user": ... } })',
+      ],
     ])("refuses %s, with and without await, and sends nothing", async (call, message) => {
       const { executor, client } = createExecutor();
       await expect(executor.execute(`return await ${call};`)).rejects.toThrow(`Script execution error: ${message}`);

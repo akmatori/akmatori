@@ -108,6 +108,34 @@ describe("slightly wrong tool calls on the real pi SDK", () => {
     return typeof message.content === "string" ? message.content : message.content.map((c: any) => c.text).join("");
   }
 
+  describe("a field next to args", () => {
+    it("is refused with an error that names it, and nothing is sent", async () => {
+      const text = await toolResult("gateway_call", {
+        tool_name: "ssh.execute_command",
+        args: { command: "uptime" },
+        servers: ["media-01"],
+      });
+      expect(text).toBe(
+        'Error: Misplaced field: gateway_call has no field "servers". This call was not sent. ' +
+          "If it is a parameter of the tool, put it inside args: " +
+          'gateway_call({ tool_name: "ssh.execute_command", args: { ..., "servers": ... } })',
+      );
+      expect(received).toEqual([]);
+    });
+
+    it("does not concern instance", async () => {
+      const text = await toolResult("gateway_call", {
+        tool_name: "ssh.execute_command",
+        args: { command: "uptime", servers: ["media-01"] },
+        instance: "media-servers",
+      });
+      expect(text).toBe("stub answer");
+      expect(received).toEqual([
+        { name: "ssh.execute_command", arguments: { command: "uptime", servers: ["media-01"] }, instance: "media-servers" },
+      ]);
+    });
+  });
+
   describe("gateway_call in a script", () => {
     it.each([
       ["positional", 'gateway_call("ssh.execute_command", { command: "uptime" }, "media-servers")'],

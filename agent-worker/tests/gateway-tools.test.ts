@@ -964,6 +964,24 @@ describe("createGatewayFetchTool (codemode-only)", () => {
   });
 });
 
+describe("fields next to args", () => {
+  it.each([
+    ["gateway_call", createGatewayCallTool],
+    ["gateway_fetch", createGatewayFetchTool],
+  ])("%s refuses them and calls nothing", async (name, create) => {
+    const client = createMockClient();
+    const tool = create({ client });
+    const params = { tool_name: "ssh.execute_command", args: { command: "uptime" }, servers: ["web-01"] };
+    const result = await tool.execute("c1", params as GatewayCallInput, undefined, undefined, {} as any);
+    expect((result.content[0] as any).text).toBe(
+      `Error: Misplaced field: ${name} has no field "servers". This call was not sent. ` +
+        "If it is a parameter of the tool, put it inside args: " +
+        `${name}({ tool_name: "ssh.execute_command", args: { ..., "servers": ... } })`,
+    );
+    expect(client.call).not.toHaveBeenCalled();
+  });
+});
+
 describe("execute_script with calls that are still running at the end", () => {
   let tmpDir: string;
 
