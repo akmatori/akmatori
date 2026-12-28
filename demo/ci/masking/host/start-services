@@ -1,0 +1,15 @@
+#!/bin/bash
+# PostgreSQL takes its password from /srv/postgres/db.env. The orders service
+# still has the one from before the last change.
+set -eu
+# Not sourced: the shell would change special characters.
+value() { sed -n "s/^$1=//p" /srv/postgres/db.env; }
+POSTGRES_USER=$(value POSTGRES_USER) POSTGRES_PASSWORD=$(value POSTGRES_PASSWORD)
+pg_ctlcluster "$(pg_lsclusters -h | cut -d' ' -f1)" main start
+su postgres -c 'psql -q -v ON_ERROR_STOP=1' <<SQL
+CREATE USER $POSTGRES_USER PASSWORD '${POSTGRES_PASSWORD//\'/\'\'}';
+CREATE DATABASE orders;
+SQL
+su ops -c 'python3 -u /srv/orders/app.py >> /var/log/orders/orders.log 2>&1 &'
+mkdir -p /run/sshd
+exec /usr/sbin/sshd -D -e
