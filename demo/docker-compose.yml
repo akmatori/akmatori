@@ -1,0 +1,48 @@
+# The demo server for ./demo.sh, next to a running Akmatori install.
+# No port is published: only containers on Akmatori's own network reach it.
+name: akmatori-demo
+
+services:
+  media-01:
+    build: ./host
+    image: akmatori-demo-host
+    container_name: media-01
+    hostname: media-01
+    init: true
+    restart: "no"
+    mem_limit: 256m
+    cpus: 1
+    pids_limit: 200
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - akmatori
+    volumes:
+      - keys:/etc/ssh/keys:ro   # public key only
+
+  # Runs once per command: talks to the Akmatori API, then goes away.
+  setup:
+    profiles: [setup]
+    build: ./setup
+    image: akmatori-demo-setup
+    environment:
+      - AKMATORI_URL
+      - AKMATORI_PASSWORD
+      - LLM_PROVIDER
+      - LLM_API_KEY
+      - LLM_MODEL
+      - LLM_BASE_URL
+    networks:
+      - akmatori
+    volumes:
+      - keys:/keys
+
+networks:
+  akmatori:
+    external: true
+    name: akmatori_frontend
+
+volumes:
+  keys:
+    # Neutral on purpose: the agent can read this name in /proc/self/mountinfo.
+    name: media-01_ssh-keys
