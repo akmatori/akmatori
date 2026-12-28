@@ -25,6 +25,7 @@ import { getBuiltinModel, getBuiltinModels } from "@earendil-works/pi-ai/provide
 import type { AssistantMessage, Model, ThinkingLevel as PiThinkingLevel } from "@earendil-works/pi-ai";
 import type { LLMSettings, ExecuteResult, ProxyConfig, ThinkingLevel, ToolAllowlistEntry } from "./types.js";
 import { applyProxyConfig } from "./proxy.js";
+import { PROVIDER_TIMEOUT_MS } from "./provider-timeout.js";
 import { CODEX_PROVIDER, createCodexRuntime, isCodexAuthError, resolveCodexAccessToken } from "./codex-auth.js";
 import { createSamplingPayloadHook, pickSamplingParams } from "./sampling.js";
 import {
@@ -138,7 +139,7 @@ const BASH_TOOL_GUIDELINES: string[] = [
  * against slow on-prem/OpenRouter models that would otherwise abort mid-stream.
  */
 const DEFAULT_PROVIDER_RETRY = {
-  timeoutMs: 600_000,
+  timeoutMs: PROVIDER_TIMEOUT_MS,
   maxRetries: 3,
   maxRetryDelayMs: 60_000,
 } as const;

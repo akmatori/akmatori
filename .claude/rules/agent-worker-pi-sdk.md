@@ -162,6 +162,10 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   - `Use gateway_call: ` (`tool-not-found-hint.ts`): added to pi's `Tool x.y not found`. An unknown tool
     causes no `tool_result` event, so a `message_end` handler replaces the message. The run log is written
     from `tool_execution_end` and shows pi's text without the hint
+- **Provider time limits.** `PROVIDER_TIMEOUT_MS` (10 min, `provider-timeout.ts`) is pi's
+  `retry.provider.timeoutMs` and undici's `headersTimeout`/`bodyTimeout`. `proxy.ts` sets the undici limits
+  on each request: as options of `EnvHttpProxyAgent` they do not reach an `http://` server behind a proxy
+  (undici 8.14.1), and undici's default of 5 min applies
 - **Tool results are plain text** (`model-text.ts`): `gateway_call` objects and JSON returned by
   `execute_script` render YAML-like with multi-line strings as blocks, never escaped `\n` JSON
 - **OpenRouter attribution.** `resolveModel()` adds `OPENROUTER_ATTRIBUTION_HEADERS` (Akmatori

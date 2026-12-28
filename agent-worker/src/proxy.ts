@@ -8,8 +8,21 @@
  * the same setting in practice because proxy config is system-global.
  */
 
-import { Agent as UndiciAgent, EnvHttpProxyAgent, setGlobalDispatcher } from "undici";
+import { Agent as UndiciAgent, EnvHttpProxyAgent, setGlobalDispatcher, type Dispatcher } from "undici";
+import { PROVIDER_TIMEOUT_MS } from "./provider-timeout.js";
 import type { ProxyConfig } from "./types.js";
+
+/**
+ * Set the global dispatcher, with our limits on every request. As options of
+ * EnvHttpProxyAgent they would not reach an http:// server behind a proxy:
+ * undici 8 does not pass them on to the client that it uses there.
+ */
+function setDispatcher(dispatcher: Dispatcher): void {
+  const limits = { headersTimeout: PROVIDER_TIMEOUT_MS, bodyTimeout: PROVIDER_TIMEOUT_MS };
+  setGlobalDispatcher(
+    dispatcher.compose((dispatch) => (options, handler) => dispatch({ ...options, ...limits }, handler)),
+  );
+}
 
 // undici's EnvHttpProxyAgent uses `??` (not `||`) when reading env vars, so an
 // empty lowercase `http_proxy=""` silently shadows a populated uppercase
@@ -48,7 +61,7 @@ export function applyProxyConfig(proxyConfig: ProxyConfig | undefined): void {
   if (proxyConfig?.url && proxyConfig.llm_enabled) {
     const noProxy = proxyConfig.no_proxy || "";
     syncProxyEnv(proxyConfig.url, proxyConfig.url, noProxy);
-    setGlobalDispatcher(
+    setDispatcher(
       new EnvHttpProxyAgent({
         httpProxy: proxyConfig.url,
         httpsProxy: proxyConfig.url,
@@ -62,7 +75,7 @@ export function applyProxyConfig(proxyConfig: ProxyConfig | undefined): void {
     // Operator has a DB-configured proxy but explicitly disabled it for LLM
     // traffic — honor that decision and bypass any container-env proxy too.
     syncProxyEnv("", "", "");
-    setGlobalDispatcher(new UndiciAgent());
+    setDispatcher(new UndiciAgent());
     return;
   }
 
@@ -70,7 +83,7 @@ export function applyProxyConfig(proxyConfig: ProxyConfig | undefined): void {
   // operator-level HTTP_PROXY from .env still reaches LLM calls.
   syncProxyEnv(initialHttpProxy, initialHttpsProxy, initialNoProxy);
   if (initialHttpProxy || initialHttpsProxy) {
-    setGlobalDispatcher(
+    setDispatcher(
       new EnvHttpProxyAgent({
         httpProxy: initialHttpProxy,
         httpsProxy: initialHttpsProxy,
@@ -78,6 +91,6 @@ export function applyProxyConfig(proxyConfig: ProxyConfig | undefined): void {
       }),
     );
   } else {
-    setGlobalDispatcher(new UndiciAgent());
+    setDispatcher(new UndiciAgent());
   }
 }
