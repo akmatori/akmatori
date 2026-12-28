@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   demo:
+    # The three fresh runs started with commit 990a77c. Off now, so that a push starts none.
+    if: ${{ false }}
     name: ${{ matrix.model }} (${{ matrix.run }})
     runs-on: ubuntu-latest
     timeout-minutes: 180
@@ -171,16 +173,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api repos/akmatori/akmatori/actions/jobs/161392900229/logs > earlier.log
+          gh api --allow-escape-sequences repos/akmatori/akmatori/actions/jobs/161392900229/logs > earlier.log
           ls -l earlier.log
           python3 -I "$TOOLS/unpack.py" earlier.log earlier
           stop=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n'); echo "::stop-commands::$stop"
-          head -c 1500000 earlier/job.log; echo
-          echo "printed at most 1500000 of $(wc -c < earlier/job.log) bytes; the complete files are at the end"
+          head -c 700000 earlier/job.log; echo
+          echo "printed at most 700000 of $(wc -c < earlier/job.log) bytes; the complete files are at the end"
           echo "== files of that job"; ls -lS earlier/out
           echo "== largest files in its workspaces.tar"
           tar -tvf earlier/out/workspaces.tar | sort -k3 -n -r > list; sed -n 1,25p list
           echo "LEFT OUT: workspaces.tar, $(wc -c < earlier/out/workspaces.tar) bytes"; rm earlier/out/workspaces.tar
+          mv earlier/job.log earlier/out/
           python3 -I "$TOOLS/pack.py" earlier/out
           sha256sum out.tar.xz
           echo "----- BEGIN FILES -----"; base64 -w 1000 out.tar.xz; echo "----- END FILES -----"
