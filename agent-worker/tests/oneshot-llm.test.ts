@@ -663,6 +663,29 @@ describe("runOneshotWithFallback", () => {
     expect(completeMock).toHaveBeenCalledTimes(1);
   });
 
+  it("without a fallback config ends a call that stalls after 60 s", async () => {
+    const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
+    // Stalled after the headers: only the abort signal ends it.
+    completeMock.mockImplementation(async (_model: unknown, _ctx: unknown, opts: { signal?: AbortSignal }) => {
+      await new Promise<void>((resolve) => opts.signal?.addEventListener("abort", () => resolve()));
+      return { ...assistantText(""), content: [], stopReason: "aborted" as const };
+    });
+    vi.useFakeTimers();
+    try {
+      let outcome = "still waiting";
+      runOneshotWithFallback({ requestId: "r-stall", user: "x", llmSettings: primary }).then(
+        () => (outcome = "answered"),
+        (err: Error) => (outcome = err.message),
+      );
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(outcome).toBe("still waiting");
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(outcome).toBe("oneshot_llm: request timed out (time budget used up)");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives the primary 60% of the caller's wait and the fallback the rest", async () => {
     const { runOneshotWithFallback } = await import("../src/oneshot-llm.js");
     completeMock
