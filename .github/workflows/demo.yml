@@ -232,3 +232,97 @@ jobs:
           for c in media-01 llm-stand-in akmatori-api akmatori-agent akmatori-mcp-gateway; do
             echo "::group::$c"; docker logs --tail 150 "$c" 2>&1 || true; echo "::endgroup::"
           done
+
+  # Prints how much memory Akmatori uses. It sets no limit: a high number does not fail.
+  memory:
+    name: Memory use (published images, LLM stand-in)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: /tmp
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Method
+        run: |
+          sed -n '/^"""/,/^"""/p' "$GITHUB_WORKSPACE/demo/ci/memory.py"
+          uname -a; docker version --format 'Docker {{.Server.Version}}'; docker info --format 'cgroup v{{.CgroupVersion}}, driver {{.CgroupDriver}}'
+          stat -fc 'type of /sys/fs/cgroup: %T' /sys/fs/cgroup
+          lscpu | grep -E '^(Architecture|CPU\(s\)|Model name)'; free -m
+
+      - name: Download the release files and pull the images
+        run: |
+          mkdir akmatori && cd akmatori
+          curl -fsSLO https://github.com/akmatori/akmatori/releases/latest/download/docker-compose.yml
+          mkdir proxy && curl -fsSL -o proxy/nginx.conf \
+            https://github.com/akmatori/akmatori/releases/latest/download/nginx.conf
+          docker compose pull --quiet
+
+      - name: Version of the images
+        run: |
+          cd akmatori
+          release=$(curl -fsSI https://github.com/akmatori/akmatori/releases/latest | tr -d '\r' | sed -n 's|^location: .*/tag/v||p')
+          echo "Images: Akmatori release $release" | tee -a "$GITHUB_STEP_SUMMARY"
+          docker compose config --images | sort -u | while read -r image; do
+            digest=$(docker image inspect -f '{{index .RepoDigests 0}}' "$image")
+            echo "$image = $digest"
+            case $image in
+              ghcr.io/akmatori/*) # the pulled image is the one with the tag of the release
+                [ "${digest#*@}" = "$(docker buildx imagetools inspect "${image%:*}:$release" --format '{{.Manifest.Digest}}')" ]
+                echo "  same digest as ${image%:*}:$release" ;;
+            esac
+          done
+
+      # The kernel counts a file in the cache for the container that read it
+      # first. After a pull that is Docker itself, and the programs of Akmatori
+      # would look free. With an empty cache each container reads its own.
+      - name: Empty the file cache, start Akmatori
+        run: |
+          cd akmatori
+          sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+          docker compose up -d
+          docker compose ps
+
+      - name: Idle, 5 minutes after the start
+        run: sudo python3 "$GITHUB_WORKSPACE/demo/ci/memory.py" idle 300 | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Start the LLM stand-in
+        run: |
+          cp -r "$GITHUB_WORKSPACE/demo" akmatori/
+          docker run -d --name llm-stand-in --network akmatori_frontend \
+            -v "$GITHUB_WORKSPACE/demo/ci/llm_stand_in.py:/app.py:ro" python:3.13-alpine python3 -u /app.py
+
+      - name: One investigation (demo.sh start)
+        env:
+          LLM_PROVIDER: custom
+          LLM_BASE_URL: http://llm-stand-in:8000/v1
+          LLM_API_KEY: not-a-key
+          LLM_MODEL: stand-in
+        run: |
+          AKMATORI_PASSWORD=$(head -c 18 /dev/urandom | base64); export AKMATORI_PASSWORD
+          echo "$AKMATORI_PASSWORD" > password
+          sudo --preserve-env=AKMATORI_PASSWORD,LLM_PROVIDER,LLM_BASE_URL,LLM_API_KEY,LLM_MODEL \
+            python3 "$GITHUB_WORKSPACE/demo/ci/memory.py" during akmatori/demo/demo.sh start | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: "Check: one investigation ran to its end; size of the database"
+        run: |
+          TOKEN=$(jq -n --arg p "$(cat password)" '{username: "admin", password: $p}' |
+            curl -sSf -H 'Content-Type: application/json' -d @- http://localhost:8080/auth/login | jq -r .token)
+          get() { curl -sSf -H "Authorization: Bearer $TOKEN" "http://localhost:8080$1"; }
+          get /api/incidents | jq '.data[] | {uuid, title, status, created_at, completed_at}'
+          [ "$(get /api/incidents | jq '.data | length')" = 1 ]
+          get "/api/incidents/$(get /api/incidents | jq -r '.data[0].uuid')" | tee incident | jq '.runs[]? | del(.full_log, .response)'
+          jq -r .full_log incident > full-log
+          grep -q 'Too many open files' full-log
+          grep -q 'command blocked' full-log
+          docker exec akmatori-postgres psql -U akmatori -c "select pg_size_pretty(pg_database_size('akmatori'))" -c 'show shared_buffers'
+
+      - name: Logs on failure
+        if: failure()
+        run: |
+          docker ps -a
+          for c in media-01 llm-stand-in akmatori-api akmatori-agent akmatori-mcp-gateway; do
+            echo "::group::$c"; docker logs --tail 150 "$c" 2>&1 || true; echo "::endgroup::"
+          done
