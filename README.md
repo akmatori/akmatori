@@ -35,7 +35,7 @@ with suggested next steps.
 
 - **Multi-LLM**: OpenAI, ChatGPT sign-in for Codex subscriptions, Anthropic, Google, OpenRouter, or any OpenAI-compatible on-prem endpoint (GLM, Kimi, Mistral, LLaMA, …)
 - **Multi-source alert ingestion**: Alertmanager, PagerDuty, Grafana, Datadog, and Zabbix webhooks, plus Slack channel monitoring
-- **Agentic investigation**: an investigation is a full agent session that is told to search your runbooks and past incidents first
+- **Agentic investigation**: an incident investigation is a full agent session that is told to search your runbooks and past incidents first
 - **Reviewed suggestions**: an optional job suggests cron jobs and skill prompt changes from past incidents. Each one waits for your approval in the UI
 - **No approval step**: commands and connector actions run without asking you, as far as the connector allows them. Give the agent its own SSH user without write rights and without `sudo` (if you leave the user of a host empty, Akmatori logs in as `root`)
 - **Connectors**: one page for everything the agent connects to: tools (monitoring, Kubernetes, SSH, databases, ticketing, HTTP APIs), alert webhooks, messaging (Slack; Telegram, Discord and Zulip for posting) and custom remote MCP servers (URL + token, API key header or OAuth sign-in). Channels and alert webhooks live inside their connector; every enabled connector is available to every skill
