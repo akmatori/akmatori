@@ -143,7 +143,7 @@ docker run --rm -v "$PWD/akmatori_data:/data" alpine:3.19 find /data -mindepth 1
 rmdir akmatori_data
 ```
 
-The first command removes the containers, networks and volumes. The files in `akmatori_data` belong to the users of the containers (UID 1000 and 1001), which are often not you, so a container deletes them and you need no `sudo`.
+The first command removes the containers, networks and volumes. On Linux, the files in `akmatori_data` usually belong to the users of the containers (UID 1000 and 1001) and not to you. So a container deletes them, and you need no `sudo`.
 
 The images stay on the machine. To delete Akmatori's own:
 
