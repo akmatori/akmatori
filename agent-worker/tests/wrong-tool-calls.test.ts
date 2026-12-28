@@ -187,4 +187,35 @@ describe("slightly wrong tool calls on the real pi SDK", () => {
       expect(text).toContain("--- Console Output ---\n[object Promise]");
     });
   });
+
+  describe("a run that ends with <think> text", () => {
+    it.each([
+      ["closed", "<think>\nSearch the runbooks first.\n</think>\n"],
+      ["never closed", "<think>\nSearch the runbooks first."],
+    ])("is an error when nothing else is left (block %s)", async (_name, text) => {
+      const result = await run({ text });
+      expect(result.error).toBe(
+        "No report: nothing is left to show as the result after removing the model's <think> text.",
+      );
+      expect(result.response).toBe("");
+    });
+
+    it("is an error when the last message is empty and the earlier text holds only thoughts", async () => {
+      const result = await run({ text: "<think>Look at the disk.</think>", tool: "list_tool_types" }, { text: "" });
+      expect(result.error).toContain("No report: ");
+      expect(result.response).toBe("");
+    });
+
+    it("keeps the report after the block", async () => {
+      const result = await run({ text: "<think>\nIt is the disk.\n</think>\n\nThe disk is full." });
+      expect(result.error).toBeUndefined();
+      expect(result.response).toBe("The disk is full.");
+    });
+
+    it.each(["The disk is full.", "The log contains <think> as text."])("leaves an answer without a leading block alone: %s", async (text) => {
+      const result = await run({ text });
+      expect(result.error).toBeUndefined();
+      expect(result.response).toBe(text);
+    });
+  });
 });

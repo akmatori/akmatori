@@ -314,6 +314,24 @@ export function finalAssistantText(
   return undefined;
 }
 
+/**
+ * `text` without the `<think>` blocks at its start. Some servers send a
+ * model's thoughts as text. A block that is never closed runs to the end.
+ */
+export function stripLeadingThoughts(text: string): string {
+  let rest = text;
+  while (rest.trimStart().startsWith("<think>")) {
+    const end = rest.indexOf("</think>");
+    if (end === -1) return "";
+    rest = rest.slice(end + "</think>".length).trimStart();
+  }
+  return rest;
+}
+
+/** Error of a run whose result holds thoughts and no report. */
+export const NO_REPORT_ERROR =
+  "No report: nothing is left to show as the result after removing the model's <think> text.";
+
 export function addUsage(totals: UsageTotals, usage: RunUsage): void {
   totals.totalTokens += usage.totalTokens ?? 0;
   totals.input += usage.input ?? 0;
@@ -1388,7 +1406,9 @@ export class AgentRunner {
       // "I'll investigate...", "Let me gather data...") which pollutes the
       // response field. We only want the last assistant message — the actual
       // investigation summary.
-      const finalResponse = finalAssistantText(session.messages) ?? responseText;
+      const finalText = finalAssistantText(session.messages) ?? responseText;
+      const finalResponse = stripLeadingThoughts(finalText);
+      const noReport = finalText.trim() !== "" && finalResponse === "";
 
       return {
         session_id: session.sessionId,
@@ -1396,7 +1416,10 @@ export class AgentRunner {
         full_log: fullLog,
         // Propagate API-level errors (quota, auth, model not found) even when
         // partial response text was collected from earlier turns.
-        error: lastErrorMessage || (continuationCancelled ? "Execution cancelled" : undefined),
+        error:
+          lastErrorMessage ||
+          (continuationCancelled ? "Execution cancelled" : undefined) ||
+          (noReport ? NO_REPORT_ERROR : undefined),
         tokens_used: usageTotals.totalTokens,
         execution_time_ms: Date.now() - startTime,
         ...usageResultFields(usageTotals),

@@ -33,6 +33,7 @@ describe("isFallbackEligibleError", () => {
     "insufficient_quota: You exceeded your current quota",
     "404 model not found",
     "Execution cancelled",
+    "No report: nothing is left to show as the result after removing the model's <think> text.",
   ])("rejects %s", (err) => {
     expect(isFallbackEligibleError(err)).toBe(false);
   });

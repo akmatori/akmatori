@@ -35,7 +35,9 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
 - **Final response** = `finalAssistantText(session.messages)`: the text of the LAST assistant
   message (pi 1.4.0 rule). Do not use `session.getLastAssistantText()`: since pi 1.6.0 it walks back
   past a failed/aborted/tool-only reply to earlier text, so a failed run would report interim text
-  or an answer to an earlier prompt
+  or an answer to an earlier prompt. `stripLeadingThoughts()` drops `<think>` blocks at the start of
+  it, also one that is never closed; if nothing is left and the run has no other error, its error is
+  `No report: …`
 - Tool-argument validation runs on `@earendil-works/pi-schema` (pi 1.5.0), not TypeBox: only plain
   JSON-Schema features apply; validation messages read `- path: missing`
 - pi-ai root is core-only: `complete` from `/compat`, `getBuiltinModel` from `/providers/all`; the
