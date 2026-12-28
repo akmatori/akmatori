@@ -487,6 +487,12 @@ func getGrafanaSchema() ToolTypeSchema {
 					Description: "Grafana API token (Service Account token recommended)",
 					Secret:      true,
 				},
+				"grafana_allow_writes": {
+					Type:        "boolean",
+					Description: "Allow write operations (silence_alert, create_annotation). Off by default.",
+					Default:     false,
+					Warning:     "The agent can then silence alerts and create annotations in this Grafana without asking you first.",
+				},
 				"grafana_verify_ssl": {
 					Type:        "boolean",
 					Description: "Verify SSL certificates",
@@ -542,7 +548,7 @@ func getGrafanaSchema() ToolTypeSchema {
 			},
 			{
 				Name:        "silence_alert",
-				Description: "Create a silence in Grafana Alertmanager",
+				Description: "Create a silence in Grafana Alertmanager. Requires grafana_allow_writes=true on the connector.",
 				Parameters:  "matchers (required), starts_at (required), ends_at (required), created_by (required), comment (required)",
 				Returns:     "JSON with silence ID",
 			},
@@ -572,7 +578,7 @@ func getGrafanaSchema() ToolTypeSchema {
 			},
 			{
 				Name:        "create_annotation",
-				Description: "Create an annotation on a Grafana dashboard or globally",
+				Description: "Create an annotation on a Grafana dashboard or globally. Requires grafana_allow_writes=true on the connector.",
 				Parameters:  "text (required), dashboard_id, panel_id, tags, time, time_end",
 				Returns:     "JSON with annotation ID",
 			},
@@ -604,6 +610,12 @@ func getCatchpointSchema() ToolTypeSchema {
 					Type:        "string",
 					Description: "Catchpoint API bearer token (static JWT)",
 					Secret:      true,
+				},
+				"catchpoint_allow_writes": {
+					Type:        "boolean",
+					Description: "Allow write operations (acknowledge_alerts, run_instant_test). Off by default.",
+					Default:     false,
+					Warning:     "The agent can then acknowledge, assign and drop alerts and run instant tests without asking you first.",
 				},
 				"catchpoint_verify_ssl": {
 					Type:        "boolean",
@@ -684,13 +696,13 @@ func getCatchpointSchema() ToolTypeSchema {
 			},
 			{
 				Name:        "acknowledge_alerts",
-				Description: "Acknowledge, assign, or drop test alerts",
+				Description: "Acknowledge, assign, or drop test alerts. Requires catchpoint_allow_writes=true on the connector.",
 				Parameters:  "alert_ids (required), action (required: acknowledge/assign/drop), assignee",
 				Returns:     "JSON confirmation of alert action",
 			},
 			{
 				Name:        "run_instant_test",
-				Description: "Trigger an instant (on-demand) test execution",
+				Description: "Trigger an instant (on-demand) test execution. Requires catchpoint_allow_writes=true on the connector.",
 				Parameters:  "test_id (required)",
 				Returns:     "JSON with instant test execution result",
 			},
@@ -950,6 +962,12 @@ func getPagerDutySchema() ToolTypeSchema {
 					Description: "PagerDuty API base URL",
 					Default:     "https://api.pagerduty.com",
 				},
+				"pagerduty_allow_writes": {
+					Type:        "boolean",
+					Description: "Allow write operations (acknowledge_incident, resolve_incident, reassign_incident, add_incident_note, send_event). Off by default.",
+					Default:     false,
+					Warning:     "The agent can then acknowledge, resolve and reassign incidents, add notes and send events without asking you first.",
+				},
 				"pagerduty_verify_ssl": {
 					Type:        "boolean",
 					Description: "Verify SSL certificates",
@@ -1017,31 +1035,31 @@ func getPagerDutySchema() ToolTypeSchema {
 			},
 			{
 				Name:        "acknowledge_incident",
-				Description: "Acknowledge an incident",
+				Description: "Acknowledge an incident. Requires pagerduty_allow_writes=true on the connector.",
 				Parameters:  "incident_id (required), requester_email (required)",
 				Returns:     "JSON updated incident object",
 			},
 			{
 				Name:        "resolve_incident",
-				Description: "Resolve an incident",
+				Description: "Resolve an incident. Requires pagerduty_allow_writes=true on the connector.",
 				Parameters:  "incident_id (required), requester_email (required)",
 				Returns:     "JSON updated incident object",
 			},
 			{
 				Name:        "reassign_incident",
-				Description: "Reassign an incident to a different user or escalation policy",
+				Description: "Reassign an incident to a different user or escalation policy. Requires pagerduty_allow_writes=true on the connector.",
 				Parameters:  "incident_id (required), requester_email (required), assignee_ids, escalation_policy_id",
 				Returns:     "JSON updated incident object",
 			},
 			{
 				Name:        "add_incident_note",
-				Description: "Add a note to an incident",
+				Description: "Add a note to an incident. Requires pagerduty_allow_writes=true on the connector.",
 				Parameters:  "incident_id (required), requester_email (required), content (required)",
 				Returns:     "JSON note object",
 			},
 			{
 				Name:        "send_event",
-				Description: "Send trigger/acknowledge/resolve events via Events API v2",
+				Description: "Send trigger/acknowledge/resolve events via Events API v2. Requires pagerduty_allow_writes=true on the connector.",
 				Parameters:  "routing_key (required), event_action (required: trigger/acknowledge/resolve), dedup_key, summary, source, severity, component, group, class, custom_details",
 				Returns:     "JSON with status, message, and dedup_key",
 			},

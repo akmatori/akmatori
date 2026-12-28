@@ -1735,7 +1735,7 @@ func (r *Registry) registerCatchpointTools() {
 	r.server.RegisterTool(
 		mcp.Tool{
 			Name:        "catchpoint.acknowledge_alerts",
-			Description: "Acknowledge, assign, or drop test alerts",
+			Description: "Acknowledge, assign, or drop test alerts. Requires catchpoint_allow_writes=true on the connector.",
 			InputSchema: mcp.InputSchema{
 				Type: "object",
 				Properties: map[string]mcp.Property{
@@ -1764,7 +1764,7 @@ func (r *Registry) registerCatchpointTools() {
 	r.server.RegisterTool(
 		mcp.Tool{
 			Name:        "catchpoint.run_instant_test",
-			Description: "Trigger an instant (on-demand) test execution",
+			Description: "Trigger an instant (on-demand) test execution. Requires catchpoint_allow_writes=true on the connector.",
 			InputSchema: mcp.InputSchema{
 				Type: "object",
 				Properties: map[string]mcp.Property{
@@ -2158,7 +2158,7 @@ func (r *Registry) registerGrafanaTools() {
 	r.server.RegisterTool(
 		mcp.Tool{
 			Name:        "grafana.silence_alert",
-			Description: "Create a silence in Grafana Alertmanager",
+			Description: "Create a silence in Grafana Alertmanager. Requires grafana_allow_writes=true on the connector.",
 			InputSchema: mcp.InputSchema{
 				Type: "object",
 				Properties: map[string]mcp.Property{
@@ -2345,7 +2345,7 @@ func (r *Registry) registerGrafanaTools() {
 	r.server.RegisterTool(
 		mcp.Tool{
 			Name:        "grafana.create_annotation",
-			Description: "Create an annotation on a Grafana dashboard or globally",
+			Description: "Create an annotation on a Grafana dashboard or globally. Requires grafana_allow_writes=true on the connector.",
 			InputSchema: mcp.InputSchema{
 				Type: "object",
 				Properties: map[string]mcp.Property{
@@ -2909,7 +2909,7 @@ func (r *Registry) registerPagerDutyTools() {
 	r.server.RegisterTool(
 		mcp.Tool{
 			Name:        "pagerduty.acknowledge_incident",
-			Description: "Acknowledge a PagerDuty incident",
+			Description: "Acknowledge a PagerDuty incident. Requires pagerduty_allow_writes=true on the connector.",
 			InputSchema: mcp.InputSchema{
 				Type: "object",
 				Properties: map[string]mcp.Property{
@@ -2934,7 +2934,7 @@ func (r *Registry) registerPagerDutyTools() {
 	r.server.RegisterTool(
 		mcp.Tool{
 			Name:        "pagerduty.resolve_incident",
-			Description: "Resolve a PagerDuty incident",
+			Description: "Resolve a PagerDuty incident. Requires pagerduty_allow_writes=true on the connector.",
 			InputSchema: mcp.InputSchema{
 				Type: "object",
 				Properties: map[string]mcp.Property{
@@ -2959,7 +2959,7 @@ func (r *Registry) registerPagerDutyTools() {
 	r.server.RegisterTool(
 		mcp.Tool{
 			Name:        "pagerduty.reassign_incident",
-			Description: "Reassign a PagerDuty incident to different users or escalation policy",
+			Description: "Reassign a PagerDuty incident to different users or escalation policy. Requires pagerduty_allow_writes=true on the connector.",
 			InputSchema: mcp.InputSchema{
 				Type: "object",
 				Properties: map[string]mcp.Property{
@@ -2992,7 +2992,7 @@ func (r *Registry) registerPagerDutyTools() {
 	r.server.RegisterTool(
 		mcp.Tool{
 			Name:        "pagerduty.add_incident_note",
-			Description: "Add a note to a PagerDuty incident",
+			Description: "Add a note to a PagerDuty incident. Requires pagerduty_allow_writes=true on the connector.",
 			InputSchema: mcp.InputSchema{
 				Type: "object",
 				Properties: map[string]mcp.Property{
@@ -3021,7 +3021,7 @@ func (r *Registry) registerPagerDutyTools() {
 	r.server.RegisterTool(
 		mcp.Tool{
 			Name:        "pagerduty.send_event",
-			Description: "Send an event via PagerDuty Events API v2 (trigger, acknowledge, or resolve)",
+			Description: "Send an event via PagerDuty Events API v2 (trigger, acknowledge, or resolve). Requires pagerduty_allow_writes=true on the connector.",
 			InputSchema: mcp.InputSchema{
 				Type: "object",
 				Properties: map[string]mcp.Property{

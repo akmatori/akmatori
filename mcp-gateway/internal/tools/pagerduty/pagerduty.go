@@ -150,13 +150,23 @@ func (t *PagerDutyTool) getConfig(ctx context.Context, incidentID string, logica
 		return nil, fmt.Errorf("failed to get PagerDuty credentials: %w", err)
 	}
 
+	config := t.buildConfig(ctx, creds.Settings)
+
+	// Cache the config
+	t.configCache.Set(cacheKey, config)
+	t.logger.Printf("Config cached for key %s", cacheKey)
+
+	return config, nil
+}
+
+// buildConfig turns the stored connector settings into a config. getConfig and
+// verifyWriteGate share it.
+func (t *PagerDutyTool) buildConfig(ctx context.Context, settings map[string]interface{}) *PagerDutyConfig {
 	config := &PagerDutyConfig{
 		URL:       "https://api.pagerduty.com",
 		VerifySSL: true,
 		Timeout:   30,
 	}
-
-	settings := creds.Settings
 
 	if u, ok := settings["pagerduty_url"].(string); ok {
 		config.URL = strings.TrimRight(u, "/")
@@ -183,11 +193,27 @@ func (t *PagerDutyTool) getConfig(ctx context.Context, incidentID string, logica
 		config.ProxyURL = proxySettings.ProxyURL
 	}
 
-	// Cache the config
-	t.configCache.Set(cacheKey, config)
-	t.logger.Printf("Config cached for key %s", cacheKey)
+	return config
+}
 
-	return config, nil
+// verifyWriteGate returns the config for a write, or an error when the operator
+// has not turned on pagerduty_allow_writes. It reads the connector from the database
+// on every call and not from the 5-minute config cache, so turning the switch
+// off works for the next call. The config comes from the same row as the switch:
+// a write can't go to another connector than the one that was checked. A missing
+// setting means off, and a setting that can't be read refuses the call.
+func (t *PagerDutyTool) verifyWriteGate(ctx context.Context, incidentID, logicalName string) (*PagerDutyConfig, error) {
+	if database.DB == nil {
+		return nil, fmt.Errorf("could not read pagerduty_allow_writes of the PagerDuty connector, so nothing was sent: no database connection")
+	}
+	creds, err := database.ResolveToolCredentials(ctx, incidentID, "pagerduty", nil, logicalName)
+	if err != nil {
+		return nil, fmt.Errorf("could not read pagerduty_allow_writes of the PagerDuty connector, so nothing was sent: %w", err)
+	}
+	if allowed, _ := creds.Settings["pagerduty_allow_writes"].(bool); !allowed {
+		return nil, fmt.Errorf("write operations are off for the PagerDuty connector %q (pagerduty_allow_writes), so nothing was sent; do not retry, put the action you suggest into your report instead", creds.ToolName)
+	}
+	return t.buildConfig(ctx, creds.Settings), nil
 }
 
 // getCachedProxySettings fetches proxy settings with caching
@@ -572,7 +598,7 @@ func (t *PagerDutyTool) updateIncidentStatus(ctx context.Context, incidentID str
 		return "", fmt.Errorf("failed to marshal request body: %w", err)
 	}
 
-	config, err := t.getConfig(ctx, incidentID, logicalName)
+	config, err := t.verifyWriteGate(ctx, incidentID, logicalName)
 	if err != nil {
 		return "", err
 	}
@@ -661,7 +687,7 @@ func (t *PagerDutyTool) ReassignIncident(ctx context.Context, incidentID string,
 		return "", fmt.Errorf("failed to marshal request body: %w", err)
 	}
 
-	config, err := t.getConfig(ctx, incidentID, logicalName)
+	config, err := t.verifyWriteGate(ctx, incidentID, logicalName)
 	if err != nil {
 		return "", err
 	}
@@ -708,7 +734,7 @@ func (t *PagerDutyTool) AddIncidentNote(ctx context.Context, incidentID string, 
 		return "", fmt.Errorf("failed to marshal request body: %w", err)
 	}
 
-	config, err := t.getConfig(ctx, incidentID, logicalName)
+	config, err := t.verifyWriteGate(ctx, incidentID, logicalName)
 	if err != nil {
 		return "", err
 	}
@@ -809,7 +835,7 @@ func (t *PagerDutyTool) SendEvent(ctx context.Context, incidentID string, args m
 		return "", fmt.Errorf("failed to marshal request body: %w", err)
 	}
 
-	config, err := t.getConfig(ctx, incidentID, logicalName)
+	config, err := t.verifyWriteGate(ctx, incidentID, logicalName)
 	if err != nil {
 		return "", err
 	}

@@ -110,6 +110,46 @@ describe('connector Configuration tab', () => {
     expect(toolsApi.create.mock.calls[0][0].settings).toEqual({ ch_ssl_enabled: true });
   });
 
+  it('shows the write switch of an older connector as off, with its warning, and saves it when turned on', async () => {
+    // The same shape as the gateway schema of grafana, pagerduty and catchpoint.
+    const type = { id: 8, name: 'grafana', description: 'Grafana', kind: '' } as ToolType;
+    const schema = {
+      name: 'grafana',
+      settings_schema: {
+        type: 'object',
+        properties: {
+          grafana_url: { type: 'string', description: 'Grafana server URL' },
+          grafana_allow_writes: {
+            type: 'boolean',
+            description: 'Allow write operations (silence_alert, create_annotation). Off by default.',
+            default: false,
+            warning: 'The agent can then silence alerts.',
+          },
+        },
+      },
+    };
+    const stored = jiraTool({
+      tool_type_id: 8, tool_type: type, name: 'Grafana prod', settings: { grafana_url: 'https://grafana.example.com' },
+    });
+    toolTypesApi.list.mockResolvedValue([type]);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json: () => Promise.resolve({ grafana: schema }) }));
+    toolsApi.list.mockResolvedValue([stored]);
+    toolsApi.update.mockResolvedValue(stored);
+    render(<ToolsSection scope={{ ...scope, allowedTypes: ['grafana'] }} />);
+
+    const box = (await screen.findByLabelText(/^Allow write operations/)) as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(screen.getByText('The agent can then silence alerts.')).toBeTruthy();
+
+    fireEvent.click(box);
+    fireEvent.click(screen.getByText('Save'));
+    await waitFor(() => expect(toolsApi.update).toHaveBeenCalledTimes(1));
+    expect(toolsApi.update.mock.calls[0][1].settings).toEqual({
+      grafana_url: 'https://grafana.example.com',
+      grafana_allow_writes: true,
+    });
+  });
+
   it('offers Add tool when the connector has no tool', async () => {
     toolsApi.list.mockResolvedValue([]);
     render(<ToolsSection scope={scope} />);

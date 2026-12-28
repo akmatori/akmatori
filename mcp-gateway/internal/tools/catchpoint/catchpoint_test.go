@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akmatori/mcp-gateway/internal/database"
+	"github.com/akmatori/mcp-gateway/internal/database/dbtest"
 	"github.com/akmatori/mcp-gateway/internal/ratelimit"
 )
 
@@ -42,6 +44,10 @@ func newTestTool(t *testing.T, handler http.HandlerFunc) (*CatchpointTool, *http
 	}
 	// Pre-populate config cache so getConfig doesn't hit the database
 	tool.configCache.Set(configCacheKey("test-incident"), config)
+	// Write operations read the connector from the database.
+	dbtest.AddConnector(t, dbtest.Open(t), "catchpoint", "prod-catchpoint", database.JSONB{
+		"catchpoint_url": server.URL, "catchpoint_api_token": "test-token", "catchpoint_allow_writes": true,
+	})
 
 	t.Cleanup(func() {
 		tool.Stop()

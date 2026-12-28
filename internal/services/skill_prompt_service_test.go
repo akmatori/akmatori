@@ -508,6 +508,7 @@ func TestGenerateToolUsageExample_NewToolTypes(t *testing.T) {
 	cases := []struct {
 		toolType       string
 		logicalName    string
+		settings       database.JSONB
 		expectMethods  []string
 		expectRequired []string
 		expectFooter   string
@@ -536,6 +537,7 @@ func TestGenerateToolUsageExample_NewToolTypes(t *testing.T) {
 		{
 			toolType:    "catchpoint",
 			logicalName: "prod-catchpoint",
+			settings:    database.JSONB{"catchpoint_allow_writes": true},
 			expectMethods: []string{
 				"catchpoint.get_alerts",
 				"catchpoint.get_alert_details",
@@ -556,6 +558,7 @@ func TestGenerateToolUsageExample_NewToolTypes(t *testing.T) {
 		{
 			toolType:    "pagerduty",
 			logicalName: "prod-pagerduty",
+			settings:    database.JSONB{"pagerduty_allow_writes": true},
 			expectMethods: []string{
 				"pagerduty.get_incidents",
 				"pagerduty.get_incident",
@@ -646,7 +649,7 @@ func TestGenerateToolUsageExample_NewToolTypes(t *testing.T) {
 				ID:          10,
 				Name:        tc.logicalName,
 				LogicalName: tc.logicalName,
-				Settings:    database.JSONB{},
+				Settings:    tc.settings,
 				ToolType:    database.ToolType{ID: 10, Name: tc.toolType},
 			}
 
