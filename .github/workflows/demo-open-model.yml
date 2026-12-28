@@ -152,10 +152,10 @@ jobs:
           sha256sum out.tar.xz
           echo "----- BEGIN FILES -----"; base64 -w 1000 out.tar.xz; echo "----- END FILES -----"
 
-  # No model: prints the log of the first job with qwen3.5:4b again, without its
+  # No model: prints the log of an earlier job (now: fresh run 1) again, without its
   # largest files. The original is too long to read.
   earlier-log:
-    name: Log of job 161392900229 again, shorter
+    name: Log of job 161462218299 again, shorter
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -173,7 +173,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api --allow-escape-sequences repos/akmatori/akmatori/actions/jobs/161392900229/logs > earlier.log
+          gh api --allow-escape-sequences repos/akmatori/akmatori/actions/jobs/161462218299/logs > earlier.log
           ls -l earlier.log
           python3 -I "$TOOLS/unpack.py" earlier.log earlier
           stop=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n'); echo "::stop-commands::$stop"
