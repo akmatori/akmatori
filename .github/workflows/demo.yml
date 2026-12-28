@@ -317,7 +317,10 @@ jobs:
           jq -r .full_log incident > full-log
           grep -q 'Too many open files' full-log
           grep -q 'command blocked' full-log
-          docker exec akmatori-postgres psql -U akmatori -c "select pg_size_pretty(pg_database_size('akmatori'))" -c 'show shared_buffers'
+          size=$(docker exec akmatori-postgres psql -U akmatori -Atc "select pg_size_pretty(pg_database_size('akmatori'))")
+          docker exec akmatori-postgres psql -U akmatori -c 'show shared_buffers'
+          { echo; jq -r '.runs[0] | "The investigation: \(.execution_time_ms) ms with an LLM stand-in, not a model; a real one can need more memory."' incident
+            echo "Database: $size."; } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Logs on failure
         if: failure()

@@ -14,6 +14,9 @@ Raw values go to stderr, tables (Markdown) to stdout. Sources, per container:
                       "during" it is reset first (Linux 6.12 or later).
 The kernel keeps no peak without file cache or for several containers together.
 Those values are sampled and marked so: a shorter peak can be missed.
+
+The stand-in sends four fixed commands and answers at once. A real LLM runs for
+minutes, with more output and longer texts, and can need more memory than this.
 """
 import datetime, json, os, subprocess, sys, time
 
@@ -21,7 +24,7 @@ AKMATORI = ["akmatori-api", "akmatori-agent", "akmatori-mcp-gateway",
             "akmatori-postgres", "akmatori-frontend", "akmatori-proxy"]
 OTHERS = ["media-01", "llm-stand-in"]  # the demo server and the LLM stand-in
 CGROUPS, PROC = "/sys/fs/cgroup", "/proc"
-INTERVAL, AFTER = 0.2, 60  # seconds
+INTERVAL, AFTER = 0.01, 60  # seconds; the stand-in's investigation takes less than a second
 KINDS = ["total", "without file cache", "anon"]
 
 
@@ -133,7 +136,7 @@ def during(command):
     else:  # an old peak hides a lower new one: take the highest sample instead
         peaks = [new if new > old else high[0] for old, new, high in zip(before, after, highest)]
     say(f"command: exit code {process.returncode} after {ended - began:.0f} s, then {AFTER} s more")
-    say(f"{samples} samples, longest gap {gap:.2f} s")
+    say(f"{samples} samples, longest gap {gap:.3f} s")
     for c in containers:
         c.raw()
         new = Container(c.name)
