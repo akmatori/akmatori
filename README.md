@@ -4,8 +4,8 @@
 
 **Self-hosted, AI-powered AIOps platform for SRE teams.**
 
-Built to ingest alerts from your monitoring stack, investigate them with LLM agents that reach your
-infrastructure through real tools, and report the root cause with suggested next steps.
+Built to ingest alerts from your monitoring stack, to investigate them with LLM agents that reach your
+infrastructure through real tools, to find the root cause and to suggest the fix.
 
 [![GitHub release](https://img.shields.io/github/v/release/akmatori/akmatori)](https://github.com/akmatori/akmatori/releases/latest)
 [![License](https://img.shields.io/github/license/akmatori/akmatori)](LICENSE)
