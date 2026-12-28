@@ -1,0 +1,118 @@
+/**
+ * Slightly wrong tool calls, from the model to the gateway: the real pi SDK
+ * with a scripted model (`fetch` is stubbed) and a stub gateway on localhost.
+ * The checks read what the model gets back in its next request.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs";
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+import { AgentRunner } from "../src/agent-runner.js";
+
+type Turn = { text?: string; tool?: string; args?: unknown };
+
+function completion(turn: Turn): Response {
+  const base = { id: "c1", object: "chat.completion.chunk", created: 1, model: "m" };
+  const delta = {
+    role: "assistant",
+    content: turn.text,
+    ...(turn.tool
+      ? {
+          tool_calls: [
+            { index: 0, id: "call_1", type: "function", function: { name: turn.tool, arguments: JSON.stringify(turn.args ?? {}) } },
+          ],
+        }
+      : {}),
+  };
+  const events = [
+    { ...base, choices: [{ index: 0, delta, finish_reason: null }] },
+    {
+      ...base,
+      choices: [{ index: 0, delta: {}, finish_reason: turn.tool ? "tool_calls" : "stop" }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    },
+  ];
+  return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
+    headers: { "Content-Type": "text/event-stream" },
+  });
+}
+
+describe("slightly wrong tool calls on the real pi SDK", () => {
+  let root: string;
+  let workDir: string;
+  let gateway: http.Server;
+  /** Params of every tools/call that reached the stub gateway. */
+  let received: unknown[];
+  /** Bodies of the requests to the model. */
+  let requests: any[];
+
+  beforeEach(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "akmatori-wrong-calls-"));
+    workDir = path.join(root, "work");
+    fs.mkdirSync(workDir);
+    fs.mkdirSync(path.join(root, "agent"));
+    vi.stubEnv("PI_CODING_AGENT_DIR", path.join(root, "agent"));
+    received = [];
+    requests = [];
+    gateway = http.createServer((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        const rpc = JSON.parse(body);
+        received.push(rpc.params);
+        res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: '"stub answer"' }] } }));
+      });
+    });
+    await new Promise<void>((resolve) => gateway.listen(0, "127.0.0.1", resolve));
+  });
+
+  afterEach(async () => {
+    await new Promise((resolve) => gateway.close(resolve));
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  /** One run in which the model gives these turns, one after the other. */
+  async function run(...turns: Turn[]) {
+    vi.stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+      requests.push(JSON.parse(await new Request(input, init).text()));
+      const turn = turns[requests.length - 1];
+      if (!turn) throw new Error("the scripted model has no more turns");
+      return completion(turn);
+    });
+    return new AgentRunner({ mcpGatewayUrl: `http://127.0.0.1:${(gateway.address() as AddressInfo).port}` }).execute({
+      incidentId: "inc-wrong-calls",
+      task: "Find the cause",
+      llmSettings: {
+        provider: "custom",
+        model: "scripted",
+        api_key: "key",
+        base_url: "https://model.test/v1",
+        thinking_level: "off",
+      },
+      workDir,
+      onOutput: () => {},
+    });
+  }
+
+  /** Run one tool call and return what the model reads as its result. */
+  async function toolResult(tool: string, args: unknown): Promise<string> {
+    const result = await run({ tool, args }, { text: "Report" });
+    expect(result.error).toBeUndefined();
+    expect(result.response).toBe("Report");
+    const message = requests[1].messages.at(-1);
+    expect(message.role).toBe("tool");
+    return typeof message.content === "string" ? message.content : message.content.map((c: any) => c.text).join("");
+  }
+
+  describe("gateway_call in a script", () => {
+    it("names await when the script does not wait for the call", async () => {
+      const text = await toolResult("execute_script", { code: 'const r = gateway_call("ssh.get_server_info"); console.log(r);' });
+      expect(text).toMatch(/^Error: Missing await: .*\(gateway_call\).*Put await before the call/);
+      expect(text).toContain("--- Console Output ---\n[object Promise]");
+    });
+  });
+});

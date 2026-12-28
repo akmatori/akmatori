@@ -144,6 +144,17 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   tool list and every tool's `promptGuidelines`, so tool rules the model needs go into that prompt.
   pi still appends its own sections after ours: `<skills>`, `<cwd>` and (pi 1.9.1) `<model>` ("You are
   powered by the model …"), which pi says makes Qwen4 reason on agent turns
+- **Wrong tool calls.** Each of these texts for the model has fixed words, so that a script can count it
+  in a transcript; keep the words:
+  - `Missing await: ` (error) / `Still running: ` (a line after the output) (`script-calls.ts`): a call
+    of a gateway function that is still running when the script ends. It is an error when nothing in the
+    script waited for it (its own `then` was never called), and a line otherwise, for example for the
+    loser of a race. `finish()` stops the requests BEFORE it looks for a pending `await`: the other
+    order can still send the request on an open connection. The line is
+    kept apart from the error (`ScriptError.note`) and added after the 50 KB limit. Decide by
+    `interrupted`, not by the error text, whether our limit or the caller ended the script: a script's own
+    error can say "timed out" too. Not reported, for example: a call without `await` that succeeds before
+    the script ends, and calls that are running when the script times out or is aborted
 - **Tool results are plain text** (`model-text.ts`): `gateway_call` objects and JSON returned by
   `execute_script` render YAML-like with multi-line strings as blocks, never escaped `\n` JSON
 - **OpenRouter attribution.** `resolveModel()` adds `OPENROUTER_ATTRIBUTION_HEADERS` (Akmatori

@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { ScriptExecutor, type ScriptExecutorOptions, detectCommonMistakes } from "../src/script-executor.js";
-import type { GatewayClient, CallResult } from "../src/gateway-client.js";
+import { GatewayClient, type CallResult } from "../src/gateway-client.js";
 import * as fs from "node:fs";
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
 import * as path from "node:path";
 import * as os from "node:os";
 
@@ -220,6 +222,175 @@ describe("ScriptExecutor", () => {
     });
   });
 
+  describe("calls that are still running when the script ends", () => {
+    const FUNCTIONS = ["gateway_call", "list_tools_for_tool_type", "list_tool_types", "get_tool_detail"];
+
+    /** Answers after `delays[n]` ms; without a delay only the abort ends the call. */
+    function createSlowExecutor(...delays: number[]) {
+      let started = 0;
+      const slow = (signal?: AbortSignal) =>
+        new Promise<any>((resolve, reject) => {
+          const delay = delays[started++];
+          if (delay !== undefined) setTimeout(() => resolve({ data: "answer" }), delay);
+          signal?.addEventListener("abort", () => reject(new Error("Request aborted")), { once: true });
+        });
+      return createExecutor({
+        call: vi.fn((_name: string, _args?: unknown, _instance?: string, signal?: AbortSignal) => slow(signal)) as any,
+        listToolsByType: vi.fn((_type: string, signal?: AbortSignal) => slow(signal)) as any,
+        listToolTypes: vi.fn((signal?: AbortSignal) => slow(signal)) as any,
+        getToolDetail: vi.fn((_name: string, signal?: AbortSignal) => slow(signal)) as any,
+      }).executor;
+    }
+
+    let unhandled: unknown[];
+    const onUnhandled = (err: unknown) => unhandled.push(err);
+    beforeEach(() => {
+      unhandled = [];
+      process.on("unhandledRejection", onUnhandled);
+    });
+    afterEach(async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      process.off("unhandledRejection", onUnhandled);
+      expect(unhandled).toEqual([]);
+    });
+
+    const missingAwait = (count: number, names: string) =>
+      `Missing await: the script ended without waiting for ${count} call(s) that were still running (${names}), so the results are lost. ` +
+      'Put await before the call, for example: const result = await gateway_call("ssh.execute_command", { command: "uptime" }, "prod-ssh"). ' +
+      "For several calls use await Promise.all([...]). " +
+      "The requests were stopped, and each may or may not have reached the gateway: " +
+      "if a call changes something, check the current state before you repeat it.";
+    const stillRunning = (count: number) =>
+      `Still running: ${count} call(s) had not finished when the script ended. The requests were stopped, ` +
+      "and each may or may not have reached the gateway. To get a result, await the call before the script ends.";
+
+    describe.each(FUNCTIONS)("%s", (fn) => {
+      it.each([
+        ["not used", `${fn}("a.b");`, ""],
+        ["printed", `const r = ${fn}("a.b"); console.log(r);`, "\n\n--- Console Output ---\n[object Promise]"],
+        ["returned in an array", `return [${fn}("a.b")];`, "\n\n--- Return Value ---\n[\n  {}\n]"],
+        ["used as a result", `const r = ${fn}("a.b"); r.results.map(String);`,
+          "\nThe script also failed: Cannot read properties of undefined (reading 'map')"],
+      ])("is an error that names await when the call is %s", async (_name, code, rest) => {
+        const error: Error = await createSlowExecutor().execute(code).then(() => { throw new Error("no error"); }, (err) => err);
+        expect(error.message).toBe(missingAwait(1, fn) + rest);
+      });
+
+      it.each([
+        ["await", `const r = await ${fn}("a.b"); return typeof r;`],
+        ["return", `return ${fn}("a.b");`],
+        ["Promise.all", `const r = await Promise.all([${fn}("a.b"), ${fn}("c.d")]); return typeof r;`],
+        [".then", `return ${fn}("a.b").then((r) => typeof r);`],
+        [".catch", `return ${fn}("a.b").catch(() => "failed");`],
+        [".finally", `await ${fn}("a.b").finally(() => {}); return "done";`],
+      ])("is no error with %s", async (_name, code) => {
+        const result = await createSlowExecutor(1, 5).execute(code);
+        expect(result.note).toBeUndefined();
+      });
+
+      it.each([
+        ["a race with a slower second call", `await Promise.race([${fn}("a.b"), ${fn}("c.d")]); return "done";`],
+        ["Promise.all", `await ${fn}("a.b"); Promise.all([${fn}("c.d")]); return "done";`],
+        [".then", `await ${fn}("a.b"); ${fn}("c.d").then((r) => console.log(r)); return "done";`],
+        [".catch", `await ${fn}("a.b"); ${fn}("c.d").catch(() => {}); return "done";`],
+        ["an async callback", `await ${fn}("a.b"); ["c.d"].forEach(async (n) => { await ${fn}(n); }); return "done";`],
+      ])("is only a note when it is still running after %s", async (_name, code) => {
+        const result = await createSlowExecutor(1).execute(code);
+        expect(result.output).toBe("done");
+        expect(result.note).toBe(stillRunning(1));
+      });
+    });
+
+    it("does not send a call on which nothing waits when the script ends right after it", async () => {
+      // An open keep-alive connection from the first call could take the second
+      // request at once.
+      const received: string[] = [];
+      const server = http.createServer((req, res) => {
+        let body = "";
+        req.on("data", (chunk) => (body += chunk));
+        req.on("end", () => {
+          const rpc = JSON.parse(body);
+          received.push(rpc.params.name);
+          res.end(JSON.stringify({ jsonrpc: "2.0", id: rpc.id, result: { content: [{ type: "text", text: '"ok"' }] } }));
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      try {
+        const client = new GatewayClient({
+          gatewayUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+          incidentId: "test",
+          workDir: tmpDir,
+        });
+        const executor = new ScriptExecutor({ client, workDir: tmpDir });
+        await expect(
+          executor.execute('await gateway_call("first.call"); await new Promise((r) => setTimeout(r, 20)); gateway_call("second.call");'),
+        ).rejects.toThrow("Missing await: ");
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(received).toEqual(["first.call"]);
+      } finally {
+        server.closeAllConnections();
+        await new Promise((resolve) => server.close(resolve));
+      }
+    });
+
+    it("counts the calls and names each function once", async () => {
+      const code = 'console.log("before"); gateway_call("a.b"); gateway_call("c.d"); list_tool_types(); return { ok: 1 };';
+      await expect(createSlowExecutor().execute(code)).rejects.toThrow(
+        missingAwait(3, "gateway_call, list_tool_types") + '\n\n--- Return Value ---\n{\n  "ok": 1\n}\n\n--- Console Output ---\nbefore',
+      );
+    });
+
+    it("names a failed call and the calls that something waited for in the same error", async () => {
+      const { executor } = createExecutor({
+        call: vi.fn((name: string) =>
+          name === "bad.call" ? Promise.reject(new Error("Tool not found: bad.call")) : new Promise(() => {}),
+        ) as any,
+      });
+      const code = 'gateway_call("bad.call"); gateway_call("a.b"); gateway_call("c.d").then(() => {}); return "done";';
+      const error = await executor.execute(code).then(() => undefined, (err) => err);
+      expect(error.message).toBe(
+        `${missingAwait(1, "gateway_call")}\nAnother call without await failed: Tool not found: bad.call` +
+          "\n\n--- Return Value ---\ndone",
+      );
+      expect(error.note).toBe(stillRunning(1));
+    });
+
+    it("adds the note to the error of a script that fails", async () => {
+      const code = 'gateway_call("a.b").then(() => {}); throw new Error("custom error");';
+      const error = await createSlowExecutor().execute(code).then(() => undefined, (err) => err);
+      expect(error.message).toBe("Script execution error: custom error");
+      expect(error.note).toBe(stillRunning(1));
+    });
+
+    it("reports a call without await that failed before the end", async () => {
+      const { executor } = createExecutor({ call: vi.fn(async () => { throw new Error("Tool not found: a.b"); }) as any });
+      await expect(
+        executor.execute('gateway_call("a.b"); await new Promise((resolve) => setTimeout(resolve, 10)); return "done";'),
+      ).rejects.toThrow("Script execution error: Tool not found: a.b");
+    });
+
+    it("leaves a call without await that finished before the end alone", async () => {
+      const { executor } = createExecutor();
+      const result = await executor.execute(
+        'gateway_call("a.b"); await new Promise((resolve) => setTimeout(resolve, 10)); return "done";',
+      );
+      expect(result).toEqual({ output: "done", logs: [] });
+    });
+
+    it("keeps the abort error", async () => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), 20);
+      const { executor } = createExecutor({ call: vi.fn(() => new Promise<any>(() => {})) as any });
+      const run = executor.execute('gateway_call("a.b"); await gateway_call("c.d");', controller.signal);
+      await expect(run).rejects.toThrow(/^Script execution aborted$/);
+    });
+
+    it("keeps the timeout error", async () => {
+      const { executor } = createExecutor({ call: vi.fn(() => new Promise<any>(() => {})) as any }, { timeoutMs: 50 });
+      await expect(executor.execute('gateway_call("a.b"); await new Promise(() => {});')).rejects.toThrow(/^Script execution timed out$/);
+    });
+  });
+
   describe("list_tools_for_tool_type and get_tool_detail within script", () => {
     it("should call list_tools_for_tool_type", async () => {
       const { executor, client } = createExecutor();
@@ -387,9 +558,8 @@ describe("ScriptExecutor", () => {
     it("should not crash with unhandled rejection when script fire-and-forgets gateway_call and finishes", async () => {
       // Reproduces the agent-worker crash: a script invokes gateway_call(...)
       // without awaiting, returns a value, then controller.abort() in the finally
-      // block aborts the in-flight RPC. The orphaned __gw_call promise rejects
-      // and — before the orphanSafe wrap — became an unhandled rejection that
-      // crashed Node 22.
+      // block aborts the in-flight RPC. The orphaned __gw_call promise rejected
+      // and became an unhandled rejection that crashed Node 22.
       let resolveGateway!: () => void;
       const gatewayCallStarted = new Promise<void>((r) => { resolveGateway = r; });
 
@@ -415,9 +585,8 @@ describe("ScriptExecutor", () => {
         await gatewayCallStarted;
 
         // Script returns "done"; controller.abort() in finally aborts the orphaned
-        // gateway_call. Without the orphanSafe wrap on __gw_call, this would crash.
-        const result = await execution;
-        expect(result.output).toBe("done");
+        // gateway_call. The missing await is an error for the model, not a crash.
+        await expect(execution).rejects.toThrow("Missing await: ");
 
         await new Promise<void>((resolve) => setImmediate(resolve));
 
