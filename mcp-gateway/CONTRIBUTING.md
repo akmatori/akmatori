@@ -18,7 +18,7 @@ This guide explains how to add new tools to the MCP Gateway. Tools are Go implem
 └─────────────────────┘     └─────────────────────┘     └─────────────────────┘
 ```
 
-**Key Security Feature**: Codex never sees credentials. The MCP Gateway fetches them from the database at execution time.
+**Credentials**: the MCP Gateway loads them from the database. What a tool returns goes to the agent, so never put a credential into a result or an error.
 
 ## Step 1: Create Tool Package
 
@@ -159,7 +159,7 @@ Add a thin wrapper in `codex-tools/tools/{tool_name}.py`:
 """Datadog monitoring tool - thin wrapper over MCP Gateway.
 
 This module provides access to Datadog metrics and events.
-All credentials are securely managed by MCP Gateway.
+The MCP Gateway loads the credentials.
 """
 
 from mcp_client import MCPClient

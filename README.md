@@ -41,14 +41,14 @@ infrastructure through real tools, and reports the root cause with suggested nex
 - **Guarded SSH**: hosts are read-only by default; per SSH connector you can allow specific commands (`systemctl restart nginx`) on read-only hosts and deny commands (`reboot`) on every host
 - **Host notes for the agent**: on the first SSH command of an incident on a host, Akmatori reads the host's `/etc/agents` file and the `agents.d` drop-in directories ([etc-agents.org](https://etc-agents.org), a draft spec) and gives the text to the agent as context: what the machine is for, who owns it, what not to touch. A file counts only if root owns it and group and others cannot write it. If the first command is a write command, it is held once so that the agent reads the notes first. [Details](docs/host-document.md)
 - **Pre-merge review**: the GitHub (github.com, GHE.com, Enterprise Server) and Gitea/Forgejo connectors let the agent read a pull request, its changed files, per-file diffs (cut at a byte budget), reviews and repository files, so it can review infrastructure changes (Puppet/Hiera, alert rules) before merge. Repositories can be limited per connector; commenting is off by default
-- **Git repositories**: the Git repository connector keeps a read-only, shallow mirror of any git repository (network device configs, runbooks, IaC), fetched every few minutes over https (token) or ssh (deploy key). Agents read it on disk at `/akmatori/repos/<name>` with git and rg: grep every config, see who changed what, diff around the incident start. History is trimmed to a window of days; credentials never reach the worker
+- **Git repositories**: the Git repository connector keeps a read-only, shallow mirror of any git repository (network device configs, runbooks, IaC), fetched every few minutes over https (token) or ssh (deploy key). Agents read it on disk at `/akmatori/repos/<name>` with git and rg: grep every config, see who changed what, diff around the incident start. History is trimmed to a window of days
 - **Google Drive and Sheets**: the Google Drive connector signs in as a Google service account and lets the agent search and read Drive files (Docs and Slides as text, Sheets as CSV) and read Sheets ranges. With writes enabled per connector it can append or update Sheets rows, for example to log the results of every check in a shared spreadsheet. The agent sees only the files shared with the service account; it uses the runtime `HTTPS_PROXY` to reach Google
 - **Agent messages**: during a run the agent can send a message to a Telegram chat of the Telegram connector (`telegram.send_message`), for example to warn the on-call team before the final answer
 - **Cron jobs**: schedule recurring agent investigations that post results to a Channel, each with its own prompt and tool access
 - **[Agent Skills](https://github.com/agentskills/agentskills) format**: skills follow the open Agent Skills specification for portability across AI agents
 - **Context files**: upload reference documents the agent uses during incident analysis
 - **Web dashboard**: manage incidents, skills, tools, and settings through a modern, mobile-responsive UI
-- **Self-hosted**: Akmatori and its database run on your servers. What the agent reads goes to the LLM you choose, a hosted one or your own
+- **Self-hosted**: you run Akmatori yourself, and it stores incidents, runbooks and memory in your own database. What the agent reads goes to the LLM you choose, a hosted one or your own
 
 ## Supported LLM Providers
 
@@ -245,8 +245,8 @@ Akmatori uses a secure multi-container architecture:
 
 **Security by design:**
 
-- Agent Worker has NO database access
-- Credentials are fetched via MCP Gateway on-demand
+- The agent worker has no database credentials
+- The MCP Gateway loads the credentials for connector tools
 - Network isolation between containers
 - API keys passed per-incident via WebSocket
 

@@ -1,7 +1,8 @@
 # Claude Code Instructions for Akmatori
 
 Akmatori is an AI-powered AIOps platform for SRE teams. It ingests alerts from monitoring systems,
-analyzes them with multi-provider LLM agents, and can execute remediation through approval-gated tools.
+analyzes them with multi-provider LLM agents, and reports the root cause with suggested next steps.
+There is no approval step: what a connector allows runs without asking.
 
 ## Stack and Runtime
 

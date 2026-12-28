@@ -67,7 +67,7 @@ akmatori/
 └── scripts/                   Container entrypoint scripts
 ```
 
-How a request flows: an alert adapter or Slack creates an incident → handlers call services through `internal/services/interfaces.go` → the API sends the run to the agent worker over WebSocket → the agent calls tools with `gateway_call` → the MCP Gateway checks the incident's tool allowlist, loads credentials, and runs the tool → the result is parsed and sent to the UI and Slack. The gateway does not pass tool credentials to the agent, but secrets in the output of a tool can reach it.
+How a request flows: an alert adapter or Slack creates an incident → handlers call services through `internal/services/interfaces.go` → the API sends the run to the agent worker over WebSocket → the agent calls tools with `gateway_call` → the MCP Gateway checks the incident's tool allowlist, loads credentials, and runs the tool → the result is parsed and sent to the UI and Slack. What a tool returns goes to the agent. It can contain secrets, and they are not masked.
 
 ## Development setup
 
