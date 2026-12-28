@@ -10,11 +10,16 @@
  * - `createToolOutputLimitExtension()` — a pi `tool_result` hook that caps
  *   every top-level tool result, so tools we do not own (codemode, operator
  *   extensions, future MCP bridges) cannot flood the context either.
+ *
+ * Both mask known secret formats (secret-mask.ts) in what the model gets, and
+ * before the text is cut: half a private key has no known format any more. The
+ * file in `tool_outputs/` keeps the original text.
  */
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import { cutMasked, maskText } from "./secret-mask.js";
 
 /** Preview budget for our own tools (pi's bash/read use the same 50 KB). */
 export const TOOL_OUTPUT_MAX_BYTES = 50 * 1024;
@@ -39,14 +44,15 @@ export interface LimitedOutput {
 export function buildHeadPreview(text: string, maxBytes: number): string {
   const lines = text.split("\n").map((line) =>
     line.length > PREVIEW_MAX_LINE_CHARS
-      ? `${line.slice(0, PREVIEW_MAX_LINE_CHARS)}… [line truncated, ${line.length} chars]`
+      ? `${cutMasked(line, PREVIEW_MAX_LINE_CHARS)}… [line truncated, ${line.length} chars]`
       : line,
   );
   const clipped = lines.join("\n");
   const buf = Buffer.from(clipped, "utf-8");
   if (buf.length <= maxBytes) return clipped;
   // toString() drops a partial multi-byte sequence at the cut as U+FFFD; strip it.
-  return buf.subarray(0, maxBytes).toString("utf-8").replace(/�$/, "");
+  const head = buf.subarray(0, maxBytes).toString("utf-8").replace(/�$/, "");
+  return cutMasked(clipped, head.length);
 }
 
 function formatBytes(bytes: number): string {
@@ -70,17 +76,24 @@ function writeFullOutput(workDir: string, name: string, text: string): string | 
 }
 
 /**
- * Return `text` unchanged when it fits in `maxBytes`. Otherwise save the full
- * text under `<workDir>/tool_outputs/` (when `workDir` is set) and return a
- * head preview with a note that tells the model how to reach the rest.
+ * Return `text`, with secrets masked, when it fits in `maxBytes`. Otherwise
+ * save the full text under `<workDir>/tool_outputs/` (when `workDir` is set)
+ * and return a head preview with a note that tells the model how to reach the
+ * rest.
  */
 export function limitToolOutput(
   text: string,
-  opts: { name: string; workDir?: string; maxBytes?: number },
+  opts: {
+    name: string;
+    workDir?: string;
+    maxBytes?: number;
+    /** The same text, masked with knowledge that `text` has lost. */
+    masked?: string;
+  },
 ): LimitedOutput {
   const maxBytes = opts.maxBytes ?? TOOL_OUTPUT_MAX_BYTES;
   const totalBytes = Buffer.byteLength(text, "utf-8");
-  if (totalBytes <= maxBytes) return { text };
+  if (totalBytes <= maxBytes) return { text: maskText(opts.masked ?? text) };
 
   const outputFile = opts.workDir ? writeFullOutput(opts.workDir, opts.name, text) : undefined;
   const where = outputFile
@@ -91,11 +104,12 @@ export function limitToolOutput(
   const notice =
     `\n\n... [output truncated: ${formatBytes(totalBytes)} total, ` +
     `showing the first ${formatBytes(maxBytes)}]\n${where}`;
-  return { text: buildHeadPreview(text, maxBytes) + notice, outputFile };
+  return { text: buildHeadPreview(maskText(opts.masked ?? text), maxBytes) + notice, outputFile };
 }
 
 /**
- * pi extension that caps every top-level tool result at `maxBytes` of text.
+ * pi extension that masks secrets in every top-level tool result and caps it
+ * at `maxBytes` of text.
  * Nested calls (a codemode script calling a tool) are left alone: their
  * result goes to the script, not to the model, and the script's own result
  * passes through this hook.
@@ -112,7 +126,13 @@ export function createToolOutputLimitExtension(opts: {
       for (const part of event.content) {
         if (part.type === "text") total += Buffer.byteLength(part.text, "utf-8");
       }
-      if (total <= maxBytes) return undefined;
+      if (total <= maxBytes) {
+        const content = event.content.map((part) => {
+          const text = part.type === "text" ? maskText(part.text) : "";
+          return part.type === "text" && text !== part.text ? { ...part, text } : part;
+        });
+        return content.some((part, i) => part !== event.content[i]) ? { content } : undefined;
+      }
 
       const joined = event.content
         .filter((p) => p.type === "text")

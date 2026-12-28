@@ -321,7 +321,7 @@ func TestMemoryWrite_RedactsSecrets(t *testing.T) {
 	if strings.Contains(m.Body, "abcdefghijklmnop") || strings.Contains(m.EvidenceNote, "0123456789abcdef") {
 		t.Errorf("secret stored: %+v", m)
 	}
-	if !strings.Contains(m.Body, redactedSecret) || !strings.Contains(m.EvidenceNote, redactedSecret) {
+	if !strings.Contains(m.Body, "[MASKED:") || !strings.Contains(m.EvidenceNote, "[MASKED:") {
 		t.Errorf("no marker: %+v", m)
 	}
 }

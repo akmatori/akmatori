@@ -8,6 +8,7 @@
 import { WebSocketClient, type LLMUsedFields } from "./ws-client.js";
 import { AgentRunner, type ExecuteParams, type ResumeParams } from "./agent-runner.js";
 import { runOneshotWithFallback } from "./oneshot-llm.js";
+import { maskText } from "./secret-mask.js";
 import { CodexAuth, CODEX_DEFAULT_MODEL, CODEX_PROVIDER } from "./codex-auth.js";
 import type {
   WebSocketMessage,
@@ -487,7 +488,7 @@ export class Orchestrator {
         `Incident ${incidentId} completed (tokens: ${result.tokens_used}, time: ${result.execution_time_ms}ms)`,
       );
     } catch (err) {
-      const errorMsg = (err as Error).message ?? String(err);
+      const errorMsg = maskText((err as Error).message ?? String(err));
       this.log(`Incident ${incidentId} failed: ${errorMsg}`);
       this.wsClient.sendError(incidentId, runId, errorMsg);
     }

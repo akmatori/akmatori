@@ -189,11 +189,10 @@ mirror is removed.
   `memoryExtractionHelpers.ts`, "Run memory pass" button → `incidentsApi.extractMemory`, the
   timeline, the memories from this incident); the page polls every 5 s while the pass is
   pending/running
-- secrets: `RedactSecrets` (`secret_redaction.go`, gateway mirror `knowledge/redact.go`, shared
-  fixture `tests/fixtures/secret_redaction_cases.json`) replaces PEM private key blocks, URL
-  passwords, `Bearer` tokens (8+ chars), `sk-…` keys, `AKIA…` ids and `key[:=]value` credentials
-  (api_key/token/secret/password, value 8+ chars) with `[REDACTED_SECRET]`. Applied to the
-  extractor input and output, to `memory.write` (response `redacted: N`) and to proposal approval
+- secrets: `RedactSecrets` (`secret_redaction.go`, gateway `knowledge/redact.go`) calls the shared
+  rules (see the `secret-masking` rule); marks in memories have no code. Applied to the
+  extractor input and output, to `memory.write` (response `redacted: N`) and to proposal approval,
+  also with `AKMATORI_MASK_SECRETS=0`
 - `GeneralSettings.MemoryGenerationEnabled` (nil = on) gates AGENT memory only. Off:
   `renderMemoryRecallSection` swaps "Record durable findings" for a do-not-write note and the
   gateway refuses `memory.write` / `memory.delete`. The gate is checked at each write, so writes

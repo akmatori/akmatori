@@ -66,6 +66,7 @@ spec:
             - { name: AKMATORI_CODEMODE, value: {{ .Values.agent.codemode | quote }} }
             - { name: PI_CACHE_RETENTION, value: long }
             - { name: AKMATORI_OPENROUTER_ATTRIBUTION, value: {{ .Values.agent.openrouterAttribution | quote }} }
+            - { name: AKMATORI_MASK_SECRETS, value: {{ .Values.maskSecrets | quote }} }
             {{- include "akmatori.proxyEnv" . | nindent 12 }}
             {{- with .Values.agent.extraEnv }}
             {{- toYaml . | nindent 12 }}

@@ -963,3 +963,36 @@ describe("createGatewayFetchTool (codemode-only)", () => {
     expect((result.content[0] as any).text).toContain("Error: MCP Error -32000: denied");
   });
 });
+
+// ---------------------------------------------------------------------------
+// Secrets in structured results: plain text has no quotes any more
+// ---------------------------------------------------------------------------
+
+describe("masking of structured results", () => {
+  let tmpDir: string;
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "structured-mask-test-"));
+  });
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("gateway_call masks a password with blanks and special characters whole", async () => {
+    const client = createMockClient({
+      call: vi.fn(async () => ({ data: { user: "app", password: "two words, k7&Pq" } }) as CallResult),
+    });
+    const tool = createGatewayCallTool({ client });
+    const result = await tool.execute("1", { tool_name: "x.y", args: {} } as GatewayCallInput, undefined, undefined, {} as never);
+    expect((result.content[0] as { text: string }).text).toMatch(/^user: app\npassword: \[MASKED:password#[0-9a-f]{6}\]$/);
+  });
+
+  it("execute_script does so too, and keeps the original in the file", async () => {
+    const tool = createExecuteScriptTool({ client: createMockClient(), workDir: tmpDir });
+    const code = 'return { password: "two words, k7&Pq", lines: "line\\n".repeat(20000) };';
+    const result = await tool.execute("1", { code } as ExecuteScriptInput, undefined, undefined, {} as never);
+    const { text } = result.content[0] as { text: string };
+    expect(text).toMatch(/^password: \[MASKED:password#[0-9a-f]{6}\]\n/);
+    const file = /Full output saved to: (\S+)/.exec(text)![1];
+    expect(fs.readFileSync(file, "utf-8")).toContain("password: two words, k7&Pq\n");
+  });
+});

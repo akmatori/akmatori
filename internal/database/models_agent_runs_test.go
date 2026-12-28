@@ -358,3 +358,52 @@ func TestAgentRunWrites_StoreCleanText(t *testing.T) {
 		t.Errorf("status = %s, want completed", run.Status)
 	}
 }
+
+// The alert text is at the head of the log, and the worker has not seen it:
+// it is masked here. Marks from the worker keep their code.
+func TestAgentRunWrites_MaskSecrets(t *testing.T) {
+	const (
+		in   = "Alert: login fails with password=hunter2 for app\nDB_PASSWORD=[MASKED:password#1f3a9c]\n"
+		want = "Alert: login fails with password=[MASKED:password] for app\nDB_PASSWORD=[MASKED:password#1f3a9c]\n"
+	)
+	for _, tt := range []struct{ env, want string }{{"", want}, {"0", in}} {
+		t.Run("AKMATORI_MASK_SECRETS="+tt.env, func(t *testing.T) {
+			t.Setenv("AKMATORI_MASK_SECRETS", tt.env)
+			setupAgentRunsDB(t)
+			runID := uuid.NewString()
+			if err := BeginAgentRun(DB, &AgentRun{RunID: runID, ScopeUUID: uuid.NewString()}); err != nil {
+				t.Fatal(err)
+			}
+			if err := UpdateAgentRunLog(runID, in); err != nil {
+				t.Fatal(err)
+			}
+			if got := mustGetRun(t, runID).FullLog; got != tt.want {
+				t.Errorf("streamed full_log = %q", got)
+			}
+			if err := RecordAgentRunFallback(runID, "p", "m", "", "q/n", in); err != nil {
+				t.Fatal(err)
+			}
+			if err := FailAgentRun(runID, in); err != nil {
+				t.Fatal(err)
+			}
+			if err := FinishAgentRun(DB, runID, AgentRunResult{FullLog: in, Response: in}); err != nil {
+				t.Fatal(err)
+			}
+			run := mustGetRun(t, runID)
+			for name, got := range map[string]string{
+				"full_log": run.FullLog, "response": run.Response, "error_message": run.ErrorMessage, "fallback_reason": run.FallbackReason,
+			} {
+				if got != tt.want {
+					t.Errorf("%s = %q", name, got)
+				}
+			}
+		})
+	}
+}
+
+// NUL bytes end a value in /proc/<pid>/environ.
+func TestRunText_Environ(t *testing.T) {
+	if got, want := RunText("DB_PASSWORD=hunter2\x00DB_HOST=db-01\x00"), "DB_PASSWORD=[MASKED:password]\uFFFDDB_HOST=db-01\uFFFD"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}

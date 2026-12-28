@@ -7,6 +7,7 @@
  */
 
 import { toModelText, jsonTextToModelText } from "./model-text.js";
+import { maskValue } from "./secret-mask.js";
 import { Type, type Static } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { GatewayClient, CallResult, ListToolsResult, ToolDetailResult } from "./gateway-client.js";
@@ -164,7 +165,8 @@ export function createGatewayCallTool(ctx: GatewayToolContext) {
         );
 
         // Plain text, not JSON: multi-line stdout/logs stay readable.
-        let text = toModelText(result.data);
+        // Masked before that, while the names of the fields still say what a value is.
+        let text = toModelText(maskValue(result.data));
 
         if (result.outputFile) {
           text += `\n\n[Full output saved to: ${result.outputFile}]`;
@@ -393,15 +395,16 @@ export function createExecuteScriptTool(ctx: ExecuteScriptToolContext) {
         const result = await executor.execute(params.code, signal);
 
         // A returned object/array is shown as plain text (see model-text.ts).
-        let text = jsonTextToModelText(result.output);
-        if (result.logs.length > 0 && result.output !== result.logs.join("\n")) {
-          text += `\n\n--- Console Output ---\n${result.logs.join("\n")}`;
-        }
+        const logs = result.logs.join("\n");
+        const console = result.logs.length > 0 && result.output !== logs ? `\n\n--- Console Output ---\n${logs}` : "";
+        const text = jsonTextToModelText(result.output) + console;
+        // Masked while the names of the fields still say what a value is; a file keeps the original.
+        const masked = jsonTextToModelText(result.output, maskValue) + console;
 
         // A script that prints a saved tool output re-inlines what gateway_call
         // kept out of the context (a 9.4 MB minified-JS grep match once broke
         // the next provider request), so cap it like gateway_call does.
-        const limited = limitToolOutput(text, { name: "execute_script", workDir: ctx.workDir });
+        const limited = limitToolOutput(text, { name: "execute_script", workDir: ctx.workDir, masked });
 
         return {
           content: [{ type: "text" as const, text: limited.text }],

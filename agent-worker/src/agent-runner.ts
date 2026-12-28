@@ -96,10 +96,13 @@ import {
   formatToolArgs,
   formatToolOutput,
   extractToolText,
+  addToolUpdate,
   type ToolExecutionTrace,
 } from "./tool-output-formatter.js";
 import { GatewayClient } from "./gateway-client.js";
 import { createToolOutputLimitExtension } from "./tool-output-limit.js";
+import { maskingEnabled, maskText, maskValue } from "./secret-mask.js";
+import { createSecretMaskExtension, MASK_NOTE } from "./secret-mask-extension.js";
 import { createGatewayCallTool, createGatewayFetchTool, createListToolsForToolTypeTool, createGetToolDetailTool, createListToolTypesTool, createExecuteScriptTool } from "./gateway-tools.js";
 import { RETIRED_CATALOG_MODELS } from "./retired-models.js";
 
@@ -826,16 +829,35 @@ export class AgentRunner {
    * Execute a new agent session for an incident.
    */
   async execute(params: ExecuteParams): Promise<ExecuteResult> {
-    return this.runWithFallback(params, (p, ownerCheck, sessionFallback) =>
-      this.runSession(p, p.task, false, ownerCheck, sessionFallback));
+    return this.runMasked(params, (p, ownerCheck, sessionFallback) =>
+      this.runSession(p, maskText(p.task), false, ownerCheck, sessionFallback));
   }
 
   /**
    * Resume an existing session with a follow-up message.
    */
   async resume(params: ResumeParams): Promise<ExecuteResult> {
-    return this.runWithFallback(params, (p, ownerCheck, sessionFallback) =>
-      this.runSession(p, p.message, true, ownerCheck, sessionFallback));
+    return this.runMasked(params, (p, ownerCheck, sessionFallback) =>
+      this.runSession(p, maskText(p.message), true, ownerCheck, sessionFallback));
+  }
+
+  /**
+   * Mask known secret formats in everything that leaves a run for the log:
+   * each output frame (a tool call with its arguments and output is one frame)
+   * and the texts of the result.
+   */
+  private async runMasked<P extends ExecuteParams | ResumeParams>(
+    params: P,
+    run: RunAttempt<P>,
+  ): Promise<ExecuteResult> {
+    const { onOutput } = params;
+    const result = await this.runWithFallback({ ...params, onOutput: (text: string) => onOutput(maskText(text)) }, run);
+    return {
+      ...result,
+      response: maskText(result.response),
+      full_log: maskText(result.full_log),
+      ...(result.error ? { error: maskText(result.error) } : {}),
+    };
   }
 
   /**
@@ -1100,10 +1122,11 @@ export class AgentRunner {
       // flood the context (see tool-output-limit.ts).
       extensionFactories: [
         createToolOutputLimitExtension({ workDir: params.workDir }),
+        ...(maskingEnabled() ? [createSecretMaskExtension()] : []),
         ...(this.codemode ? [createCodemodeExtension({ mode: "on", models: false })] : []),
       ],
       // Akmatori's own preamble instead of pi's coding-assistant default.
-      systemPrompt: AKMATORI_SYSTEM_PROMPT,
+      systemPrompt: AKMATORI_SYSTEM_PROMPT + (maskingEnabled() ? MASK_NOTE : ""),
       noExtensions: false,
       noPromptTemplates: true,
       noThemes: true,
@@ -1586,10 +1609,7 @@ export class AgentRunner {
           args: event.args,
           updates: [],
         };
-        const updateText = extractToolText(event.partialResult);
-        if (updateText) {
-          trace.updates.push(updateText);
-        }
+        addToolUpdate(trace, extractToolText(event.partialResult));
         toolTraces.set(event.toolCallId, trace);
         break;
       }
@@ -1597,7 +1617,7 @@ export class AgentRunner {
       case "tool_execution_end": {
         const trace = toolTraces.get(event.toolCallId);
         const status = event.isError ? "❌ Failed:" : "✅ Ran:";
-        const argsText = formatToolArgs(trace?.args);
+        const argsText = formatToolArgs(maskValue(trace?.args));
         const outputText = formatToolOutput(trace?.updates ?? [], event.result);
 
         let resultSummary = `\n${status} ${event.toolName}`;

@@ -412,7 +412,7 @@ func TestExtractor_MergeFamilyAndRedaction(t *testing.T) {
 	if strings.Contains(m.Body, "SECRETTOKEN12345") || strings.Contains(m.Description, "abcdefgh1234") {
 		t.Errorf("secret stored: %+v", m)
 	}
-	if !strings.Contains(m.Body, RedactedSecret) {
+	if !strings.Contains(m.Body, "[MASKED:") {
 		t.Errorf("no marker in body: %q", m.Body)
 	}
 	inc := loadInc(t, db, "inc-surv")
