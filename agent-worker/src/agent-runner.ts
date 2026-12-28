@@ -100,6 +100,7 @@ import {
 } from "./tool-output-formatter.js";
 import { GatewayClient } from "./gateway-client.js";
 import { createToolOutputLimitExtension } from "./tool-output-limit.js";
+import { createToolNotFoundHintExtension } from "./tool-not-found-hint.js";
 import { createGatewayCallTool, createGatewayFetchTool, createListToolsForToolTypeTool, createGetToolDetailTool, createListToolTypesTool, createExecuteScriptTool } from "./gateway-tools.js";
 import { RETIRED_CATALOG_MODELS } from "./retired-models.js";
 
@@ -1100,6 +1101,7 @@ export class AgentRunner {
       // flood the context (see tool-output-limit.ts).
       extensionFactories: [
         createToolOutputLimitExtension({ workDir: params.workDir }),
+        createToolNotFoundHintExtension(),
         ...(this.codemode ? [createCodemodeExtension({ mode: "on", models: false })] : []),
       ],
       // Akmatori's own preamble instead of pi's coding-assistant default.

@@ -47,6 +47,7 @@ describe("slightly wrong tool calls on the real pi SDK", () => {
   let received: unknown[];
   /** Bodies of the requests to the model. */
   let requests: any[];
+  let runLog: string;
 
   beforeEach(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "akmatori-wrong-calls-"));
@@ -101,12 +102,34 @@ describe("slightly wrong tool calls on the real pi SDK", () => {
   /** Run one tool call and return what the model reads as its result. */
   async function toolResult(tool: string, args: unknown): Promise<string> {
     const result = await run({ tool, args }, { text: "Report" });
+    runLog = result.full_log;
     expect(result.error).toBeUndefined();
     expect(result.response).toBe("Report");
     const message = requests[1].messages.at(-1);
     expect(message.role).toBe("tool");
     return typeof message.content === "string" ? message.content : message.content.map((c: any) => c.text).join("");
   }
+
+  describe("a gateway tool called by its own name", () => {
+    it.each(["runbooks.search", "ssh.execute_command"])("tells the model to call %s through gateway_call", async (name) => {
+      const text = await toolResult(name, { query: "upload-api" });
+      expect(text).toBe(
+        `Tool ${name} not found\n\n` +
+          `Use gateway_call: if "${name}" is a gateway tool, call it through gateway_call with this name as tool_name: ` +
+          `gateway_call({ tool_name: "${name}", args: { ... } })`,
+      );
+      expect(received).toEqual([]);
+      // The stored transcript has the same text.
+      expect(fs.readFileSync(path.join(workDir, "session_export.jsonl"), "utf8")).toContain("Use gateway_call: ");
+      // The run log shows pi's text without the hint.
+      expect(runLog).toContain(`Tool ${name} not found`);
+      expect(runLog).not.toContain("Use gateway_call: ");
+    });
+
+    it("leaves the error for a name without a dot as it is", async () => {
+      expect(await toolResult("search", {})).toBe("Tool search not found");
+    });
+  });
 
   describe("a field next to args", () => {
     it("is refused with an error that names it, and nothing is sent", async () => {
