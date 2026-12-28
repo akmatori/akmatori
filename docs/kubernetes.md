@@ -170,6 +170,8 @@ The chart keeps the isolation of the Docker install:
   the per-incident work directories.
 - Only the proxy accepts traffic from outside the release. `/mcp/*` (except the read-only
   tool schema list) and `/ws/*` return 404 on the proxy.
+- There is no approval step for commands and connector actions: what a connector allows runs
+  without asking you. Give the agent its own SSH user, without write rights and without `sudo`.
 
 ## Upgrade
 

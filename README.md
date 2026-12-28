@@ -36,6 +36,7 @@ infrastructure through real tools, and reports the root cause with suggested nex
 - **Multi-source alert ingestion**: Alertmanager, PagerDuty, Grafana, Datadog, and Zabbix webhooks, plus Slack channel monitoring
 - **Agentic investigation**: every incident runs a full agent session that is told to search your runbooks and past incidents first
 - **Reviewed suggestions**: an optional job suggests cron jobs and skill prompt changes from past incidents. Each one waits for your approval in the UI
+- **No approval step**: commands and connector actions run without asking you, as far as the connector allows them. Give the agent its own SSH user without write rights and without `sudo` (if you leave the user of a host empty, Akmatori logs in as `root`)
 - **Connectors**: one page for everything the agent connects to: tools (monitoring, Kubernetes, SSH, databases, ticketing, HTTP APIs), alert webhooks, messaging (Slack; Telegram, Discord and Zulip for posting) and custom remote MCP servers (URL + token, API key header or OAuth sign-in). Channels and alert webhooks live inside their connector; every enabled connector is available to every skill
 - **Guarded SSH**: hosts are read-only by default; per SSH connector you can allow specific commands (`systemctl restart nginx`) on read-only hosts and deny commands (`reboot`) on every host
 - **Host notes for the agent**: on the first SSH command of an incident on a host, Akmatori reads the host's `/etc/agents` file and the `agents.d` drop-in directories ([etc-agents.org](https://etc-agents.org), a draft spec) and gives the text to the agent as context: what the machine is for, who owns it, what not to touch. A file counts only if root owns it and group and others cannot write it. If the first command is a write command, it is held once so that the agent reads the notes first. [Details](docs/host-document.md)
@@ -90,7 +91,7 @@ The recommended install pulls pre-built multi-arch images from GHCR — no `git 
 
    `AKMATORI_VERSION` defaults to `latest`. `ADMIN_PASSWORD` replaces the setup wizard and always wins over a password chosen there. It is read on every start and not saved, so keep it in `.env`. See [Behind an HTTP proxy](#behind-an-http-proxy) for proxy details.
 
-3. Pull and start, then verify all services show "Up":
+3. **Whoever opens the page first sets the admin password.** So don't let others reach port 8080 before you have done step 4, or set `ADMIN_PASSWORD` in step 2. Then pull and start, and verify all services show "Up":
 
    ```bash
    docker compose pull
