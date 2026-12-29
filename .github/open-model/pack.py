@@ -7,7 +7,7 @@ import os, sys, tarfile
 
 OUT = sys.argv[1]
 KEEP = ("report", "transcript", "full-log", "incident", "alerts")
-FILE_LIMIT, ARCHIVE_LIMIT = 100_000, 900_000  # bytes; base64 adds a third
+FILE_LIMIT, ARCHIVE_LIMIT = 100_000, 750_000  # bytes; base64 adds a third, the log stays under 2 MB
 
 if len(sys.argv) > 2:
     with tarfile.open(os.path.join(OUT, "workspaces.tar"), "w") as tar:

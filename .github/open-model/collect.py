@@ -3,7 +3,7 @@
 usage: collect.py <Akmatori URL> <file with the admin password> <incidents folder> <output folder>
 Works for a finished, a failed and an unfinished investigation.
 """
-import glob, json, os, sys, urllib.request
+import glob, json, os, shutil, sys, urllib.request
 from datetime import datetime
 
 URL, PASSWORD, WORKSPACES, OUT = sys.argv[1:5]
@@ -35,7 +35,12 @@ def starts(value):
     return [x for v in value for x in starts(v)] if isinstance(value, list) else []
 
 
-def block(title, text):
+def block(title, text, lines=None, size=250_000):
+    """Prints a text into the job log; with a limit in lines, the rest is only in the archive at the end."""
+    kept = text if lines is None else "\n".join(text.split("\n")[:lines]).encode()[:size].decode(errors="ignore")
+    if kept != text:
+        kept += f"\nLEFT OUT HERE: the rest, {len(text) - len(kept)} of {len(text)} characters. The file in the archive at the end is complete."
+    text = kept
     print(f"----- BEGIN {title} -----\n{text}\n----- END {title} -----", flush=True)
 
 
@@ -71,7 +76,8 @@ for path in sorted(glob.glob(os.path.join(WORKSPACES, "*", ".sessions", "**", "*
     name = "transcript-" + os.path.basename(path).removesuffix(".jsonl") + ".txt"
     try:
         save(name, transcript(path))
-        block(name, open(os.path.join(OUT, name)).read())
+        shutil.copy(path, os.path.join(OUT, name.replace(".txt", ".jsonl")))  # the original, too large for workspaces.tar
+        block(name, open(os.path.join(OUT, name)).read(), 1500)
     except (ValueError, KeyError, TypeError) as error:
         print(f"cannot render {path}: {error!r}")
 
@@ -85,7 +91,7 @@ for n, uuid in enumerate(i["uuid"] for i in incidents):
     save(f"alerts-{n}.json", alerts)
     save(f"full-log-{n}.txt", incident.get("full_log") or "")
     save(f"report-{n}.txt", incident.get("response") or "")
-    block(f"FULL LOG {n}", incident.get("full_log") or "(empty)")
+    block(f"FULL LOG {n}", incident.get("full_log") or "(empty)", 1000)
     block(f"REPORT {n}", incident.get("response") or "(no report)")
     print(f"RESULT {n} status={incident['status']} title={incident.get('title')!r}")
     sent = starts([a.get("raw_payload") for a in alerts])

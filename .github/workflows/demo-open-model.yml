@@ -1,37 +1,141 @@
-name: Demo with an open-weight model
+name: Demo with an open-weight model, on the branch of pull request 210
 
 # Runs the demo of pull request 201 with a real model on the runner itself.
-# Same steps as demo.yml, but Ollama answers in place of the stand-in.
+# Akmatori is built from the commit below, once, for all jobs. What is counted: .github/open-model/RULE.md
 on:
   push:
-    branches: [ci/demo-open-model]
+    branches: [ci/demo-open-model-2]
 
 permissions:
   contents: read
 
+env:
+  BUILD_SHA: 38b4e9577a347831b8af89665e9b0682c9661d3d  # head of pull request 210
+  DEMO_SHA: 7bb84215b2ef3dbb80f93690150a516bdf9910d0  # head of pull request 201
+
 jobs:
+  build:
+    name: Build the images
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tools }
+      - uses: actions/checkout@v4
+        with: { path: src, ref: '${{ env.BUILD_SHA }}' }
+      - name: Build
+        working-directory: src
+        env: { AKMATORI_VERSION: built-38b4e95 }
+        run: |
+          [ "$(git rev-parse HEAD)" = "$BUILD_SHA" ]
+          [ -z "$(git status --porcelain)" ]
+          echo "BUILT FROM $(git log -1 --format='%H %cI %s')"
+          docker compose -f docker-compose.yml -f docker-compose.dev.yml build --quiet
+          docker images
+      - name: Pack
+        run: |
+          mkdir images
+          bash tools/.github/open-model/images.sh ghcr.io/akmatori/{api,mcp-gateway,agent,frontend}:built-38b4e95 | tee images/images.txt
+          cut -d' ' -f1 images/images.txt | xargs docker save | zstd -T0 -3 -q -o images/images.tar.zst
+          cp src/docker-compose.yml images/; cp src/proxy/nginx.conf images/; echo "$BUILD_SHA" > images/commit.txt
+          cd images; sha256sum images.txt images.tar.zst docker-compose.yml nginx.conf commit.txt | tee files.sha256; ls -l
+      - uses: actions/upload-artifact@v4
+        with: { name: images, path: images, retention-days: 5, compression-level: 0 }
+
+  stand-in:
+    name: Check of the build (no model, a stand-in makes each wrong call once)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: /tmp
+    env:
+      TOOLS: ${{ github.workspace }}/.github/open-model
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: images, path: /tmp/images }
+      - name: Scripts, and the digest of the model in the library
+        run: |
+          shellcheck "$TOOLS"/*.sh
+          curl -fsSL https://registry.ollama.ai/v2/library/qwen3.5/manifests/9b-q4_K_M | sha256sum
+      - name: Start Akmatori
+        run: |
+          head -c 18 /dev/urandom | base64 > password
+          bash "$TOOLS/start.sh" /tmp/images "$BUILD_SHA"
+      - name: Download the demo
+        run: |
+          cd akmatori
+          curl -fsSL "https://github.com/akmatori/akmatori/archive/$DEMO_SHA.tar.gz" |
+            tar -xzf - --strip-components=1 "akmatori-$DEMO_SHA/demo"
+          diff -r demo "$GITHUB_WORKSPACE/demo" && echo "demo/ is the one of $DEMO_SHA"
+      - name: Start the stand-in
+        run: |
+          docker run -d --name stand-in --network akmatori_frontend \
+            -v "$GITHUB_WORKSPACE/demo/ci/llm_stand_in.py:/llm_stand_in.py:ro" -v "$TOOLS/trap_stand_in.py:/app.py:ro" \
+            python:3.13-alpine python3 -u /app.py
+      - name: demo.sh start
+        run: |
+          cd akmatori
+          timeout 900 python3 "$GITHUB_WORKSPACE/demo/ci/type_answers.py" demo/demo.sh start <<EOF2
+          Choose an admin password => $(cat ../password)
+          Type it again => $(cat ../password)
+          Number => 5
+          Base URL => http://stand-in:8000/v1
+          API key => not-a-key
+          Model => stand-in
+          EOF2
+      - name: Incident, report and transcript
+        if: always()
+        run: |
+          stop=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n'); echo "::stop-commands::$stop"
+          sudo python3 "$TOOLS/collect.py" http://localhost:8080 password akmatori/akmatori_data/incidents job-0 || true
+          echo "::$stop::"
+      - name: The scripts count each wrong call
+        run: |
+          sudo chown -R "$USER" job-0
+          { python3 -I "$TOOLS/count_traps.py" job-0/transcript-*.txt; python3 -I "$TOOLS/failed_calls.py" job-0/transcript-*.txt; } > counts
+          cat counts
+          while IFS= read -r line; do grep -qxF "$line" counts || { echo "MISSING: $line"; bad=1; }; done < "$TOOLS/expected-counts.txt"
+          [ -z "${bad:-}" ]
+          echo "ALL $(wc -l < "$TOOLS/expected-counts.txt") LINES AS EXPECTED"
+      - name: Pack for the job log
+        if: always()
+        run: |
+          sudo mkdir -p out && sudo chown -R "$USER" out; cp -r job-0/. out/ || true
+          for c in akmatori-agent akmatori-api akmatori-mcp-gateway stand-in; do docker logs -t "$c" > "out/$c.log" 2>&1 || true; done
+          tail -n 40 out/akmatori-agent.log | cut -c1-400
+          python3 "$TOOLS/pack.py" out; sha256sum out.tar.xz
+          echo "----- BEGIN FILES -----"; base64 -w 4000 out.tar.xz; echo "----- END FILES -----"
+
   demo:
-    # The three fresh runs started with commit 990a77c. Off now, so that a push starts none.
+    # Off in this commit: first the build and the stand-in.
     if: ${{ false }}
+    needs: [build, stand-in]
     name: ${{ matrix.model }} (${{ matrix.run }})
     runs-on: ubuntu-latest
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 4
       matrix:
         include:
-          - { model: 'qwen3.5:9b-q4_K_M', run: fresh run 1 }
-          - { model: 'qwen3.5:9b-q4_K_M', run: fresh run 2 }
-          - { model: 'qwen3.5:9b-q4_K_M', run: fresh run 3 }
+          - { model: 'qwen3.5:9b-q4_K_M', run: job 11 }
+          - { model: 'qwen3.5:9b-q4_K_M', run: job 12 }
+          - { model: 'qwen3.5:9b-q4_K_M', run: job 13 }
+          - { model: 'qwen3.5:9b-q4_K_M', run: job 14 }
     defaults:
       run:
         shell: bash
         working-directory: /tmp
     env:
       MODEL: ${{ matrix.model }}
-      DEMO_SHA: 7bb84215b2ef3dbb80f93690150a516bdf9910d0  # head of pull request 201
       OLLAMA_IMAGE: ollama/ollama:0.40.26
+      OLLAMA_DIGEST: sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5  # as in jobs 2 to 6
+      MODEL_DIGEST: 56671c2ab9385f9cfcb404638e32cd62d88e3501d44822208363c010179a3c90  # as in jobs 2, 4, 5 and 6
       TOOLS: ${{ github.workspace }}/.github/open-model
     steps:
       - name: Clock
@@ -44,30 +148,21 @@ jobs:
 
       - name: shellcheck (for information)
         continue-on-error: true
-        run: shellcheck "$TOOLS/sample.sh"
+        run: shellcheck "$TOOLS"/*.sh
 
       - name: Free disk space
         run: sudo rm -rf /usr/local/lib/android; df -h /
 
-      # --- the quick start, commands as in demo.yml ---
-      - name: 1. Download the release files
+      # --- the built images, in place of the quick start of demo.yml ---
+      - uses: actions/download-artifact@v4
+        with: { name: images, path: /tmp/images }
+
+      - name: 1. to 3. Load the built images and start Akmatori
         run: |
           head -c 18 /dev/urandom | base64 > password
-          mkdir akmatori && cd akmatori
-          curl -fsSLO https://github.com/akmatori/akmatori/releases/latest/download/docker-compose.yml
-          mkdir proxy && curl -fsSL -o proxy/nginx.conf \
-            https://github.com/akmatori/akmatori/releases/latest/download/nginx.conf
-
-      - name: 2. Pull the images
-        run: cd akmatori; docker compose pull --quiet
-
-      - name: 3. Start Akmatori
-        run: |
-          cd akmatori
-          docker compose up -d --quiet-pull
-          docker compose images
-          docker image inspect -f '{{.RepoDigests}} {{index .Config.Labels "org.opencontainers.image.version"}}' \
-            $(docker compose config --images | grep akmatori/)
+          echo "WORKFLOW COMMIT $GITHUB_SHA"
+          bash "$TOOLS/start.sh" /tmp/images "$BUILD_SHA" 2>&1 | tee setup.log
+          rm images/images.tar.zst
 
       - name: 4. Download the demo
         run: |
@@ -82,14 +177,16 @@ jobs:
           docker run -d --name ollama --network akmatori_frontend \
             -e OLLAMA_CONTEXT_LENGTH=65536 -e OLLAMA_KEEP_ALIVE=-1 -e OLLAMA_DEBUG=1 \
             -e LLAMA_ARG_THREADS=4 -e LLAMA_ARG_CACHE_RAM=2048 "$OLLAMA_IMAGE"
-          docker image inspect -f '{{.RepoDigests}}' "$OLLAMA_IMAGE"
+          docker image inspect -f '{{.RepoDigests}}' "$OLLAMA_IMAGE" | tee -a setup.log
+          grep -qF "$OLLAMA_DIGEST" <<< "$(docker image inspect -f '{{.RepoDigests}}' "$OLLAMA_IMAGE")"
           echo "OLLAMA=http://$(docker inspect -f '{{.NetworkSettings.Networks.akmatori_frontend.IPAddress}}' ollama):11434" >> "$GITHUB_ENV"
           nohup bash "$TOOLS/sample.sh" /tmp/samples < /dev/null > /dev/null 2>&1 &
 
       - name: Pull the model
         run: |
           for _ in 1 2 3; do docker exec ollama ollama pull "$MODEL" > pull 2>&1 && break; tail -n 3 pull; sleep 10; done
-          curl -sSf "$OLLAMA/api/tags" | jq -c '.models[] | {name, digest, size, details}'
+          curl -sSf "$OLLAMA/api/tags" | jq -c '.models[] | {name, digest, size, details}' | tee -a setup.log
+          [ "$(curl -sSf "$OLLAMA/api/tags" | jq -r '.models[].digest')" = "$MODEL_DIGEST" ]
           curl -sSf "$OLLAMA/api/show" -d "{\"model\": \"$MODEL\"}" | jq '{parameters, capabilities, details}'
           df -h /
 
@@ -134,11 +231,11 @@ jobs:
       - name: Logs
         if: always()
         run: |
-          sudo mkdir -p out && sudo chown -R "$USER" out && cp samples out/ || true
+          sudo mkdir -p out && sudo chown -R "$USER" out && cp samples setup.log out/ || true
           for c in ollama akmatori-agent akmatori-api akmatori-mcp-gateway; do docker logs -t "$c" > "out/$c.log" 2>&1 || true; done
           stop=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n'); echo "::stop-commands::$stop"
           echo "== model server: settings, times, everything about a cut prompt"
-          grep -E 'n_ctx |n_threads|starting llama-server|prompt eval time|  eval time|truncat|context shift|exceed|cancel|\[GIN\]|level=(WARN|ERROR)' out/ollama.log | cut -c1-600 | tail -n 700 || true
+          grep -E 'n_ctx |n_threads|starting llama-server|prompt eval time|  eval time|truncat|context shift|exceed|cancel|\[GIN\]|level=(WARN|ERROR)' out/ollama.log | cut -c1-600 | tail -n 600 || true
           echo "== agent"; tail -n 300 out/akmatori-agent.log | cut -c1-600
           echo "== api: warnings"; grep -E 'level=(WARN|ERROR)|"level":"(WARN|ERROR)"|oneshot' out/akmatori-api.log | cut -c1-600 | tail -n 100 || true
           echo "== memory at the end"; tail -n 12 out/samples
@@ -150,41 +247,4 @@ jobs:
           ls -l out
           sudo python3 "$TOOLS/pack.py" out akmatori/akmatori_data/incidents
           sha256sum out.tar.xz
-          echo "----- BEGIN FILES -----"; base64 -w 1000 out.tar.xz; echo "----- END FILES -----"
-
-  # No model: prints the log of an earlier job (now: fresh run 1) again, without its
-  # largest files. The original is too long to read.
-  earlier-log:
-    name: Log of job 161462218299 again, shorter
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: read
-    defaults:
-      run:
-        shell: bash
-        working-directory: /tmp
-    env:
-      TOOLS: ${{ github.workspace }}/.github/open-model
-    steps:
-      - uses: actions/checkout@v4
-      - name: Fetch and print
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api --allow-escape-sequences repos/akmatori/akmatori/actions/jobs/161462218299/logs > earlier.log
-          ls -l earlier.log
-          python3 -I "$TOOLS/unpack.py" earlier.log earlier
-          stop=$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n'); echo "::stop-commands::$stop"
-          head -c 700000 earlier/job.log; echo
-          echo "printed at most 700000 of $(wc -c < earlier/job.log) bytes; the complete files are at the end"
-          echo "== files of that job"; ls -lS earlier/out
-          echo "== largest files in its workspaces.tar"
-          tar -tvf earlier/out/workspaces.tar | sort -k3 -n -r > list; sed -n 1,25p list
-          echo "LEFT OUT: workspaces.tar, $(wc -c < earlier/out/workspaces.tar) bytes"; rm earlier/out/workspaces.tar
-          mv earlier/job.log earlier/out/
-          python3 -I "$TOOLS/pack.py" earlier/out
-          sha256sum out.tar.xz
-          echo "----- BEGIN FILES -----"; base64 -w 1000 out.tar.xz; echo "----- END FILES -----"
-          echo "::$stop::"
+          echo "----- BEGIN FILES -----"; base64 -w 4000 out.tar.xz; echo "----- END FILES -----"

@@ -1,0 +1,12 @@
+| script call without await | 1 / 1 / 1 (1) / 1; 0 |
+| object form in a script | 2 / 1 / 0 (0) / 0 |
+| other wrong form in a script | 1 / 1 / 0 (0) / 0 |
+| field next to args | 2 / 2 / 0 (0) / 1; 1 |
+| gateway tool called by its own name | 2 / 2 / 1 (1) / 1; 0 |
+| new text, script: call without await | 1 |
+| new text, script: calls still running at the end | 1 |
+| new text, script: other wrong form of gateway_call | 1 |
+| new text: field next to args | 2 |
+| tool called by its own name | 2 |
+| gateway_call written as a shell command | 1 |
+| **failed, of all tool results** | 8 of 12 |
