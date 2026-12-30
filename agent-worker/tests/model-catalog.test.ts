@@ -43,5 +43,19 @@ describe("model catalog", () => {
     const o3 = catalog.retired.openai.find((m) => m.id === "o3");
     expect(o3?.thinking_levels).toEqual(["low", "medium", "high"]);
     expect(o3?.max_tokens).toBe(100_000);
+    // Dropped from OpenRouter / NVIDIA in pi 1.12.0: pi 1.9.1's effort levels and limits.
+    const or = (id: string) => catalog.retired.openrouter.find((m) => m.id === id);
+    expect(or("openai/gpt-5-pro")?.thinking_levels).toEqual(["high"]);
+    expect(or("openai/gpt-5-pro")?.input).toEqual(["text", "image"]);
+    expect(or("openai/o3")?.thinking_levels).toEqual(["minimal", "low", "medium", "high"]);
+    expect(or("openai/o3-pro")?.max_tokens).toBe(100_000);
+    expect(or("meta/muse-ember-1.1:free")?.thinking_levels).toEqual(["minimal", "low", "medium", "high", "xhigh", "max"]);
+    expect(or("tencent/hy3")?.thinking_levels).toEqual(["off", "low", "high"]);
+    expect(or("thinkingmachines/inkling-small")?.thinking_levels).toEqual(["off", "minimal", "low", "medium", "high", "max"]);
+    expect(or("z-ai/glm-4.5")?.thinking_levels).toEqual(["off", "minimal", "low", "medium", "high"]);
+    const mistral = catalog.retired.nvidia.find((m) => m.id === "mistralai/mistral-large-4-1t-a52b");
+    expect(mistral?.input).toEqual(["text", "image"]);
+    expect(mistral?.context_window).toBe(262_144);
+    expect(mistral?.max_tokens).toBe(262_144);
   });
 });

@@ -581,6 +581,7 @@
       {"id":"claude-sonnet-4-5-20250929","name":"claude-sonnet-4-5-20250929","reasoning":true,"input":["text","image"],"context_window":200000,"max_tokens":64000,"cost_input":3,"cost_output":15,"thinking_levels":["off","minimal","low","medium","high"]}
     ],
     "nvidia": [
+      {"id":"mistralai/mistral-large-4-1t-a52b","name":"mistralai/mistral-large-4-1t-a52b","reasoning":true,"input":["text","image"],"context_window":262144,"max_tokens":262144,"cost_input":0,"cost_output":0,"thinking_levels":["off","minimal","low","medium","high"]},
       {"id":"nvidia/llama-3.1-nemotron-70b-instruct","name":"nvidia/llama-3.1-nemotron-70b-instruct","reasoning":false,"input":["text"],"context_window":128000,"max_tokens":8192,"cost_input":0,"cost_output":0,"thinking_levels":["off"]}
     ],
     "openai": [
@@ -593,7 +594,27 @@
       {"id":"o4-mini","name":"o4-mini","reasoning":true,"input":["text"],"context_window":200000,"max_tokens":100000,"cost_input":0,"cost_output":0,"thinking_levels":["low","medium","high"]}
     ],
     "openrouter": [
-      {"id":"google/gemini-2.5-pro","name":"google/gemini-2.5-pro","reasoning":true,"input":["text","image"],"context_window":1048576,"max_tokens":65536,"cost_input":1.25,"cost_output":10,"thinking_levels":["minimal","low","medium","high"]}
+      {"id":"google/gemini-2.5-pro","name":"google/gemini-2.5-pro","reasoning":true,"input":["text","image"],"context_window":1048576,"max_tokens":65536,"cost_input":1.25,"cost_output":10,"thinking_levels":["minimal","low","medium","high"]},
+      {"id":"inclusionai/ling-3.0-flash","name":"inclusionai/ling-3.0-flash","reasoning":true,"input":["text"],"context_window":262144,"max_tokens":32768,"cost_input":0.021,"cost_output":0.063,"thinking_levels":["off","minimal","low","medium","high"]},
+      {"id":"inclusionai/ling-3.0-flash-vl","name":"inclusionai/ling-3.0-flash-vl","reasoning":true,"input":["text","image"],"context_window":131072,"max_tokens":32768,"cost_input":0.06,"cost_output":0.18,"thinking_levels":["off","minimal","low","medium","high"]},
+      {"id":"meta/muse-ember-1.1:free","name":"meta/muse-ember-1.1:free","reasoning":true,"input":["text","image"],"context_window":1048576,"max_tokens":524288,"cost_input":0,"cost_output":0,"thinking_levels":["minimal","low","medium","high","xhigh","max"]},
+      {"id":"meta/muse-spark-1.2-contributor","name":"meta/muse-spark-1.2-contributor","reasoning":true,"input":["text","image"],"context_window":1048576,"max_tokens":943718,"cost_input":0.1,"cost_output":0.2,"thinking_levels":["minimal","low","medium","high","xhigh"]},
+      {"id":"meta/muse-spark-1.3-contributor","name":"meta/muse-spark-1.3-contributor","reasoning":true,"input":["text","image"],"context_window":1048576,"max_tokens":943718,"cost_input":0.1,"cost_output":0.2,"thinking_levels":["minimal","low","medium","high","xhigh","max"]},
+      {"id":"nvidia/nemotron-3-nano-30b-a3b","name":"nvidia/nemotron-3-nano-30b-a3b","reasoning":true,"input":["text"],"context_window":262144,"max_tokens":235929,"cost_input":0.06,"cost_output":0.24,"thinking_levels":["off","minimal","low","medium","high"]},
+      {"id":"openai/gpt-5-mini:batch","name":"openai/gpt-5-mini:batch","reasoning":true,"input":["text","image"],"context_window":400000,"max_tokens":128000,"cost_input":0.125,"cost_output":1,"thinking_levels":["minimal","low","medium","high"]},
+      {"id":"openai/gpt-5-nano:batch","name":"openai/gpt-5-nano:batch","reasoning":true,"input":["text","image"],"context_window":400000,"max_tokens":128000,"cost_input":0.025,"cost_output":0.2,"thinking_levels":["minimal","low","medium","high"]},
+      {"id":"openai/gpt-5-pro","name":"openai/gpt-5-pro","reasoning":true,"input":["text","image"],"context_window":400000,"max_tokens":128000,"cost_input":15,"cost_output":120,"thinking_levels":["high"]},
+      {"id":"openai/gpt-5-pro:batch","name":"openai/gpt-5-pro:batch","reasoning":true,"input":["text","image"],"context_window":400000,"max_tokens":128000,"cost_input":7.5,"cost_output":60,"thinking_levels":["high"]},
+      {"id":"openai/gpt-5:batch","name":"openai/gpt-5:batch","reasoning":true,"input":["text","image"],"context_window":400000,"max_tokens":128000,"cost_input":0.625,"cost_output":5,"thinking_levels":["minimal","low","medium","high"]},
+      {"id":"openai/o3","name":"openai/o3","reasoning":true,"input":["text","image"],"context_window":200000,"max_tokens":100000,"cost_input":2,"cost_output":8,"thinking_levels":["minimal","low","medium","high"]},
+      {"id":"openai/o3-pro","name":"openai/o3-pro","reasoning":true,"input":["text","image"],"context_window":200000,"max_tokens":100000,"cost_input":20,"cost_output":80,"thinking_levels":["minimal","low","medium","high"]},
+      {"id":"openai/o3:batch","name":"openai/o3:batch","reasoning":true,"input":["text","image"],"context_window":200000,"max_tokens":100000,"cost_input":1,"cost_output":4,"thinking_levels":["minimal","low","medium","high"]},
+      {"id":"tencent/hy3","name":"tencent/hy3","reasoning":true,"input":["text"],"context_window":262144,"max_tokens":128000,"cost_input":0.0825,"cost_output":0.33,"thinking_levels":["off","low","high"]},
+      {"id":"thinkingmachines/inkling-small","name":"thinkingmachines/inkling-small","reasoning":true,"input":["text","image"],"context_window":524288,"max_tokens":262144,"cost_input":0.45,"cost_output":1.2,"thinking_levels":["off","minimal","low","medium","high","max"]},
+      {"id":"z-ai/glm-4.5","name":"z-ai/glm-4.5","reasoning":true,"input":["text"],"context_window":131072,"max_tokens":98304,"cost_input":0.6,"cost_output":2.2,"thinking_levels":["off","minimal","low","medium","high"]},
+      {"id":"z-ai/glm-4.5v","name":"z-ai/glm-4.5v","reasoning":true,"input":["text","image"],"context_window":65536,"max_tokens":16384,"cost_input":0.6,"cost_output":1.8,"thinking_levels":["off","minimal","low","medium","high"]},
+      {"id":"z-ai/glm-5-turbo","name":"z-ai/glm-5-turbo","reasoning":true,"input":["text"],"context_window":202752,"max_tokens":131072,"cost_input":1.2,"cost_output":4,"thinking_levels":["off","minimal","low","medium","high"]},
+      {"id":"~google/gemini-hydrogen-latest","name":"~google/gemini-hydrogen-latest","reasoning":true,"input":["text","image"],"context_window":1048576,"max_tokens":943718,"cost_input":1.5,"cost_output":7.5,"thinking_levels":["low","medium","high","xhigh"]}
     ]
   }
 }

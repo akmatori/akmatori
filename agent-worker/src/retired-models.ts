@@ -2,7 +2,10 @@
  * Saved model ids that left pi's catalog but keep a full spec in the worker.
  * Shared by `resolveModel()` and the generated model catalog (`retired`).
  */
-import type { Model } from "@earendil-works/pi-ai";
+import type { Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
+
+// Before RETIRED_CATALOG_MODELS: retiredOpenRouter() reads it at module load.
+const ALL_THINKING_LEVELS: ModelThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /**
  * Models that pi 1.5–1.12 removed from its catalog, but that saved Akmatori
@@ -62,7 +65,78 @@ export const RETIRED_CATALOG_MODELS: Record<string, Partial<Model<any>>> = {
   } as Partial<Model<any>>,
   "openai/o3": retiredO3(2, 8, 0.5),
   "openai/o3-pro": retiredO3(20, 80, 0),
+  // Removed from the OpenRouter and NVIDIA catalogs in pi 1.12.0. The model
+  // picker lists every catalog id, so any of them can be saved. Values are
+  // the ones pi 1.9.1's catalog had (the committed model_catalog.json):
+  // effort levels, image input, limits, prices.
+  "openrouter/inclusionai/ling-3.0-flash": retiredOpenRouter(262144, 32768, 0.021, 0.063),
+  "openrouter/inclusionai/ling-3.0-flash-vl": retiredOpenRouter(131072, 32768, 0.06, 0.18, { image: true }),
+  "openrouter/meta/muse-ember-1.1:free": retiredOpenRouter(1048576, 524288, 0, 0, { image: true, levels: ["minimal", "low", "medium", "high", "xhigh", "max"] }),
+  "openrouter/meta/muse-spark-1.2-contributor": retiredOpenRouter(1048576, 943718, 0.1, 0.2, { image: true, levels: ["minimal", "low", "medium", "high", "xhigh"] }),
+  "openrouter/meta/muse-spark-1.3-contributor": retiredOpenRouter(1048576, 943718, 0.1, 0.2, { image: true, levels: ["minimal", "low", "medium", "high", "xhigh", "max"] }),
+  "openrouter/nvidia/nemotron-3-nano-30b-a3b": retiredOpenRouter(262144, 235929, 0.06, 0.24),
+  "openrouter/openai/gpt-5-mini:batch": retiredOpenRouter(400000, 128000, 0.125, 1, { image: true, levels: ["minimal", "low", "medium", "high"] }),
+  "openrouter/openai/gpt-5-nano:batch": retiredOpenRouter(400000, 128000, 0.025, 0.2, { image: true, levels: ["minimal", "low", "medium", "high"] }),
+  "openrouter/openai/gpt-5-pro": retiredOpenRouter(400000, 128000, 15, 120, { image: true, levels: ["high"] }),
+  "openrouter/openai/gpt-5-pro:batch": retiredOpenRouter(400000, 128000, 7.5, 60, { image: true, levels: ["high"] }),
+  "openrouter/openai/gpt-5:batch": retiredOpenRouter(400000, 128000, 0.625, 5, { image: true, levels: ["minimal", "low", "medium", "high"] }),
+  "openrouter/openai/o3": retiredOpenRouter(200000, 100000, 2, 8, { image: true, levels: ["minimal", "low", "medium", "high"] }),
+  "openrouter/openai/o3-pro": retiredOpenRouter(200000, 100000, 20, 80, { image: true, levels: ["minimal", "low", "medium", "high"] }),
+  "openrouter/openai/o3:batch": retiredOpenRouter(200000, 100000, 1, 4, { image: true, levels: ["minimal", "low", "medium", "high"] }),
+  "openrouter/tencent/hy3": retiredOpenRouter(262144, 128000, 0.0825, 0.33, { levels: ["off", "low", "high"] }),
+  "openrouter/thinkingmachines/inkling-small": retiredOpenRouter(524288, 262144, 0.45, 1.2, { image: true, levels: ["off", "minimal", "low", "medium", "high", "max"] }),
+  "openrouter/z-ai/glm-4.5": retiredOpenRouter(131072, 98304, 0.6, 2.2),
+  "openrouter/z-ai/glm-4.5v": retiredOpenRouter(65536, 16384, 0.6, 1.8, { image: true }),
+  "openrouter/z-ai/glm-5-turbo": retiredOpenRouter(202752, 131072, 1.2, 4),
+  "openrouter/~google/gemini-hydrogen-latest": retiredOpenRouter(1048576, 943718, 1.5, 7.5, { image: true, levels: ["low", "medium", "high", "xhigh"] }),
+  "nvidia/mistralai/mistral-large-4-1t-a52b": {
+    reasoning: true,
+    input: ["text", "image"],
+    contextWindow: 262_144,
+    maxTokens: 262_144,
+    // What every NVIDIA catalog model in pi 1.12.0 sets.
+    headers: { "NVCF-POLL-SECONDS": "3600" },
+    compat: {
+      supportsStore: false,
+      supportsReasoningEffort: false,
+      maxTokensField: "max_tokens",
+      supportsLongCacheRetention: false,
+      supportsStrictMode: false,
+    },
+  } as Partial<Model<any>>,
 };
+
+/**
+ * A retired OpenRouter model. `levels` = the efforts pi's catalog listed when
+ * they differ from a map-less spec (off…high): each listed level maps to its
+ * own name ("off" to "none", as pi's OpenRouter models do), the rest to null,
+ * so pi never sends an effort the model rejects. The committed catalog did
+ * not record cache-read prices, so cached input is reported at 0.
+ */
+function retiredOpenRouter(
+  contextWindow: number,
+  maxTokens: number,
+  input: number,
+  output: number,
+  opts: { image?: boolean; levels?: ModelThinkingLevel[] } = {},
+): Partial<Model<any>> {
+  const levels = opts.levels;
+  return {
+    reasoning: true,
+    input: opts.image ? ["text", "image"] : ["text"],
+    cost: { input, output, cacheRead: 0, cacheWrite: 0 },
+    contextWindow,
+    maxTokens,
+    ...(levels
+      ? {
+          thinkingLevelMap: Object.fromEntries(
+            ALL_THINKING_LEVELS.map((l) => [l, levels.includes(l) ? (l === "off" ? "none" : l) : null]),
+          ),
+        }
+      : {}),
+    compat: { thinkingFormat: "openrouter", supportsStrictMode: true, sendSessionAffinityHeaders: true },
+  } as Partial<Model<any>>;
+}
 
 function retiredGpt5(input: number, output: number, cacheRead: number): Partial<Model<any>> {
   return {

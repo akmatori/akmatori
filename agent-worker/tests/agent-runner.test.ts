@@ -561,6 +561,37 @@ describe("resolveModel", () => {
     }
     expect(resolveModel("openai", "o3-pro").cost.input).toBe(20);
 
+    // Dropped from OpenRouter / NVIDIA in pi 1.12.0: pi 1.9.1's catalog values.
+    const orPro = resolveModel("openrouter", "openai/gpt-5-pro");
+    expect(orPro.baseUrl).toBe("https://openrouter.ai/api/v1");
+    expect(orPro.contextWindow).toBe(400_000);
+    expect(orPro.maxTokens).toBe(128_000);
+    expect(orPro.input).toContain("image");
+    expect(orPro.cost.output).toBe(120);
+    expect(orPro.thinkingLevelMap).toMatchObject({ off: null, minimal: null, low: null, medium: null, high: "high" });
+    expect((orPro.compat as any)?.thinkingFormat).toBe("openrouter");
+    for (const id of ["openai/o3", "openai/o3-pro"]) {
+      const o3 = resolveModel("openrouter", id);
+      expect(o3.contextWindow).toBe(200_000);
+      expect(o3.maxTokens).toBe(100_000);
+      expect(o3.input).toContain("image");
+      expect(o3.thinkingLevelMap).toMatchObject({ off: null, minimal: "minimal", xhigh: null });
+    }
+    expect(resolveModel("openrouter", "tencent/hy3").thinkingLevelMap).toMatchObject({ off: "none", minimal: null, medium: null });
+    // Same efforts as a synthesized spec: no map, but limits and image input kept.
+    const glm45v = resolveModel("openrouter", "z-ai/glm-4.5v");
+    expect(glm45v.thinkingLevelMap).toBeUndefined();
+    expect(glm45v.input).toContain("image");
+    expect(glm45v.maxTokens).toBe(16_384);
+    expect(glm45v.contextWindow).toBe(65_536);
+
+    const mistral = resolveModel("nvidia", "mistralai/mistral-large-4-1t-a52b");
+    expect(mistral.baseUrl).toBe("https://integrate.api.nvidia.com/v1");
+    expect(mistral.contextWindow).toBe(262_144);
+    expect(mistral.maxTokens).toBe(262_144);
+    expect(mistral.input).toContain("image");
+    expect((mistral.compat as any)?.maxTokensField).toBe("max_tokens");
+
     const unknown = resolveModel("ant-ling", "Ling-retired-1T");
     expect(unknown.reasoning).toBe(true);
     expect(unknown.maxTokens).toBe(16_384);
