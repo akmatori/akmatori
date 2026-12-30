@@ -577,6 +577,14 @@ describe("resolveModel", () => {
       expect(o3.input).toContain("image");
       expect(o3.thinkingLevelMap).toMatchObject({ off: null, minimal: "minimal", xhigh: null });
     }
+    // pi 1.9.1's cache prices, so cached tokens still count toward cost_usd.
+    expect(resolveModel("openrouter", "openai/o3").cost).toMatchObject({ cacheRead: 0.5, cacheWrite: 0 });
+    expect(resolveModel("openrouter", "z-ai/glm-4.5").cost.cacheRead).toBe(0.11);
+    expect(resolveModel("openrouter", "~google/gemini-hydrogen-latest").cost).toMatchObject({
+      input: 1.5,
+      cacheRead: 0.075,
+      cacheWrite: 0.083333,
+    });
     expect(resolveModel("openrouter", "tencent/hy3").thinkingLevelMap).toMatchObject({ off: "none", minimal: null, medium: null });
     // Same efforts as a synthesized spec: no map, but limits and image input kept.
     const glm45v = resolveModel("openrouter", "z-ai/glm-4.5v");
