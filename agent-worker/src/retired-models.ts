@@ -5,7 +5,7 @@
 import type { Model } from "@earendil-works/pi-ai";
 
 /**
- * Models that pi 1.5–1.9 removed from its catalog, but that saved Akmatori
+ * Models that pi 1.5–1.12 removed from its catalog, but that saved Akmatori
  * configurations can still use. A plain synthesized spec turns reasoning on
  * and uses a 16k output limit, which changes their requests (o4-mini gets
  * effort levels it rejects, Ling 2.6 gets a `thinking` field, Nemotron 70B
@@ -48,5 +48,15 @@ export const RETIRED_CATALOG_MODELS: Record<string, Partial<Model<any>>> = {
     maxTokens: 65_536,
     thinkingLevelMap: { off: null },
     compat: { thinkingFormat: "openrouter", supportsStrictMode: true, sendSessionAffinityHeaders: true },
+  } as Partial<Model<any>>,
+  // Removed in pi 1.12.0 (was a curated picker entry); pi-ai 1.9.1's catalog values.
+  "openai/gpt-5-mini": {
+    reasoning: true,
+    input: ["text", "image"],
+    cost: { input: 0.25, output: 2, cacheRead: 0.025, cacheWrite: 0 },
+    contextWindow: 400_000,
+    maxTokens: 128_000,
+    thinkingLevelMap: { off: null, minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: null, max: null },
+    compat: { supportsStrictMode: true, supportsOpenAIGrammarTools: true },
   } as Partial<Model<any>>,
 };

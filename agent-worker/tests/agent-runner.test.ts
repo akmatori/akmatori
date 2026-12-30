@@ -531,6 +531,15 @@ describe("resolveModel", () => {
     expect(gemini25.maxTokens).toBe(65_536);
     expect(gemini25.cost.input).toBe(1.25);
 
+    // Dropped in pi 1.12.0: pi 1.9.1's limits, prices and effort map.
+    const gpt5mini = resolveModel("openai", "gpt-5-mini");
+    expect(gpt5mini.contextWindow).toBe(400_000);
+    expect(gpt5mini.maxTokens).toBe(128_000);
+    expect(gpt5mini.input).toContain("image");
+    expect(gpt5mini.cost.input).toBe(0.25);
+    expect(gpt5mini.thinkingLevelMap?.off).toBeNull();
+    expect(gpt5mini.thinkingLevelMap?.xhigh).toBeNull();
+
     const unknown = resolveModel("ant-ling", "Ling-retired-1T");
     expect(unknown.reasoning).toBe(true);
     expect(unknown.maxTokens).toBe(16_384);

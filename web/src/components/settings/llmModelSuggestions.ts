@@ -29,7 +29,8 @@ export const MODEL_SUGGESTIONS: Record<LLMProvider, { value: string; label: stri
     { value: 'gpt-5.4', label: 'gpt-5.4' },
     { value: 'gpt-5.4-mini', label: 'gpt-5.4-mini (Fast)' },
     { value: 'gpt-5.3-codex', label: 'gpt-5.3-codex' },
-    { value: 'gpt-5-mini', label: 'gpt-5-mini (Budget)' },
+    // gpt-5-mini left pi's catalog in 1.12.0; saved configs keep its spec
+    // (retired list in the worker).
   ],
   'openai-codex': [
     { value: 'gpt-6.1-sol', label: 'gpt-6.1-sol (Recommended)' },

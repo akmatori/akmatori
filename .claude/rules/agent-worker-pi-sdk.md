@@ -18,7 +18,7 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
 
 # SDK notes (`@earendil-works/pi-coding-agent`)
 
-- Versions: pi-coding-agent/pi-ai/pi-agent-core `1.9.1`; the `pi` CLI is
+- Versions: pi-coding-agent/pi-ai/pi-agent-core `1.12.0`; the `pi` CLI is
   `node_modules/.bin/pi`. `pi auth check --provider <id>` / `--model <provider>/<id>` (0.84.1) is the
   fastest way to diagnose a provider or model that will not resolve
 - `tokens_used` = `turn_end` usage + `compaction_end` `result.usage` (compaction's LLM call is
@@ -45,13 +45,13 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   Go (`models_settings.go`, `api_settings_llm.go`), web (types, `LLMSettingsSection.tsx`)
 - pi 1.3.0+ pins its internal `@earendil-works/*` deps exactly: bump all three pi packages in one
   commit. pi needs Node ≥ 22.19 (Dockerfile pins `node:22.23-bookworm`)
-- `undici`: our direct dependency is pinned to an exact version, `8.14.1`. pi-coding-agent 1.9.1 pins
+- `undici`: our direct dependency is pinned to an exact version, `8.14.1`. pi-coding-agent 1.12.0 pins
   `8.12.4`, so the tree has two copies (`npm ls undici`). Both share Node's global dispatcher (same
   `globalThis` symbol), so the proxy works for both; check the symbol in `undici/lib/global.js` on a
   bump. `npm audit --omit=dev` must cover both copies. On a pi bump, match pi's pin if it is not older
   than ours, to get back to one copy. No `overrides` block: with `"undici": "$undici"`, npm could not
   install a new pi (`Unable to resolve reference $undici`)
-- Codemode runs at most 2 QuickJS workers per process across all sessions; on 1.4.0–1.9.1 a third script waits
+- Codemode runs at most 2 QuickJS workers per process across all sessions; on 1.4.0–1.12.0 a third script waits
   up to 60 s, then fails. `PI_CODEMODE_MAX_WORKERS` raises the cap — size it before codemode leaves spike
 - Never pin pi `0.85.0`: it accidentally shipped internal experimental code; `0.85.1` fixed the SDK imports
 - **agentDir ownership.** `/home/agent/.pi/agent` must belong to `agent`. Compose bind-mounts
@@ -170,7 +170,7 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   token: `agent_settled.aborted` stops the switch or marks the continuation cancelled (the last stop
   reason misses an abort during a retry wait or at `agent_end`). A replaced run (`RunToken.replaced`) can end
   after its replacement, so it does not write the shared `session_export.jsonl`; a cancelled one does.
-  pi 1.9.1 facts this needs (`tests/agent-runner-session-fallback.test.ts` runs the real SDK, re-check
+  pi 1.12.0 facts this needs (`tests/agent-runner-session-fallback.test.ts` runs the real SDK, re-check
   on a bump): `transformMessages` drops errored assistant messages; requests use the base URL of the
   `model` object, not of the registered provider (two `custom` configs share `akmatori-custom`); a
   session keeps ONE runtime, so a Codex fallback makes the primary session start on
