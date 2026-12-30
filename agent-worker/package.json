@@ -12,9 +12,9 @@
     "gen:catalog": "UPDATE_MODEL_CATALOG=1 vitest run tests/model-catalog.test.ts"
   },
   "dependencies": {
-    "@earendil-works/pi-agent-core": "^1.9.1",
-    "@earendil-works/pi-ai": "^1.9.1",
-    "@earendil-works/pi-coding-agent": "^1.9.1",
+    "@earendil-works/pi-agent-core": "^1.12.0",
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
     "typebox": "^1.1.24",
     "undici": "8.14.1",
     "ws": "^8.18.0"
