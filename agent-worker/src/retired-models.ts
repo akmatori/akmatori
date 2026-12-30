@@ -49,14 +49,41 @@ export const RETIRED_CATALOG_MODELS: Record<string, Partial<Model<any>>> = {
     thinkingLevelMap: { off: null },
     compat: { thinkingFormat: "openrouter", supportsStrictMode: true, sendSessionAffinityHeaders: true },
   } as Partial<Model<any>>,
-  // Removed in pi 1.12.0 (was a curated picker entry); pi-ai 1.9.1's catalog values.
-  "openai/gpt-5-mini": {
+  // Removed from OpenAI's catalog in pi 1.12.0 (all were in the picker);
+  // pi-ai 1.9.1's catalog values.
+  "openai/gpt-5": retiredGpt5(1.25, 10, 0.125),
+  "openai/gpt-5-mini": retiredGpt5(0.25, 2, 0.025),
+  "openai/gpt-5-nano": retiredGpt5(0.05, 0.4, 0.005),
+  "openai/gpt-5-pro": {
+    ...retiredGpt5(15, 120, 0),
+    // GPT-5 Pro accepts only high reasoning effort.
+    thinkingLevelMap: { off: null, minimal: null, low: null, medium: null, high: "high", xhigh: null, max: null },
+    compat: { supportsStrictMode: true },
+  } as Partial<Model<any>>,
+  "openai/o3": retiredO3(2, 8, 0.5),
+  "openai/o3-pro": retiredO3(20, 80, 0),
+};
+
+function retiredGpt5(input: number, output: number, cacheRead: number): Partial<Model<any>> {
+  return {
     reasoning: true,
     input: ["text", "image"],
-    cost: { input: 0.25, output: 2, cacheRead: 0.025, cacheWrite: 0 },
+    cost: { input, output, cacheRead, cacheWrite: 0 },
     contextWindow: 400_000,
     maxTokens: 128_000,
     thinkingLevelMap: { off: null, minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: null, max: null },
     compat: { supportsStrictMode: true, supportsOpenAIGrammarTools: true },
-  } as Partial<Model<any>>,
-};
+  } as Partial<Model<any>>;
+}
+
+function retiredO3(input: number, output: number, cacheRead: number): Partial<Model<any>> {
+  return {
+    reasoning: true,
+    input: ["text", "image"],
+    cost: { input, output, cacheRead, cacheWrite: 0 },
+    contextWindow: 200_000,
+    maxTokens: 100_000,
+    thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: "high", xhigh: null, max: null },
+    compat: { supportsStrictMode: true },
+  } as Partial<Model<any>>;
+}

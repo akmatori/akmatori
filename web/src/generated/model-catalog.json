@@ -584,7 +584,12 @@
       {"id":"nvidia/llama-3.1-nemotron-70b-instruct","name":"nvidia/llama-3.1-nemotron-70b-instruct","reasoning":false,"input":["text"],"context_window":128000,"max_tokens":8192,"cost_input":0,"cost_output":0,"thinking_levels":["off"]}
     ],
     "openai": [
+      {"id":"gpt-5","name":"gpt-5","reasoning":true,"input":["text","image"],"context_window":400000,"max_tokens":128000,"cost_input":1.25,"cost_output":10,"thinking_levels":["minimal","low","medium","high"]},
       {"id":"gpt-5-mini","name":"gpt-5-mini","reasoning":true,"input":["text","image"],"context_window":400000,"max_tokens":128000,"cost_input":0.25,"cost_output":2,"thinking_levels":["minimal","low","medium","high"]},
+      {"id":"gpt-5-nano","name":"gpt-5-nano","reasoning":true,"input":["text","image"],"context_window":400000,"max_tokens":128000,"cost_input":0.05,"cost_output":0.4,"thinking_levels":["minimal","low","medium","high"]},
+      {"id":"gpt-5-pro","name":"gpt-5-pro","reasoning":true,"input":["text","image"],"context_window":400000,"max_tokens":128000,"cost_input":15,"cost_output":120,"thinking_levels":["high"]},
+      {"id":"o3","name":"o3","reasoning":true,"input":["text","image"],"context_window":200000,"max_tokens":100000,"cost_input":2,"cost_output":8,"thinking_levels":["low","medium","high"]},
+      {"id":"o3-pro","name":"o3-pro","reasoning":true,"input":["text","image"],"context_window":200000,"max_tokens":100000,"cost_input":20,"cost_output":80,"thinking_levels":["low","medium","high"]},
       {"id":"o4-mini","name":"o4-mini","reasoning":true,"input":["text"],"context_window":200000,"max_tokens":100000,"cost_input":0,"cost_output":0,"thinking_levels":["low","medium","high"]}
     ],
     "openrouter": [

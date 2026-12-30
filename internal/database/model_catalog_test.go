@@ -39,6 +39,8 @@ func TestModelInCatalog(t *testing.T) {
 		{LLMProviderAnthropic, "claude-sonnet-5", true},
 		{LLMProviderOpenAI, "o4-mini", true},    // retired: full spec in the worker
 		{LLMProviderOpenAI, "gpt-5-mini", true}, // dropped in pi 1.12.0, retired spec
+		{LLMProviderOpenAI, "gpt-5-pro", true},
+		{LLMProviderOpenAI, "o3", true},
 		{LLMProviderOpenRouter, "google/gemini-2.5-pro", true},
 		{LLMProviderOpenAI, "gpt-does-not-exist", false},
 		{LLMProviderCustom, "anything", true},

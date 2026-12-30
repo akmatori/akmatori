@@ -36,5 +36,12 @@ describe("model catalog", () => {
     const o4 = catalog.retired.openai.find((m) => m.id === "o4-mini");
     expect(o4?.thinking_levels).toEqual(["low", "medium", "high"]);
     expect(o4?.max_tokens).toBe(100_000);
+    // Dropped in pi 1.12.0: the picker keeps their pi 1.9.1 effort levels and prices.
+    const gpt5pro = catalog.retired.openai.find((m) => m.id === "gpt-5-pro");
+    expect(gpt5pro?.thinking_levels).toEqual(["high"]);
+    expect(gpt5pro?.cost_input).toBe(15);
+    const o3 = catalog.retired.openai.find((m) => m.id === "o3");
+    expect(o3?.thinking_levels).toEqual(["low", "medium", "high"]);
+    expect(o3?.max_tokens).toBe(100_000);
   });
 });

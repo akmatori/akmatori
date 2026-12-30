@@ -540,6 +540,27 @@ describe("resolveModel", () => {
     expect(gpt5mini.thinkingLevelMap?.off).toBeNull();
     expect(gpt5mini.thinkingLevelMap?.xhigh).toBeNull();
 
+    const gpt5 = resolveModel("openai", "gpt-5");
+    expect(gpt5.maxTokens).toBe(128_000);
+    expect(gpt5.cost.input).toBe(1.25);
+    expect(gpt5.cost.cacheRead).toBe(0.125);
+    expect(resolveModel("openai", "gpt-5-nano").cost.output).toBe(0.4);
+
+    // GPT-5 Pro accepts only high effort.
+    const gpt5pro = resolveModel("openai", "gpt-5-pro");
+    expect(gpt5pro.contextWindow).toBe(400_000);
+    expect(gpt5pro.cost.output).toBe(120);
+    expect(gpt5pro.thinkingLevelMap).toMatchObject({ off: null, minimal: null, low: null, medium: null, high: "high" });
+
+    for (const id of ["o3", "o3-pro"]) {
+      const o3 = resolveModel("openai", id);
+      expect(o3.contextWindow).toBe(200_000);
+      expect(o3.maxTokens).toBe(100_000);
+      expect(o3.input).toContain("image");
+      expect(o3.thinkingLevelMap).toMatchObject({ off: null, minimal: null, low: "low" });
+    }
+    expect(resolveModel("openai", "o3-pro").cost.input).toBe(20);
+
     const unknown = resolveModel("ant-ling", "Ling-retired-1T");
     expect(unknown.reasoning).toBe(true);
     expect(unknown.maxTokens).toBe(16_384);
