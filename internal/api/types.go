@@ -125,6 +125,15 @@ type UpdateLLMSettingsRequest struct {
 	MaxTokens     Nullable[int]     `json:"max_tokens"`
 }
 
+// TestLLMSettingsRequest is the request body for POST /api/settings/llm/test.
+// With an ID the saved configuration is tested, and the other fields replace
+// its values for this test only. Without an ID all values come from the request.
+type TestLLMSettingsRequest struct {
+	ID       uint   `json:"id"`
+	Provider string `json:"provider"`
+	UpdateLLMSettingsRequest
+}
+
 // UpdateProxySettingsRequest is the request body for PUT /api/settings/proxy.
 type UpdateProxySettingsRequest struct {
 	ProxyURL string `json:"proxy_url"`

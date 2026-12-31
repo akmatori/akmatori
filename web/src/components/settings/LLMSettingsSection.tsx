@@ -1,12 +1,12 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useLatestRef } from '../../hooks/useLatestRef';
-import { Save, Plus, Trash2, Edit2, X, ChevronDown, ChevronRight } from 'lucide-react';
+import { Save, Plus, Trash2, Edit2, X, ChevronDown, ChevronRight, Zap } from 'lucide-react';
 import LoadingSpinner from '../LoadingSpinner';
 import ErrorMessage from '../ErrorMessage';
 import { SuccessMessage } from '../ErrorMessage';
 import { getErrorMessage } from '../../utils/errors';
 import { llmSettingsApi } from '../../api/client';
-import type { LLMConfig, LLMProvider, ThinkingLevel } from '../../types';
+import type { LLMConfig, LLMProvider, LLMTestResult, ThinkingLevel } from '../../types';
 import { MODEL_SUGGESTIONS } from './llmModelSuggestions';
 import {
   PI_VERSION,
@@ -119,6 +119,8 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
   const [modelFilter, setModelFilter] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
+  // The last test and the form values it ran with. No result yet = running.
+  const [test, setTest] = useState<{ form: FormState; result?: LLMTestResult } | null>(null);
 
   const onStatusChangeRef = useLatestRef(onStatusChange);
 
@@ -262,6 +264,31 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
     }
   };
 
+  const handleTest = async () => {
+    const samplingError = validateSampling(form.sampling);
+    if (samplingError) {
+      setError(samplingError);
+      return;
+    }
+    setError(null);
+    setTest({ form });
+    let result: LLMTestResult;
+    try {
+      result = await llmSettingsApi.test({
+        id: editingId ?? undefined,
+        provider: form.provider,
+        api_key: form.apiKey && !form.apiKey.startsWith('****') ? form.apiKey : undefined,
+        model: form.model,
+        thinking_level: form.thinkingLevel,
+        base_url: form.baseUrl,
+        ...dehydrateSamplingForUpdate(form.sampling),
+      });
+    } catch (err) {
+      result = { ok: false, message: getErrorMessage(err, 'The test could not be started') };
+    }
+    setTest({ form, result });
+  };
+
   const handleDelete = async (id: number) => {
     try {
       setSaving(true);
@@ -339,6 +366,9 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
     const isCreate = formMode === 'create';
     const currentProvider = form.provider;
     const isCodex = currentProvider === 'openai-codex';
+    const testing = test !== null && !test.result;
+    // Every edit makes a new form object, so an old result never stands next to new values.
+    const testResult = test?.form === form ? test.result : undefined;
     const suggestions = MODEL_SUGGESTIONS[currentProvider] || [];
     const otherModels = otherCatalogModels(currentProvider);
     // The filter never hides the selected model.
@@ -610,8 +640,34 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
           </div>
         )}
 
-        {/* Save / Cancel */}
-        <div className="flex items-center justify-end gap-3 pt-3 border-t border-line">
+        {testResult && (
+          <div role="status">
+            {testResult.ok
+              ? <SuccessMessage message={testResult.message} dismissible={false} />
+              : <ErrorMessage message={testResult.message} />}
+          </div>
+        )}
+
+        {/* Test / Save / Cancel */}
+        <div className="flex flex-wrap items-center justify-end gap-3 pt-3 border-t border-line">
+          {isCodex ? (
+            <p className="mr-auto text-xs text-fg-subtle">
+              No test for a Codex subscription: the ChatGPT account box above shows whether you are signed in.
+            </p>
+          ) : (
+            <div className="mr-auto flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleTest}
+                disabled={testing || saving || (isCreate && !form.apiKey) || (currentProvider === 'custom' && !form.baseUrl.trim())}
+                className="btn btn-secondary"
+              >
+                <Zap className="w-4 h-4" />
+                {testing ? 'Testing...' : 'Test'}
+              </button>
+              <span className="text-xs text-fg-subtle">Sends one short request, billed by the provider. Saves nothing.</span>
+            </div>
+          )}
           <button onClick={closeForm} className="btn btn-secondary" disabled={saving}>
             Cancel
           </button>

@@ -789,7 +789,7 @@ export async function setRuntimeApiKeyTolerantly(
 }
 
 /** Give the runtime the credential (and the provider entry) that `model` needs. */
-async function authorizeModel(
+export async function authorizeModel(
   modelRuntime: ModelRuntime,
   settings: LLMSettings,
   model: Model<any>,
