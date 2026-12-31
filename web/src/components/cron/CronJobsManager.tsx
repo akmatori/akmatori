@@ -12,6 +12,7 @@ import {
   formatRelativeTime,
   sortBuiltinTools,
   builtinToolLabel,
+  llmConfigLabel,
   type CronJobFormState,
 } from './cronJobHelpers';
 import { channelDisplayLabel, providerLabel } from '../channels/channelHelpers';
@@ -67,6 +68,7 @@ export default function CronJobsManager() {
         post_results: form.post_results,
         tools_enabled: form.tools_enabled,
         builtin_tools: form.builtin_tools,
+        llm_config_id: form.llm_config_id,
       });
     } else if (editing) {
       await cronJobsApi.update(editing.uuid, {
@@ -78,6 +80,7 @@ export default function CronJobsManager() {
         post_results: form.post_results,
         tools_enabled: form.tools_enabled,
         builtin_tools: form.builtin_tools,
+        llm_config_id: form.llm_config_id,
       });
     }
     cancel();
@@ -151,6 +154,9 @@ export default function CronJobsManager() {
                   Channel
                 </th>
                 <th className="py-2 px-3 text-xs text-fg-subtle">
+                  Model
+                </th>
+                <th className="py-2 px-3 text-xs text-fg-subtle">
                   Tools
                 </th>
                 <th className="py-2 px-3 text-xs text-fg-subtle">
@@ -206,6 +212,11 @@ export default function CronJobsManager() {
                     </td>
                     <td className="py-3 px-3">
                       <span className="text-sm text-fg">{channelText}</span>
+                    </td>
+                    <td className="py-3 px-3">
+                      <span className="text-sm text-fg">
+                        {job.llm_config ? llmConfigLabel(job.llm_config) : 'Active config'}
+                      </span>
                     </td>
                     <td className="py-3 px-3">
                       <div className="flex flex-col gap-1">

@@ -89,7 +89,7 @@ export interface AgentRun {
   root_skill?: string;
   provider: string;
   model: string;
-  /** "<provider>/<model>" of the primary config when the fallback LLM answered. */
+  /** "<provider>/<model>" of the config the run was meant to use when another one ran. */
   fallback_from?: string;
   fallback_reason?: string;
   status: 'running' | 'completed' | 'failed' | 'superseded';
@@ -647,6 +647,14 @@ export type CronRunStatus = '' | 'ok' | 'error';
 // CRON_BUILTIN_TOOLS in components/cron/cronJobHelpers.ts for display order.
 export type CronBuiltinTool = 'events' | 'runbooks' | 'memory' | 'incidents' | 'proposals';
 
+// CronJobLLMConfig names the LLM config a cron job runs on.
+export interface CronJobLLMConfig {
+  id: number;
+  name: string;
+  provider: string;
+  model: string;
+}
+
 export interface CronJob {
   id: number;
   uuid: string;
@@ -668,6 +676,9 @@ export interface CronJob {
   tools_enabled: boolean;
   // builtin_tools: the built-in namespaces the run may call.
   builtin_tools: CronBuiltinTool[];
+  // llm_config_id: null means the active LLM config.
+  llm_config_id?: number | null;
+  llm_config?: CronJobLLMConfig | null;
 }
 
 export interface CreateCronJobRequest {
@@ -679,6 +690,7 @@ export interface CreateCronJobRequest {
   post_results?: boolean;
   tools_enabled?: boolean;
   builtin_tools?: CronBuiltinTool[];
+  llm_config_id?: number | null;
 }
 
 export interface UpdateCronJobRequest {
@@ -690,6 +702,8 @@ export interface UpdateCronJobRequest {
   post_results?: boolean;
   tools_enabled?: boolean;
   builtin_tools?: CronBuiltinTool[];
+  // Omitted keeps the config, null goes back to the active one.
+  llm_config_id?: number | null;
 }
 
 // SSH Keys (for SSH tool management)

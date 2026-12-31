@@ -32,6 +32,8 @@ type mockCronJobManager struct {
 	lastPatch   *services.CronJobUpdate
 	lastRunUUID string
 	lastTools   services.CronJobTools
+
+	lastLLMConfigID *uint
 }
 
 func (m *mockCronJobManager) ListJobs() ([]database.CronJob, error) {
@@ -54,8 +56,9 @@ func (m *mockCronJobManager) GetJobByUUID(uuid string) (*database.CronJob, error
 	return nil, services.ErrCronJobNotFound
 }
 
-func (m *mockCronJobManager) CreateJob(name, schedule, prompt string, channelUUID string, enabled, postResults bool, tools services.CronJobTools) (*database.CronJob, error) {
+func (m *mockCronJobManager) CreateJob(name, schedule, prompt string, channelUUID string, enabled, postResults bool, tools services.CronJobTools, llmConfigID *uint) (*database.CronJob, error) {
 	m.lastTools = tools
+	m.lastLLMConfigID = llmConfigID
 	if m.createErr != nil {
 		return nil, m.createErr
 	}
@@ -786,5 +789,106 @@ func TestHandleCronJobs_ListMasksIntegrationCredentials(t *testing.T) {
 	maskedToken, _ := got[0].Channel.Integration.Credentials["bot_token"].(string)
 	if maskedToken == "xoxb-secret-token" {
 		t.Errorf("bot_token not masked: %q", maskedToken)
+	}
+}
+
+func TestHandleCronJobs_Create_LLMConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		want        *uint
+	}{
+		{"absent", "", nil},
+		{"null", `,"llm_config_id":null`, nil},
+		{"set", `,"llm_config_id":7`, ptr(uint(7))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := &mockCronJobManager{}
+			h := newHandlerWithCronManager(mgr)
+			body := `{"name":"X","schedule":"0 9 * * *","prompt":"p"` + tc.field + `}`
+			w := httptest.NewRecorder()
+			h.handleCronJobs(w, httptest.NewRequest(http.MethodPost, "/api/cron-jobs", strings.NewReader(body)))
+			if w.Code != http.StatusCreated {
+				t.Fatalf("expected 201, got %d: %s", w.Code, w.Body.String())
+			}
+			if !reflect.DeepEqual(mgr.lastLLMConfigID, tc.want) {
+				t.Errorf("llm config id = %v, want %v", mgr.lastLLMConfigID, tc.want)
+			}
+		})
+	}
+}
+
+// TestHandleCronJobByUUID_Update_LLMConfig pins the three cases of the field:
+// absent keeps, null clears, a number sets.
+func TestHandleCronJobByUUID_Update_LLMConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		wantSet    bool
+		wantValue  *uint
+	}{
+		{"absent keeps", `{"name":"X"}`, false, nil},
+		{"null clears", `{"llm_config_id":null}`, true, nil},
+		{"number sets", `{"llm_config_id":7}`, true, ptr(uint(7))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := &mockCronJobManager{jobs: []database.CronJob{{UUID: "u1", Name: "Daily"}}}
+			h := newHandlerWithCronManager(mgr)
+			w := httptest.NewRecorder()
+			h.handleCronJobByUUID(w, httptest.NewRequest(http.MethodPut, "/api/cron-jobs/u1", strings.NewReader(tc.body)))
+			if w.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+			}
+			got := mgr.lastPatch.LLMConfigID
+			if got.Set != tc.wantSet || !reflect.DeepEqual(got.Value, tc.wantValue) {
+				t.Errorf("patch = %+v, want set=%v value=%v", got, tc.wantSet, tc.wantValue)
+			}
+		})
+	}
+}
+
+func TestHandleCronJobs_UnknownLLMConfigIs400(t *testing.T) {
+	err := fmt.Errorf("%w: 999", services.ErrLLMConfigNotFound)
+	mgr := &mockCronJobManager{createErr: err, updateErr: err}
+	h := newHandlerWithCronManager(mgr)
+
+	w := httptest.NewRecorder()
+	h.handleCronJobs(w, httptest.NewRequest(http.MethodPost, "/api/cron-jobs",
+		strings.NewReader(`{"name":"X","schedule":"0 9 * * *","prompt":"p","llm_config_id":999}`)))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("create: expected 400, got %d", w.Code)
+	}
+	w = httptest.NewRecorder()
+	h.handleCronJobByUUID(w, httptest.NewRequest(http.MethodPut, "/api/cron-jobs/u1", strings.NewReader(`{"llm_config_id":999}`)))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("update: expected 400, got %d", w.Code)
+	}
+}
+
+func TestCronJobResponse_LLMConfigHasNoSecrets(t *testing.T) {
+	id := uint(7)
+	mgr := &mockCronJobManager{jobs: []database.CronJob{
+		{UUID: "u1", LLMSettingsID: &id, LLMSettings: &database.LLMSettings{
+			ID: id, Name: "cheap", Provider: database.LLMProviderCustom, Model: "small-model",
+			APIKey: "sk-secret", BaseURL: "https://llm.internal.example",
+		}},
+		{UUID: "u2"},
+	}}
+	w := httptest.NewRecorder()
+	newHandlerWithCronManager(mgr).handleCronJobs(w, httptest.NewRequest(http.MethodGet, "/api/cron-jobs", nil))
+
+	for _, leak := range []string{"api_key", "sk-secret", "base_url", "llm.internal.example"} {
+		if strings.Contains(w.Body.String(), leak) {
+			t.Errorf("response contains %q: %s", leak, w.Body.String())
+		}
+	}
+	var got []map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"id": float64(7), "name": "cheap", "provider": "custom", "model": "small-model"}
+	if got[0]["llm_config_id"] != float64(7) || !reflect.DeepEqual(got[0]["llm_config"], want) {
+		t.Errorf("job with a config: %v / %v", got[0]["llm_config_id"], got[0]["llm_config"])
+	}
+	if v, ok := got[1]["llm_config_id"]; !ok || v != nil {
+		t.Errorf("job without a config: llm_config_id = %v (present %v), want null", v, ok)
 	}
 }

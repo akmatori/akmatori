@@ -775,6 +775,10 @@ type RunStart struct {
 	// SlackChannelID/SlackThreadTS: the thread a request run answers in.
 	SlackChannelID string
 	SlackThreadTS  string
+	// FallbackFrom/FallbackReason: the config the run was meant to use and
+	// why it does not (see database.AgentRun). Empty in the normal case.
+	FallbackFrom   string
+	FallbackReason string
 }
 
 // BeginRun creates the agent_runs row of a run before it is dispatched and
@@ -804,6 +808,8 @@ func (s *SkillService) BeginRun(start RunStart) (string, error) {
 		WorkingDir:     filepath.Join(s.incidentsDir, scope),
 		SlackChannelID: start.SlackChannelID,
 		SlackThreadTS:  start.SlackThreadTS,
+		FallbackFrom:   start.FallbackFrom,
+		FallbackReason: start.FallbackReason,
 	}
 	if err := database.BeginAgentRun(s.db, run); err != nil {
 		return "", fmt.Errorf("failed to create agent run: %w", err)

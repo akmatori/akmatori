@@ -69,10 +69,13 @@ type AgentRun struct {
 	Provider      string `gorm:"size:32;index" json:"provider"`
 	Model         string `gorm:"size:128;index" json:"model"`
 	ThinkingLevel string `gorm:"size:16" json:"thinking_level"`
-	// FallbackFrom is "<provider>/<model>" of the primary config when the
-	// fallback config answered (Provider/Model then name the fallback);
-	// FallbackReason is the primary's error or "primary skipped: circuit
-	// breaker open". Both empty for a run on the primary.
+	// FallbackFrom is "<provider>/<model>" of the config the run was meant to
+	// use when another one ran (Provider/Model then name that other one):
+	// the primary after the worker switched to the fallback config, or a cron
+	// job's own config that was not usable ("config #<id>" when its row could
+	// not be read or has no model). FallbackReason is the primary's error, "primary skipped:
+	// circuit breaker open", or why the cron job's config was not used. Both
+	// empty for a run on the intended config.
 	FallbackFrom   string `gorm:"size:160" json:"fallback_from,omitempty"`
 	FallbackReason string `gorm:"type:text" json:"fallback_reason,omitempty"`
 

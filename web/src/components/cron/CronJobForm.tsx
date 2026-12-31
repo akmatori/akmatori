@@ -2,7 +2,9 @@ import { useMemo, useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { Save, X, Power, PowerOff } from 'lucide-react';
 import ChannelPicker from '../channels/ChannelPicker';
-import type { CronBuiltinTool, CronJob } from '../../types';
+import { llmSettingsApi } from '../../api/client';
+import type { CronBuiltinTool, CronJob, LLMConfig } from '../../types';
+import { getErrorMessage } from '../../utils/errors';
 import {
   SCHEDULE_PRESETS,
   ADVANCED_SCHEDULE_VALUE,
@@ -14,6 +16,7 @@ import {
   formStateFromJob,
   CRON_BUILTIN_TOOLS,
   sortBuiltinTools,
+  llmConfigOptions,
   type CronJobFormState,
 } from './cronJobHelpers';
 
@@ -33,6 +36,23 @@ export default function CronJobForm({ isCreating, initial, onSave, onCancel }: C
   );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [llmConfigs, setLLMConfigs] = useState<LLMConfig[] | null>(null);
+  const [llmConfigsError, setLLMConfigsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await llmSettingsApi.list();
+        if (!cancelled) setLLMConfigs(data.configs);
+      } catch (err) {
+        if (!cancelled) setLLMConfigsError(getErrorMessage(err, 'Failed to load LLM configs'));
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (initial) {
@@ -157,6 +177,34 @@ export default function CronJobForm({ isCreating, initial, onSave, onCancel }: C
             The prompt is handed to the cron-agent skill as its initial task. The agent can use
             the tools you allow below.
           </p>
+        </div>
+
+        <div>
+          <label htmlFor="cron-llm-config" className="block text-sm font-medium text-fg mb-1">
+            Model
+          </label>
+          <select
+            id="cron-llm-config"
+            className="input-field"
+            value={form.llm_config_id ?? ''}
+            onChange={(e) =>
+              setForm({ ...form, llm_config_id: e.target.value === '' ? null : Number(e.target.value) })
+            }
+          >
+            <option value="">Active config (default)</option>
+            {llmConfigOptions(llmConfigs, initial?.llm_config).map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+          {llmConfigsError ? (
+            <p className="mt-1 text-xs text-state-fail">{llmConfigsError}</p>
+          ) : (
+            <p className="mt-1 text-xs text-fg-subtle">
+              If the chosen config is disabled or has no credentials, the run uses the active config.
+            </p>
+          )}
         </div>
 
         <div className="flex items-center gap-3 p-4 rounded-lg bg-surface border border-line">

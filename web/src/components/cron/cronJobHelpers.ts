@@ -1,4 +1,4 @@
-import type { CronBuiltinTool, CronJob, CronRunStatus } from '../../types';
+import type { CronBuiltinTool, CronJob, CronJobLLMConfig, CronRunStatus, LLMConfig } from '../../types';
 
 // CRON_BUILTIN_TOOLS lists the built-in tool namespaces a cron run may call,
 // in display order. Mirrors the backend allowlist.
@@ -23,6 +23,34 @@ export function builtinToolLabel(name: string): string {
   return CRON_BUILTIN_TOOLS.find((t) => t.value === name)?.label ?? name;
 }
 
+// llmConfigLabel names an LLM config: "Cheap (openai/gpt-5-mini)".
+export function llmConfigLabel(config: CronJobLLMConfig): string {
+  const model = config.model ? `${config.provider}/${config.model}` : config.provider;
+  return `${config.name} (${model})`;
+}
+
+export interface LLMConfigOption {
+  id: number;
+  label: string;
+}
+
+// llmConfigOptions lists the enabled configs. The job's saved config is always
+// listed, also when it is disabled or the list did not load, so saving the form
+// does not silently clear it.
+export function llmConfigOptions(
+  configs: LLMConfig[] | null,
+  saved?: CronJobLLMConfig | null,
+): LLMConfigOption[] {
+  const options = (configs ?? [])
+    .filter((c) => c.enabled)
+    .map((c) => ({ id: c.id, label: llmConfigLabel(c) }));
+  if (saved && !options.some((o) => o.id === saved.id)) {
+    const disabled = configs?.some((c) => c.id === saved.id);
+    options.push({ id: saved.id, label: llmConfigLabel(saved) + (disabled ? ' — disabled' : '') });
+  }
+  return options;
+}
+
 // CronJobFormState is the in-memory shape of the CronJobForm component. Kept
 // in this helper module so the manager's save callback can type its input
 // without importing the React component file.
@@ -35,6 +63,8 @@ export interface CronJobFormState {
   post_results: boolean;
   tools_enabled: boolean;
   builtin_tools: CronBuiltinTool[];
+  // null = the active LLM config.
+  llm_config_id: number | null;
 }
 
 export const EMPTY_CRON_FORM: CronJobFormState = {
@@ -46,6 +76,7 @@ export const EMPTY_CRON_FORM: CronJobFormState = {
   post_results: true,
   tools_enabled: true,
   builtin_tools: [...DEFAULT_CRON_BUILTIN_TOOLS],
+  llm_config_id: null,
 };
 
 // formStateFromJob lifts an existing CronJob row into the form's local state.
@@ -61,6 +92,7 @@ export function formStateFromJob(job: CronJob): CronJobFormState {
     post_results: job.post_results ?? true,
     tools_enabled: job.tools_enabled ?? true,
     builtin_tools: sortBuiltinTools(job.builtin_tools ?? []),
+    llm_config_id: job.llm_config_id ?? null,
   };
 }
 
