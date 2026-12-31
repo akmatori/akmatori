@@ -81,7 +81,7 @@ affinity:
 {{- if .Values.postgresql.enabled }}
 - name: wait-for-postgres
   image: {{ .Values.postgresql.image }}
-  command: ["sh", "-c", "until pg_isready -h {{ include "akmatori.postgresHost" . }} -p 5432; do sleep 2; done"]
+  command: ["sh", "-c", "until pg_isready -U {{ .Values.postgresql.username }} -h {{ include "akmatori.postgresHost" . }} -p 5432; do sleep 2; done"]
   resources:
     requests: { cpu: 10m, memory: 16Mi }
     limits: { memory: 64Mi }
