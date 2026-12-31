@@ -4,8 +4,8 @@
 
 **Self-hosted, AI-powered AIOps platform for SRE teams.**
 
-Ingests alerts from your monitoring stack, investigates them with LLM agents that reach your
-infrastructure through real tools, and executes remediation behind approval gates.
+Built to ingest alerts from your monitoring stack, to investigate them with LLM agents that reach your
+infrastructure through real tools, to find the root cause and to suggest the fix.
 
 [![GitHub release](https://img.shields.io/github/v/release/akmatori/akmatori)](https://github.com/akmatori/akmatori/releases/latest)
 [![License](https://img.shields.io/github/license/akmatori/akmatori)](LICENSE)
@@ -27,40 +27,41 @@ infrastructure through real tools, and executes remediation behind approval gate
 
 1. **An alert fires** — from an Alertmanager, PagerDuty, Grafana, Datadog, or Zabbix webhook, a monitored Slack channel, or a cron schedule.
 2. **An agent investigates** — a full LLM agent session queries your infrastructure through gateway tools (SSH, Kubernetes, Zabbix, Grafana, VictoriaMetrics, …) and consults your runbooks and cross-incident memory through built-in search tools.
-3. **Remediation waits for you** — risky actions become proposals you approve in the UI or Slack before anything executes.
-4. **Results land where you work** — findings post back to the dashboard and your Slack channels, and durable learnings are written to memory for the next incident.
+3. **The report** — the agent is told to give the root cause with the evidence, or what is still unknown, and next steps by priority.
+4. **Results land where you work** — you can read the result in the dashboard, and Akmatori can post it to Slack. Durable learnings can be saved to memory for the next incident.
 
 ## Key Features
 
 - **Multi-LLM**: OpenAI, ChatGPT sign-in for Codex subscriptions, Anthropic, Google, OpenRouter, or any OpenAI-compatible on-prem endpoint (GLM, Kimi, Mistral, LLaMA, …)
 - **Multi-source alert ingestion**: Alertmanager, PagerDuty, Grafana, Datadog, and Zabbix webhooks, plus Slack channel monitoring
-- **Agentic investigation**: every incident runs a full agent session that searches your runbooks and cross-incident memory before it touches infrastructure
-- **Approval-gated remediation**: risky actions become proposals you approve in the UI or Slack before anything executes
+- **Agentic investigation**: an incident investigation is a full agent session that is told to search your runbooks and past incidents first
+- **Reviewed suggestions**: an optional job can suggest cron jobs and skill prompt changes from past incidents. Each one waits for your approval in the UI
+- **No approval step**: commands and connector actions run without asking you, as far as the connector allows them. Give the agent its own SSH user without write rights and without `sudo` (if you leave the user of a host empty, Akmatori logs in as `root`)
 - **Connectors**: one page for everything the agent connects to: tools (monitoring, Kubernetes, SSH, databases, ticketing, HTTP APIs), alert webhooks, messaging (Slack; Telegram, Discord and Zulip for posting) and custom remote MCP servers (URL + token, API key header or OAuth sign-in). Channels and alert webhooks live inside their connector; every enabled connector is available to every skill
 - **Guarded SSH**: hosts are read-only by default; per SSH connector you can allow specific commands (`systemctl restart nginx`) on read-only hosts and deny commands (`reboot`) on every host
 - **Host notes for the agent**: on the first SSH command of an incident on a host, Akmatori reads the host's `/etc/agents` file and the `agents.d` drop-in directories ([etc-agents.org](https://etc-agents.org), a draft spec) and gives the text to the agent as context: what the machine is for, who owns it, what not to touch. A file counts only if root owns it and group and others cannot write it. If the first command is a write command, it is held once so that the agent reads the notes first. [Details](docs/host-document.md)
 - **Pre-merge review**: the GitHub (github.com, GHE.com, Enterprise Server) and Gitea/Forgejo connectors let the agent read a pull request, its changed files, per-file diffs (cut at a byte budget), reviews and repository files, so it can review infrastructure changes (Puppet/Hiera, alert rules) before merge. Repositories can be limited per connector; commenting is off by default
-- **Git repositories**: the Git repository connector keeps a read-only, shallow mirror of any git repository (network device configs, runbooks, IaC), fetched every few minutes over https (token) or ssh (deploy key). Agents read it on disk at `/akmatori/repos/<name>` with git and rg: grep every config, see who changed what, diff around the incident start. History is trimmed to a window of days; credentials never reach the worker
+- **Git repositories**: the Git repository connector keeps a read-only, shallow mirror of any git repository (network device configs, runbooks, IaC), fetched every few minutes over https (token) or ssh (deploy key). Agents read it on disk at `/akmatori/repos/<name>` with git and rg: grep every config, see who changed what, diff around the incident start. History is trimmed to a window of days
 - **Google Drive and Sheets**: the Google Drive connector signs in as a Google service account and lets the agent search and read Drive files (Docs and Slides as text, Sheets as CSV) and read Sheets ranges. With writes enabled per connector it can append or update Sheets rows, for example to log the results of every check in a shared spreadsheet. The agent sees only the files shared with the service account; it uses the runtime `HTTPS_PROXY` to reach Google
 - **Agent messages**: during a run the agent can send a message to a Telegram chat of the Telegram connector (`telegram.send_message`), for example to warn the on-call team before the final answer
 - **Cron jobs**: schedule recurring agent investigations that post results to a Channel, each with its own prompt and tool access
 - **[Agent Skills](https://github.com/agentskills/agentskills) format**: skills follow the open Agent Skills specification for portability across AI agents
 - **Context files**: upload reference documents the agent uses during incident analysis
 - **Web dashboard**: manage incidents, skills, tools, and settings through a modern, mobile-responsive UI
-- **Self-hosted**: your data never leaves your infrastructure
+- **Self-hosted**: you run Akmatori yourself, and it stores incidents, runbooks and memory in your own database. What the agent reads goes to the LLM you choose, a hosted one or your own
 
 ## Supported LLM Providers
 
 | Provider | Models |
 |----------|--------|
-| **OpenAI** | GPT-6.1 Sol, GPT-6 (Sol / Astra / Luna), GPT-5.6 (Terra / Sol / Luna), GPT-5.5, GPT-5.5 Pro, GPT-5.4, GPT-5.4 Mini, GPT-5.3 Codex, GPT-5 Mini, o4-mini |
+| **OpenAI** | GPT-6.1 Sol, GPT-6 (Sol / Astra / Luna), GPT-5.6 (Terra / Sol / Luna), GPT-5.5, GPT-5.5 Pro, GPT-5.4, GPT-5.4 Mini, GPT-5.3 Codex, GPT-5 Mini |
 | **Codex Subscription** | GPT-6.1 Sol, GPT-6 (Sol / Astra / Luna), GPT-5.6 (Terra / Sol / Luna), subject to your ChatGPT account's access |
-| **Anthropic** | Claude Fable 5.1 / 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Opus 4.8 / 4.7, Sonnet 4.6, Haiku 4.5 |
-| **Google** | Gemini 3.1 Pro Preview, Gemini 3.5 – 3.8 Flash, Gemini 3.1 Flash Lite, Gemini 3 Pro / Flash Preview, Gemini 2.5 Pro / Flash, 2.0 Flash |
+| **Anthropic** | Claude Fable 5.1 / 5, Opus 5.5, Sonnet 5.5, Opus 5, Sonnet 5, Opus 4.8 / 4.7, Sonnet 4.6, Haiku 5.5 / 4.5 |
+| **Google** | Gemini 3.1 Pro Preview, Gemini 3.5 – 3.8 Flash, Gemini 3.1 Flash Lite, Gemini 3 Flash Preview, Gemini 2.5 Pro / Flash |
 | **OpenRouter** | 100+ models from every major lab |
 | **Custom / On-prem** | Any OpenAI-compatible endpoint (GLM, Kimi, Mistral, LLaMA, vLLM, …) |
 
-Model lists track the in-app picker. API-key providers also accept custom model IDs.
+These are examples; the in-app picker shows the current list. API-key providers also accept custom model IDs.
 
 ## Quick Start
 
@@ -77,19 +78,20 @@ The recommended install pulls pre-built multi-arch images from GHCR — no `git 
      https://github.com/akmatori/akmatori/releases/latest/download/nginx.conf
    ```
 
-2. (Optional) Create an `.env` to pin a specific version or configure a corporate proxy. All secrets (`POSTGRES_PASSWORD`, `JWT_SECRET`, and the admin password) are auto-generated on first run, so the file is only needed for the overrides shown below:
+2. (Optional) Create an `.env` to pin a specific version, set the admin password in advance or configure a corporate proxy. You can skip this step: the database password and the JWT secret are generated on the first start, and you choose the admin password in step 4.
 
    ```bash
    cat > .env <<'EOF'
    # AKMATORI_VERSION=1.2.0
+   # ADMIN_PASSWORD='choose-a-password'
    # HTTP_PROXY=http://proxy.corp:3128
    # HTTPS_PROXY=http://proxy.corp:3128
    EOF
    ```
 
-   `AKMATORI_VERSION` defaults to `latest`. See [Behind an HTTP proxy](#behind-an-http-proxy) for proxy details.
+   `AKMATORI_VERSION` defaults to `latest`. `ADMIN_PASSWORD` replaces the setup wizard and always wins over a password chosen there. It is read on every start and not saved, so keep it in `.env`. See [Behind an HTTP proxy](#behind-an-http-proxy) for proxy details.
 
-3. Pull and start, then verify all services show "Up":
+3. **Whoever opens the page first sets the admin password.** So don't let others reach port 8080 before you have done step 4, or set `ADMIN_PASSWORD` in step 2. Then pull and start, and verify all services show "Up":
 
    ```bash
    docker compose pull
@@ -97,7 +99,7 @@ The recommended install pulls pre-built multi-arch images from GHCR — no `git 
    docker compose ps
    ```
 
-4. Open the web dashboard at `http://localhost:8080` (username `admin`). The first visit runs a one-time setup wizard that lets you set the admin password.
+4. Open the web dashboard at `http://localhost:8080`. A one-time setup wizard asks you to choose the admin password (at least 8 characters, at most 72 bytes) and logs you in. The username is `admin`. If you set `ADMIN_PASSWORD` in step 2, there is no wizard: log in with that password.
 
 5. Configure your LLM provider in **Settings → AI models**. For ChatGPT sign-in, follow [Use a Codex subscription](#use-a-codex-subscription).
 
@@ -123,12 +125,32 @@ Docker Compose preserves the worker's credential file in the `agent_sessions` vo
 
 ### Upgrade
 
-Bump `AKMATORI_VERSION` in `.env` (or leave it unset to track `latest`) and:
+Read the [release notes](https://github.com/akmatori/akmatori/releases) first: some releases need a new `docker-compose.yml` or a database backup. Then bump `AKMATORI_VERSION` in `.env` (or leave it unset to track `latest`) and:
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
+
+### Uninstall
+
+This deletes Akmatori with **all its data**: database, settings, API keys and incidents. Run it in the folder with `docker-compose.yml`:
+
+```bash
+docker compose down -v --remove-orphans
+docker run --rm -v "$PWD/akmatori_data:/data" alpine:3.19 find /data -mindepth 1 -delete
+rmdir akmatori_data
+```
+
+The first command removes the containers, networks and volumes. On Linux, the files in `akmatori_data` usually belong to the users of the containers (UID 1000 and 1001) and not to you. So a container deletes them, and you need no `sudo`.
+
+The images stay on the machine. To delete Akmatori's own:
+
+```bash
+docker rmi -f $(docker images -q 'ghcr.io/akmatori/*' | sort -u)
+```
+
+For the Helm chart, see [docs/kubernetes.md](docs/kubernetes.md#uninstall).
 
 ### Kubernetes
 
@@ -198,13 +220,16 @@ Akmatori uses a secure multi-container architecture:
 │  Alert Sources  │────▶│    API Server   │◀───▶│   PostgreSQL    │
 │  (Prometheus,   │     │  (Go backend)   │     │   (incidents,   │
 │   PagerDuty,    │     │                 │     │   credentials)  │
-│   Datadog...)   │     └────────┬────────┘     └─────────────────┘
-└─────────────────┘              │
+│   Datadog...)   │     │                 │     └─────────────────┘
+└─────────────────┘     │                 │
+┌─────────────────┐     │                 │
+│  Slack Bot      │◀───▶│                 │
+└─────────────────┘     └────────┬────────┘
                                  │ WebSocket
-┌─────────────────┐              ▼
-│  Slack Bot      │◀───▶┌─────────────────┐     ┌─────────────────┐
-│                 │     │  Agent Worker   │◀───▶│   MCP Gateway   │
-└─────────────────┘     │  (pi-mono)      │     │  (SSH, APIs,    │
+                                 ▼
+                        ┌─────────────────┐     ┌─────────────────┐
+                        │  Agent Worker   │◀───▶│   MCP Gateway   │
+                        │  (pi-mono)      │     │  (SSH, APIs,    │
                         │                 │     │   runbooks,     │
                         │                 │     │   memory)       │
                         └────────┬────────┘     └─────────────────┘
@@ -220,8 +245,8 @@ Akmatori uses a secure multi-container architecture:
 
 **Security by design:**
 
-- Agent Worker has NO database access
-- Credentials are fetched via MCP Gateway on-demand
+- The agent worker has no database credentials
+- The MCP Gateway loads the credentials for connector tools
 - Network isolation between containers
 - API keys passed per-incident via WebSocket
 
@@ -234,7 +259,7 @@ Working on Akmatori itself? Build from source with the dev override, which resto
 ```bash
 git clone https://github.com/akmatori/akmatori.git
 cd akmatori
-cp .env.example .env   # edit ADMIN_PASSWORD / POSTGRES_PASSWORD
+cp .env.example .env   # optional: set ADMIN_PASSWORD to skip the setup wizard
 make dev               # docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 ```
 
@@ -248,7 +273,7 @@ make dev               # docker compose -f docker-compose.yml -f docker-compose.
 - [API Reference](https://akmatori.com/docs/api)
 - [Skills Guide](https://akmatori.com/docs/skills)
 
-**Self-hosted API docs:** every install serves interactive documentation — Swagger UI at `http://localhost:8080/api/docs` and the raw OpenAPI 3.1 spec at `http://localhost:8080/api/openapi.yaml` (no authentication required).
+**Self-hosted API docs:** every install serves interactive documentation — Swagger UI at `http://localhost:8080/api/docs` and the raw OpenAPI 3.1 spec at `http://localhost:8080/api/openapi.yaml` (no login needed, but only after the admin password is set).
 
 ## Community
 

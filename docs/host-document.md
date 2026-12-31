@@ -41,7 +41,8 @@ The agent reads it once per incident and host. A gateway restart, or 12 hours, r
 
 If the first command of an incident on a host is a write command, and the host has a trusted
 host document, the tool does not run it. It returns the document with a note, and the agent
-runs the command again after reading. This happens once per incident and host.
+runs the command again after reading. This happens once per incident and host. It is not an
+approval step: nobody is asked before the command runs.
 
 ## Settings and cost
 
