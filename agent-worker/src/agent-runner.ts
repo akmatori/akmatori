@@ -25,6 +25,7 @@ import { getBuiltinModel, getBuiltinModels } from "@earendil-works/pi-ai/provide
 import type { AssistantMessage, Model, ThinkingLevel as PiThinkingLevel } from "@earendil-works/pi-ai";
 import type { LLMSettings, ExecuteResult, ProxyConfig, ThinkingLevel, ToolAllowlistEntry } from "./types.js";
 import { applyProxyConfig } from "./proxy.js";
+import { PROVIDER_TIMEOUT_MS } from "./provider-timeout.js";
 import { CODEX_PROVIDER, createCodexRuntime, isCodexAuthError, resolveCodexAccessToken } from "./codex-auth.js";
 import { createSamplingPayloadHook, pickSamplingParams } from "./sampling.js";
 import {
@@ -100,6 +101,7 @@ import {
 } from "./tool-output-formatter.js";
 import { GatewayClient } from "./gateway-client.js";
 import { createToolOutputLimitExtension } from "./tool-output-limit.js";
+import { createToolNotFoundHintExtension } from "./tool-not-found-hint.js";
 import { createGatewayCallTool, createGatewayFetchTool, createListToolsForToolTypeTool, createGetToolDetailTool, createListToolTypesTool, createExecuteScriptTool } from "./gateway-tools.js";
 import { RETIRED_CATALOG_MODELS } from "./retired-models.js";
 
@@ -137,7 +139,7 @@ const BASH_TOOL_GUIDELINES: string[] = [
  * against slow on-prem/OpenRouter models that would otherwise abort mid-stream.
  */
 const DEFAULT_PROVIDER_RETRY = {
-  timeoutMs: 600_000,
+  timeoutMs: PROVIDER_TIMEOUT_MS,
   maxRetries: 3,
   maxRetryDelayMs: 60_000,
 } as const;
@@ -311,6 +313,24 @@ export function finalAssistantText(
   }
   return undefined;
 }
+
+/**
+ * `text` without the `<think>` blocks at its start. Some servers send a
+ * model's thoughts as text. A block that is never closed runs to the end.
+ */
+export function stripLeadingThoughts(text: string): string {
+  let rest = text;
+  while (rest.trimStart().startsWith("<think>")) {
+    const end = rest.indexOf("</think>");
+    if (end === -1) return "";
+    rest = rest.slice(end + "</think>".length).trimStart();
+  }
+  return rest;
+}
+
+/** Error of a run whose result holds thoughts and no report. */
+export const NO_REPORT_ERROR =
+  "No report: nothing is left to show as the result after removing the model's <think> text.";
 
 export function addUsage(totals: UsageTotals, usage: RunUsage): void {
   totals.totalTokens += usage.totalTokens ?? 0;
@@ -1100,6 +1120,7 @@ export class AgentRunner {
       // flood the context (see tool-output-limit.ts).
       extensionFactories: [
         createToolOutputLimitExtension({ workDir: params.workDir }),
+        createToolNotFoundHintExtension(),
         ...(this.codemode ? [createCodemodeExtension({ mode: "on", models: false })] : []),
       ],
       // Akmatori's own preamble instead of pi's coding-assistant default.
@@ -1385,7 +1406,9 @@ export class AgentRunner {
       // "I'll investigate...", "Let me gather data...") which pollutes the
       // response field. We only want the last assistant message — the actual
       // investigation summary.
-      const finalResponse = finalAssistantText(session.messages) ?? responseText;
+      const finalText = finalAssistantText(session.messages) ?? responseText;
+      const finalResponse = stripLeadingThoughts(finalText);
+      const noReport = finalText.trim() !== "" && finalResponse === "";
 
       return {
         session_id: session.sessionId,
@@ -1393,7 +1416,10 @@ export class AgentRunner {
         full_log: fullLog,
         // Propagate API-level errors (quota, auth, model not found) even when
         // partial response text was collected from earlier turns.
-        error: lastErrorMessage || (continuationCancelled ? "Execution cancelled" : undefined),
+        error:
+          lastErrorMessage ||
+          (continuationCancelled ? "Execution cancelled" : undefined) ||
+          (noReport ? NO_REPORT_ERROR : undefined),
         tokens_used: usageTotals.totalTokens,
         execution_time_ms: Date.now() - startTime,
         ...usageResultFields(usageTotals),

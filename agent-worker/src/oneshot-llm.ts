@@ -31,7 +31,7 @@ import {
   type LLMUsedInfo,
 } from "./llm-fallback.js";
 
-// Above every Go caller's own deadline (45 s at most), so the API side decides
+// Above every Go caller's own deadline (50 s at most), so the API side decides
 // when a call has taken too long and the worker never cuts it off first.
 const DEFAULT_TIMEOUT_MS = 60_000;
 
@@ -48,7 +48,7 @@ const TRANSIENT_ERROR_RE = /\bterminated\b|ECONNRESET|socket hang up|other side 
 
 /**
  * A retry starts only this soon after the first attempt. The Go callers wait
- * at most 45 s, so a later retry would answer a request nobody waits for.
+ * at most 50 s, so a later retry would answer a request nobody waits for.
  */
 const TRANSIENT_RETRY_WINDOW_MS = 30_000;
 
@@ -90,7 +90,7 @@ export interface OneshotLLMParams {
   timeoutMs?: number;
   /**
    * Cap on the WHOLE call, retries and their delays included (ms). Unset =
-   * no cap beyond each request's timeoutMs (the pre-fallback behaviour).
+   * no cap beyond each request's timeoutMs. runOneshotWithFallback sets it.
    */
   totalTimeoutMs?: number;
 }
@@ -321,13 +321,15 @@ export interface OneshotResult {
  * runOneshotLLM on the primary config; on a transient provider error, the
  * same call on the fallback config. Shares the circuit breaker with agent
  * runs, so a primary that is down is skipped here too. Without a fallback
- * config this is runOneshotLLM.
+ * config this is runOneshotLLM with DEFAULT_TIMEOUT_MS for the whole call.
  */
 export async function runOneshotWithFallback(params: OneshotFallbackParams): Promise<OneshotResult> {
   const { fallbackLlmSettings: fallback, budgetMs, ...baseParams } = params;
   const primary = params.llmSettings;
   if (!fallback) {
-    return { text: await runOneshotLLM(baseParams), used: usedInfo(primary) };
+    // The per-request timeout may not end a stream that stalls after the headers.
+    const text = await runOneshotLLM({ ...baseParams, totalTimeoutMs: baseParams.totalTimeoutMs ?? DEFAULT_TIMEOUT_MS });
+    return { text, used: usedInfo(primary) };
   }
   const startedAt = Date.now();
   const budget = budgetMs !== undefined && budgetMs > 0 ? Math.min(budgetMs, DEFAULT_TIMEOUT_MS) : DEFAULT_TIMEOUT_MS;

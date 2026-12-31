@@ -35,7 +35,9 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
 - **Final response** = `finalAssistantText(session.messages)`: the text of the LAST assistant
   message (pi 1.4.0 rule). Do not use `session.getLastAssistantText()`: since pi 1.6.0 it walks back
   past a failed/aborted/tool-only reply to earlier text, so a failed run would report interim text
-  or an answer to an earlier prompt
+  or an answer to an earlier prompt. `stripLeadingThoughts()` drops `<think>` blocks at the start of
+  it, also one that is never closed; if nothing is left and the run has no other error, its error is
+  `No report: …`
 - Tool-argument validation runs on `@earendil-works/pi-schema` (pi 1.5.0), not TypeBox: only plain
   JSON-Schema features apply; validation messages read `- path: missing`
 - pi-ai root is core-only: `complete` from `/compat`, `getBuiltinModel` from `/providers/all`; the
@@ -144,6 +146,28 @@ Session resume is NOT used — Slack and proposal chat start fresh agent session
   tool list and every tool's `promptGuidelines`, so tool rules the model needs go into that prompt.
   pi still appends its own sections after ours: `<skills>`, `<cwd>` and (pi 1.9.1) `<model>` ("You are
   powered by the model …"), which pi says makes Qwen4 reason on agent turns
+- **Wrong tool calls.** Each of these texts for the model has fixed words, so that a script can count it
+  in a transcript; keep the words:
+  - `Invalid gateway_call: ` / `Misplaced field: ` (`gateway-call-form.ts`): scripts accept
+    `gateway_call(tool_name, args, instance)` and `gateway_call({ tool_name, args, instance })`. A field
+    next to `args` is refused, in scripts, in `gateway_call` and in `gateway_fetch`: pi lets unknown
+    fields through, and `ssh.execute_command` without `servers` takes the configured hosts instead
+  - `Missing await: ` (error) / `Still running: ` (a line after the output) (`script-calls.ts`): a call
+    of a gateway function that is still running when the script ends. It is an error when nothing in the
+    script waited for it (its own `then` was never called), and a line otherwise, for example for the
+    loser of a race. `finish()` stops the requests BEFORE it looks for a pending `await`: the other
+    order can still send the request on an open connection. The line is
+    kept apart from the error (`ScriptError.note`) and added after the 50 KB limit. Decide by
+    `interrupted`, not by the error text, whether our limit or the caller ended the script: a script's own
+    error can say "timed out" too. Not reported, for example: a call without `await` that succeeds before
+    the script ends, and calls that are running when the script times out or is aborted
+  - `Use gateway_call: ` (`tool-not-found-hint.ts`): added to pi's `Tool x.y not found`. An unknown tool
+    causes no `tool_result` event, so a `message_end` handler replaces the message. The run log is written
+    from `tool_execution_end` and shows pi's text without the hint
+- **Provider time limits.** `PROVIDER_TIMEOUT_MS` (10 min, `provider-timeout.ts`) is pi's
+  `retry.provider.timeoutMs` and undici's `headersTimeout`/`bodyTimeout`. `proxy.ts` sets the undici limits
+  on each request: as options of `EnvHttpProxyAgent` they do not reach an `http://` server behind a proxy
+  (undici 8.14.1), and undici's default of 5 min applies
 - **Tool results are plain text** (`model-text.ts`): `gateway_call` objects and JSON returned by
   `execute_script` render YAML-like with multi-line strings as blocks, never escaped `\n` JSON
 - **OpenRouter attribution.** `resolveModel()` adds `OPENROUTER_ATTRIBUTION_HEADERS` (Akmatori

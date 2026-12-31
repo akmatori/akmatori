@@ -963,3 +963,88 @@ describe("createGatewayFetchTool (codemode-only)", () => {
     expect((result.content[0] as any).text).toContain("Error: MCP Error -32000: denied");
   });
 });
+
+describe("fields next to args", () => {
+  it.each([
+    ["gateway_call", createGatewayCallTool],
+    ["gateway_fetch", createGatewayFetchTool],
+  ])("%s refuses them and calls nothing", async (name, create) => {
+    const client = createMockClient();
+    const tool = create({ client });
+    const params = { tool_name: "ssh.execute_command", args: { command: "uptime" }, servers: ["web-01"] };
+    const result = await tool.execute("c1", params as GatewayCallInput, undefined, undefined, {} as any);
+    expect((result.content[0] as any).text).toBe(
+      `Error: Misplaced field: ${name} has no field "servers". This call was not sent. ` +
+        "If it is a parameter of the tool, put it inside args: " +
+        `${name}({ tool_name: "ssh.execute_command", args: { ..., "servers": ... } })`,
+    );
+    expect(client.call).not.toHaveBeenCalled();
+  });
+});
+
+describe("execute_script with calls that are still running at the end", () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "script-running-test-"));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  async function run(code: string): Promise<string> {
+    const client = createMockClient({
+      call: vi.fn((name: string) =>
+        name === "bad.x" ? Promise.reject(new Error("request timed out")) : new Promise(() => {}),
+      ) as any,
+    });
+    const tool = createExecuteScriptTool({ client, workDir: tmpDir });
+    const result = await tool.execute("c1", { code }, undefined, undefined, {} as any);
+    return (result.content[0] as any).text;
+  }
+
+  it("adds the note after the output, also when that is cut", async () => {
+    expect(await run('gateway_call("a.b").then(() => {}); return "done";')).toMatch(/^done\n\nStill running: 1 call\(s\)/);
+    const long = await run('gateway_call("a.b").then(() => {}); return "x\\n".repeat(100000);');
+    expect(long).toContain("output truncated");
+    expect(long).toContain("\n\nStill running: 1 call(s)");
+  });
+
+  const race = (onTimer: string) =>
+    `await Promise.race([gateway_call("slow.x"), new Promise((_, reject) => setTimeout(${onTimer}, 10))]);`;
+  const circular = "const value = {}; value.self = value; return value;";
+  it.each([
+    ["a race against a timer that says 'timed out'", race('() => reject(new Error("timed out"))'), "timed out"],
+    ["a race against a timer with a longer text", race('() => reject(new Error("call timed out after 10 ms"))'), "call timed out after 10 ms"],
+    ["a race against setTimeout(reject)", race("reject"), "undefined"],
+    ["Promise.all with a gateway error", 'await Promise.all([gateway_call("bad.x"), gateway_call("slow.x")]);', "request timed out"],
+    ["an error text about an abort", 'gateway_call("slow.x").catch(() => {}); throw new Error("The operation was aborted");', "The operation was aborted"],
+    ["an AbortError", 'gateway_call("slow.x").catch(() => {}); const e = new Error("stop"); e.name = "AbortError"; throw e;', "stop"],
+    ["null", 'gateway_call("slow.x").catch(() => {}); throw null;', "null"],
+    ["an object without a text", 'gateway_call("slow.x").catch(() => {}); throw Object.create(null);', "unknown error"],
+    ["a circular return value", `gateway_call("slow.x").catch(() => {}); ${circular}`, "Converting circular structure"],
+    ["a BigInt return value", 'gateway_call("slow.x").catch(() => {}); return 1n;', "BigInt"],
+    ["a very long error text", 'gateway_call("slow.x").catch(() => {}); throw new Error("x\\n".repeat(100000));', "x\n"],
+  ])("keeps the script's own error and adds the note after %s", async (_name, code, message) => {
+    const text = await run(code);
+    const [error, note] = text.split("\n\nStill running: ");
+    expect(error).toMatch(/^Error: Script execution error: /);
+    expect(error).toContain(message);
+    expect(note).toMatch(/^1 call\(s\) had not finished/);
+    expect(text.length).toBeLessThan(60_000);
+  });
+
+  it("names a missing await when the return value cannot be written as JSON", async () => {
+    const text = await run(`gateway_call("slow.x"); ${circular}`);
+    expect(text).toMatch(/^Error: Missing await: /);
+    expect(text).toContain("The script also failed: Converting circular structure");
+  });
+
+  it("limits the output in the error for a missing await", async () => {
+    const text = await run('gateway_call("a.b"); console.log("x\\n".repeat(100000));');
+    expect(text).toMatch(/^Error: Missing await: /);
+    expect(text).toContain("output truncated");
+    expect(text.length).toBeLessThan(60_000);
+  });
+});

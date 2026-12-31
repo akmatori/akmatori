@@ -10,7 +10,8 @@ import * as vm from "node:vm";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { GatewayClient } from "./gateway-client.js";
-import { orphanSafe } from "./gateway-client.js";
+import { parseScriptCall } from "./gateway-call-form.js";
+import { errorText, ScriptCalls, type ScriptCallReport } from "./script-calls.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -29,6 +30,8 @@ export interface ScriptResult {
   output: string;
   /** Console log lines captured during execution */
   logs: string[];
+  /** Set when calls were still running at the end; see script-calls.ts */
+  note?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -56,6 +59,22 @@ export function detectCommonMistakes(code: string): string | null {
   return null;
 }
 
+/** Failure of a script. `note` is kept apart, so that a limit on the text cannot cut it off. */
+export class ScriptError extends Error {
+  constructor(message: string, readonly note?: string) {
+    super(message);
+  }
+}
+
+/** An error with what the script had produced until then. */
+function withSections(error: string, returned: string | undefined, logs: string[]): string {
+  return [
+    error,
+    ...(returned !== undefined ? [`--- Return Value ---\n${returned}`] : []),
+    ...(logs.length > 0 ? [`--- Console Output ---\n${logs.join("\n")}`] : []),
+  ].join("\n\n");
+}
+
 export class ScriptExecutor {
   private readonly client: GatewayClient;
   private readonly workDir: string;
@@ -71,7 +90,8 @@ export class ScriptExecutor {
    * Execute a script in an isolated vm context.
    *
    * The script receives:
-   * - `gateway_call(toolName, args, instance?)` — async, calls MCP Gateway
+   * - `gateway_call(toolName, args?, instance?)` or
+   *   `gateway_call({ tool_name, args?, instance? })` — async, calls MCP Gateway
    * - `list_tools_for_tool_type(toolType)` — async, lists available tools by type
    * - `list_tool_types()` — async, lists all available tool types
    * - `get_tool_detail(toolName)` — async, gets tool schema
@@ -121,38 +141,35 @@ export class ScriptExecutor {
     // context later to prevent direct .constructor access on outer-realm closures.
     // Each checks the internal abort signal before making an RPC so that a
     // timed-out or externally aborted script cannot start new requests.
-    // orphanSafe wraps the returned promise with a noop catch so a fire-and-forget
-    // gateway_call(...) inside a script does not become an unhandled rejection
-    // when controller.abort() fires in the finally block. Awaiting callers still
-    // observe the rejection through their own await/catch.
-    context.__gw_call = (
-      toolName: string,
-      args: Record<string, unknown> = {},
-      instance?: string,
-    ) =>
-      orphanSafe(async () => {
+    // ScriptCalls follows each call, so that one without `await` is reported
+    // and does not become an unhandled rejection when controller.abort() fires.
+    const calls = new ScriptCalls();
+    internalSignal.addEventListener("abort", () => calls.end(), { once: true });
+    context.__gw_call = (...params: unknown[]) =>
+      calls.start("gateway_call", async () => {
         if (internalSignal.aborted) {
           throw new Error("Script aborted");
         }
+        const { toolName, args, instance } = parseScriptCall(params);
         const result = await this.client.call(toolName, args, instance, internalSignal);
         return result.data;
       });
     context.__gw_search = (toolType: string) =>
-      orphanSafe(async () => {
+      calls.start("list_tools_for_tool_type", async () => {
         if (internalSignal.aborted) {
           throw new Error("Script aborted");
         }
         return await this.client.listToolsByType(toolType, internalSignal);
       });
     context.__gw_detail = (toolName: string) =>
-      orphanSafe(async () => {
+      calls.start("get_tool_detail", async () => {
         if (internalSignal.aborted) {
           throw new Error("Script aborted");
         }
         return await this.client.getToolDetail(toolName, internalSignal);
       });
     context.__gw_list_types = () =>
-      orphanSafe(async () => {
+      calls.start("list_tool_types", async () => {
         if (internalSignal.aborted) {
           throw new Error("Script aborted");
         }
@@ -192,11 +209,10 @@ export class ScriptExecutor {
         var cl = __console_log, cw = __console_warn, ce = __console_error;
         var sfs = __fs, st = __setTimeout, ct = __clearTimeout;
 
-        // Non-async wrappers return the underlying orphanSafe promise directly.
+        // Non-async wrappers return the promise of ScriptCalls directly.
         // Wrapping them in async would create a new follower promise per call,
-        // and a fire-and-forget gateway_call(...) inside a script would leave
-        // that follower as an unhandled rejection when controller.abort() fires.
-        globalThis.gateway_call = (name, args, instance) => gc(name, args, instance);
+        // which waits for the call, so a missing await would not be noticed.
+        globalThis.gateway_call = (...params) => gc(...params);
         globalThis.list_tools_for_tool_type = (toolType) => gs(toolType);
         globalThis.list_tool_types = () => glt();
         globalThis.get_tool_detail = (toolName) => gd(toolName);
@@ -244,7 +260,10 @@ export class ScriptExecutor {
       throw new Error(`Script compilation error: ${(err as Error).message}`);
     }
 
-    let returnValue: unknown;
+    let returned: string | undefined;
+    let report: ScriptCallReport = {};
+    // True when our time limit or the caller ended the script, not the script itself.
+    let interrupted = false;
     try {
       // vm.Script.timeout only applies to synchronous execution.
       // For async code we use AbortController + setTimeout for the timeout.
@@ -258,6 +277,7 @@ export class ScriptExecutor {
         this.timeoutMs,
       );
 
+      let returnValue: unknown;
       try {
         returnValue = await Promise.race([
           result,
@@ -285,6 +305,8 @@ export class ScriptExecutor {
         ]);
       } finally {
         clearTimeout(timeoutId);
+        interrupted = internalSignal.aborted;
+        if (!interrupted) report = await calls.finish(() => controller.abort());
         controller.abort(); // no-op if already aborted; ensures cleanup
         signal?.removeEventListener("abort", onExternalAbort);
         // Suppress unhandled rejections from the VM script's async IIFE.
@@ -294,42 +316,35 @@ export class ScriptExecutor {
         // rejections would be unhandled — crashing Node.js 22.
         (result as Promise<unknown>).catch(() => {});
       }
+      // In here, because it can throw: a circular object, a BigInt.
+      if (returnValue !== undefined && returnValue !== null) {
+        returned =
+          typeof returnValue === "string"
+            ? returnValue
+            : JSON.stringify(returnValue, null, 2);
+      }
     } catch (err) {
       // Clean up listeners if an error escapes the inner try block above
       // (e.g. script compilation threw before the timeout was registered).
       signal?.removeEventListener("abort", onExternalAbort);
 
-      const message = (err as Error).message ?? String(err);
-      if (
-        message.includes("Script execution timed out") ||
-        message.includes("timed out")
-      ) {
-        throw new Error("Script execution timed out");
+      const message = errorText(err);
+      if (interrupted) {
+        throw new Error(message.includes("timed out") ? "Script execution timed out" : "Script execution aborted");
       }
-      if (
-        message.includes("Script aborted") ||
-        message.includes("operation was aborted") ||
-        (err as { name?: string }).name === "AbortError"
-      ) {
-        throw new Error("Script execution aborted");
+      if (report.error) {
+        throw new ScriptError(withSections(`${report.error}\nThe script also failed: ${message}`, undefined, logs), report.note);
       }
-      throw new Error(`Script execution error: ${message}`);
+      throw new ScriptError(`Script execution error: ${message}`, report.note);
     }
 
     // Build output: prefer return value, fall back to logs
-    let output: string;
-    if (returnValue !== undefined && returnValue !== null) {
-      output =
-        typeof returnValue === "string"
-          ? returnValue
-          : JSON.stringify(returnValue, null, 2);
-    } else if (logs.length > 0) {
-      output = logs.join("\n");
-    } else {
-      output = "(no output)";
+    if (report.error) {
+      throw new ScriptError(withSections(report.error, returned, logs), report.note);
     }
+    const output = returned ?? (logs.length > 0 ? logs.join("\n") : "(no output)");
 
-    return { output, logs };
+    return { output, logs, ...(report.note ? { note: report.note } : {}) };
   }
 
   /**

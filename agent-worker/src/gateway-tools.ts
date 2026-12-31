@@ -10,7 +10,8 @@ import { toModelText, jsonTextToModelText } from "./model-text.js";
 import { Type, type Static } from "typebox";
 import { defineTool } from "@earendil-works/pi-coding-agent";
 import type { GatewayClient, CallResult, ListToolsResult, ToolDetailResult } from "./gateway-client.js";
-import { ScriptExecutor } from "./script-executor.js";
+import { ScriptError, ScriptExecutor } from "./script-executor.js";
+import { misplacedFieldError } from "./gateway-call-form.js";
 import { limitToolOutput } from "./tool-output-limit.js";
 
 // Re-export the ToolDefinition type from pi-coding-agent for convenience.
@@ -106,6 +107,8 @@ export function createGatewayFetchTool(ctx: GatewayToolContext) {
       _onUpdate: unknown,
     ) => {
       try {
+        const misplaced = misplacedFieldError(params, "gateway_fetch");
+        if (misplaced) throw new Error(misplaced);
         const result: CallResult = await ctx.client.call(
           params.tool_name,
           params.args as Record<string, unknown>,
@@ -156,6 +159,9 @@ export function createGatewayCallTool(ctx: GatewayToolContext) {
       _onUpdate: unknown,
     ) => {
       try {
+        // pi's validation lets unknown fields through.
+        const misplaced = misplacedFieldError(params);
+        if (misplaced) throw new Error(misplaced);
         const result: CallResult = await ctx.client.call(
           params.tool_name,
           params.args as Record<string, unknown>,
@@ -402,15 +408,20 @@ export function createExecuteScriptTool(ctx: ExecuteScriptToolContext) {
         // kept out of the context (a 9.4 MB minified-JS grep match once broke
         // the next provider request), so cap it like gateway_call does.
         const limited = limitToolOutput(text, { name: "execute_script", workDir: ctx.workDir });
+        // After the limit, so that it is not cut off.
+        const note = result.note ? `\n\n${result.note}` : "";
 
         return {
-          content: [{ type: "text" as const, text: limited.text }],
+          content: [{ type: "text" as const, text: limited.text + note }],
           details: {},
         };
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        // The error can carry the script's output, so it has the same limit.
+        const limited = limitToolOutput(`Error: ${message}`, { name: "execute_script", workDir: ctx.workDir });
+        const note = err instanceof ScriptError && err.note ? `\n\n${err.note}` : "";
         return {
-          content: [{ type: "text" as const, text: `Error: ${message}` }],
+          content: [{ type: "text" as const, text: limited.text + note }],
           details: {},
         };
       }
