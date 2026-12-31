@@ -107,6 +107,29 @@ The recommended install pulls pre-built multi-arch images from GHCR — no `git 
 
 7. (Optional) Schedule recurring runs in **Cron Jobs**: pick a schedule, write a prompt, choose whether the run may call your connector tools and which built-in tools it gets, and point it at one of your Channels. Every tick runs as a full agent investigation under the `cron-agent` system skill.
 
+### Try it with a broken server
+
+No server to connect yet? [`demo/`](demo) adds a small one with a real fault next to your new install. Akmatori gets an alert and investigates the server over read-only SSH. Then you judge the report: one command prints the true cause.
+
+You need:
+
+- Akmatori running (steps 1 to 3 above)
+- an LLM API key. **The LLM calls cost money at your provider.**
+- about 3.5 GB of disk space for Akmatori and the demo together
+- a terminal with `sh`, `curl` and `tar` (on Windows: WSL)
+
+In your `akmatori` folder:
+
+```bash
+curl -fsSL https://github.com/akmatori/akmatori/archive/main.tar.gz | tar -xzf - --strip-components=1 akmatori-main/demo
+demo/demo.sh start           # asks for the admin password (the first time, you choose it) and, if no LLM is set up, for its key
+demo/demo.sh answer          # the true cause: read it after the report
+```
+
+`start` prints a link to watch the investigation live, and then the report. The server is a container without published ports, and its SSH key is new on every start. To use a Codex subscription, set it up in the web dashboard before `start`.
+
+Clean up with `demo/demo.sh remove` (keeps Akmatori) or `demo/demo.sh remove --all` (**deletes Akmatori too, with all its data**).
+
 ### Use a Codex subscription
 
 1. Enable device code authorization in ChatGPT security settings or ask your workspace admin to enable it. [OpenAI authentication guide](https://developers.openai.com/codex/auth#preferred-device-code-authentication-beta)

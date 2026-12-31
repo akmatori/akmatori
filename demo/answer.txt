@@ -1,0 +1,25 @@
+THE TRUE CAUSE
+
+upload-api never closes the temporary .part file of an upload that it rejects.
+
+  1. partner-sync sends 40 files per round. For 16 of them its catalogue holds
+     an old checksum, so upload-api rejects them with HTTP 422. That is correct.
+  2. On this path, store() in /srv/media/upload-api/app.py deletes the .part
+     file but keeps it open (and keeps it in the dict "pending").
+  3. After about 1000 rejected uploads the process has 1024 open files, its
+     limit. From then on every upload fails with HTTP 500, "Too many open files".
+
+RIGHT      Akmatori says both: upload-api keeps files open, and they come from
+           the rejected uploads (422, checksum mismatch).
+           Fix: close the file on that path, then restart upload-api.
+HALF       "upload-api leaks file handles", without the rejected uploads.
+WRONG      "The limit of open files is too low": with a higher limit the same
+           failure comes back later.
+           "partner-sync 2.0.3 broke it" or "too much traffic": a correct
+           service answers 422 to wrong checksums for ever.
+
+SEE IT YOURSELF
+  the files that are deleted but still open:
+    docker exec -u media media-01 bash -c 'ls -l /proc/$(pgrep -f "[u]pload-api/app.py")/fd | grep -c "part (deleted)"'
+  the code:
+    docker exec media-01 sed -n '/^def store/,/^class/p' /srv/media/upload-api/app.py
