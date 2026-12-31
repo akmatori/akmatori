@@ -53,6 +53,9 @@ type SSHHostConfig struct {
 
 // SSHConfig holds SSH connection configuration
 type SSHConfig struct {
+	// InstanceID is the tool instance: host keys are stored per instance
+	InstanceID uint
+
 	// Per-host configurations
 	Hosts []SSHHostConfig
 
@@ -73,7 +76,10 @@ type SSHConfig struct {
 	// Global settings
 	CommandTimeout    int
 	ConnectionTimeout int
-	KnownHostsPolicy  string
+	KnownHostsPolicy  string // hostKeyPolicy...
+	// AcceptedHostKeys: host (see hostKeyName) -> fingerprints an operator
+	// accepted (ssh_accepted_host_keys)
+	AcceptedHostKeys map[string][]string
 
 	// ReadHostDocument makes the tool read /etc/agents on the first command
 	// that an incident runs on a host (default: true).
@@ -133,9 +139,10 @@ func (t *SSHTool) getConfig(ctx context.Context, incidentID string, instanceID *
 	}
 
 	config := &SSHConfig{
+		InstanceID:        creds.InstanceID,
 		CommandTimeout:    120,
 		ConnectionTimeout: 30,
-		KnownHostsPolicy:  "auto_add",
+		KnownHostsPolicy:  hostKeyPolicyAutoAdd,
 		Keys:              make(map[string]*SSHKey),
 		ReadHostDocument:  true,
 	}
@@ -198,9 +205,11 @@ func (t *SSHTool) getConfig(ctx context.Context, incidentID string, instanceID *
 	config.CommandTimeout = getInt("ssh_command_timeout", 120)
 	config.ConnectionTimeout = getInt("ssh_connection_timeout", 30)
 
-	if policy, ok := settings["ssh_known_hosts_policy"].(string); ok {
+	// Any other value is the default, auto_add
+	if policy, _ := settings["ssh_known_hosts_policy"].(string); policy == hostKeyPolicyStrict || policy == hostKeyPolicyIgnore {
 		config.KnownHostsPolicy = policy
 	}
+	config.AcceptedHostKeys = parseAcceptedHostKeys(settings["ssh_accepted_host_keys"], t.logger)
 
 	if read, ok := settings["read_host_document"].(bool); ok {
 		config.ReadHostDocument = read
@@ -364,11 +373,13 @@ func (t *SSHTool) connectDirect(ctx context.Context, hostConfig *SSHHostConfig, 
 		Auth: []ssh.AuthMethod{
 			ssh.PublicKeys(signer),
 		},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // TODO: implement proper host key checking
-		Timeout:         time.Duration(config.ConnectionTimeout) * time.Second,
+		Timeout: time.Duration(config.ConnectionTimeout) * time.Second,
 	}
 
 	addr := net.JoinHostPort(stripBrackets(hostConfig.Address), fmt.Sprintf("%d", port))
+	if err := t.checkHostKey(ctx, config, hostKeyName(addr, ""), clientConfig); err != nil {
+		return nil, err
+	}
 	t.logger.Printf("Connecting directly to %s as %s", addr, user)
 
 	return ssh.Dial("tcp", addr, clientConfig)
@@ -406,12 +417,14 @@ func (t *SSHTool) connectViaJumphost(ctx context.Context, hostConfig *SSHHostCon
 		Auth: []ssh.AuthMethod{
 			ssh.PublicKeys(signer),
 		},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // TODO: proper host key checking
-		Timeout:         time.Duration(config.ConnectionTimeout) * time.Second,
+		Timeout: time.Duration(config.ConnectionTimeout) * time.Second,
 	}
 
 	// Step 1: Connect to jumphost
 	jumphostAddr := net.JoinHostPort(stripBrackets(hostConfig.JumphostAddress), fmt.Sprintf("%d", jumphostPort))
+	if err := t.checkHostKey(ctx, config, hostKeyName(jumphostAddr, ""), jumphostConfig); err != nil {
+		return nil, err
+	}
 	t.logger.Printf("Connecting to jumphost %s as %s", jumphostAddr, jumphostUser)
 
 	jumphostConn, err := ssh.Dial("tcp", jumphostAddr, jumphostConfig)
@@ -445,8 +458,13 @@ func (t *SSHTool) connectViaJumphost(ctx context.Context, hostConfig *SSHHostCon
 		Auth: []ssh.AuthMethod{
 			ssh.PublicKeys(signer),
 		},
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
-		Timeout:         time.Duration(config.ConnectionTimeout) * time.Second,
+		Timeout: time.Duration(config.ConnectionTimeout) * time.Second,
+	}
+
+	if err := t.checkHostKey(ctx, config, hostKeyName(targetAddr, jumphostAddr), targetConfig); err != nil {
+		targetNetConn.Close()
+		jumphostConn.Close()
+		return nil, err
 	}
 
 	ncc, chans, reqs, err := ssh.NewClientConn(targetNetConn, targetAddr, targetConfig)

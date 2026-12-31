@@ -206,8 +206,15 @@ func getSSHSchema() ToolTypeSchema {
 				"ssh_known_hosts_policy": {
 					Type:        "string",
 					Enum:        []string{"strict", "auto_add", "ignore"},
-					Description: "SSH known hosts verification policy",
+					Description: "Check of SSH host keys. auto_add: store the key of a server on the first connection and refuse to connect when it changes. strict: also refuse a server whose key is not stored or accepted yet. ignore: no check, a server that was swapped is not noticed.",
 					Default:     "auto_add",
+					Advanced:    true,
+				},
+				"ssh_accepted_host_keys": {
+					Type:        "string",
+					Format:      "textarea",
+					Description: "Accepted host keys: needed after a server was rebuilt, or for a new server with the policy strict. One per line: <address>:<port> SHA256:<fingerprint>. The error of the refused connection contains the line. First compare the fingerprint on the server itself: run ssh-keygen -lf on each /etc/ssh/ssh_host_*_key.pub file",
+					Example:     "192.168.1.10:22 SHA256:ZXhhbXBsZSBmaW5nZXJwcmludCwgcmVwbGFjZSBpdCE\n10.0.0.5:22 via bastion.example.com:22 SHA256:YW5vdGhlciBleGFtcGxlLCByZXBsYWNlIGl0IHRvbyE",
 					Advanced:    true,
 				},
 				"ssh_debug": {

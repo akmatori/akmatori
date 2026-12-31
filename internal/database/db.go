@@ -173,6 +173,12 @@ func runMigrations(db *gorm.DB) error {
 		return err
 	}
 
+	// Pre-migration: the SSH host key check starts with this table. Existing
+	// connectors set to "strict" learn their hosts first.
+	if err := preMigrateSSHHostKeys(db); err != nil {
+		return err
+	}
+
 	// Memories without the evidence columns get a one-time backfill after
 	// AutoMigrate adds them (migrateMemoryEvidence).
 	memoryEvidenceBackfill := memoryEvidenceNeedsBackfill(db)
@@ -190,6 +196,7 @@ func runMigrations(db *gorm.DB) error {
 		&Skill{},
 		&ToolType{},
 		&ToolInstance{},
+		&SSHHostKey{},
 		&EventSource{},
 		&Incident{},
 		&AgentRun{},
