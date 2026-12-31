@@ -8,6 +8,7 @@
  */
 
 import { Orchestrator, type OrchestratorConfig } from "./orchestrator.js";
+import { maskingEnabled } from "./secret-mask.js";
 
 // ---------------------------------------------------------------------------
 // Configuration from environment
@@ -50,6 +51,7 @@ async function main(): Promise<void> {
   log(`  MCP_GATEWAY_URL: ${MCP_GATEWAY_URL}`);
   log(`  WORKSPACE_DIR:   ${WORKSPACE_DIR}`);
   log(`  SKILLS_DIR:      ${SKILLS_DIR}`);
+  log(`  MASK_SECRETS:    ${maskingEnabled() ? "on" : "off (AKMATORI_MASK_SECRETS)"}`);
   log(`  CODEMODE:        ${CODEMODE ? "on (AKMATORI_CODEMODE)" : "off"}`);
 
   const config: OrchestratorConfig = {

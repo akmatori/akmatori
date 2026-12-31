@@ -22,6 +22,10 @@ jwtSecret: ""
 # jwt-secret). Missing keys are ignored.
 existingAuthSecret: ""
 
+# Mask many secrets before text goes to the LLM and into the run log. Some are
+# missed, see docs/secret-masking.md. "0" = off.
+maskSecrets: "1"
+
 # Outbound HTTP proxy for the API, gateway and agent (LLM and tool traffic).
 # In-cluster service names are added to NO_PROXY automatically.
 proxy:

@@ -16,6 +16,7 @@
 
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { cutMasked, maskText } from "./secret-mask.js";
 import type { LLMSettings } from "./types.js";
 
 /** Primary failures in a row before the breaker opens. */
@@ -107,8 +108,9 @@ export function describeLLM(settings: LLMSettings): string {
 
 /** Short one-line form of a provider error for the run log. */
 export function shortError(errorMessage: string, max = 200): string {
-  const line = errorMessage.replace(/\s+/g, " ").trim();
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+  // Masked before the cut: a provider may repeat a part of the request.
+  const line = maskText(errorMessage).replace(/\s+/g, " ").trim();
+  return line.length > max ? `${cutMasked(line, max - 1)}…` : line;
 }
 
 interface BreakerState {

@@ -57,13 +57,13 @@ export function toModelText(value: unknown): string {
 
 /**
  * Plain-text view of a string that may hold JSON (a script's return value).
- * Non-JSON text is returned unchanged.
+ * Non-JSON text is returned unchanged. `prepare` changes the parsed value first.
  */
-export function jsonTextToModelText(text: string): string {
+export function jsonTextToModelText(text: string, prepare: (value: unknown) => unknown = (v) => v): string {
   const t = text.trimStart();
   if (!(t.startsWith("{") || t.startsWith("["))) return text;
   try {
-    return toModelText(JSON.parse(text));
+    return toModelText(prepare(JSON.parse(text)));
   } catch {
     return text;
   }

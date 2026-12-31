@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/akmatori/akmatori/internal/secretmask"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -211,7 +212,7 @@ func RecordAgentRunFallback(runID, provider, model, thinkingLevel, fallbackFrom,
 	}
 	updates := map[string]any{
 		"fallback_from":   fallbackFrom,
-		"fallback_reason": reason,
+		"fallback_reason": RunText(reason),
 	}
 	if provider != "" {
 		updates["provider"] = provider
@@ -234,12 +235,25 @@ func CleanText(s string) string {
 	return strings.ReplaceAll(strings.ToValidUTF8(s, "\uFFFD"), "\x00", "\uFFFD")
 }
 
+// RunText prepares text for the run log: known secret formats become marks such
+// as [MASKED:password], then CleanText (last, because a NUL byte ends a value
+// in /proc/<pid>/environ). The agent worker has masked its part
+// before, with a code in each mark; those marks stay. What is left is the head
+// of the log, which holds the alert text, and output of an older worker.
+// AKMATORI_MASK_SECRETS=0 turns the masking off.
+func RunText(s string) string {
+	if secretmask.Enabled() {
+		s, _ = secretmask.Mask(s)
+	}
+	return CleanText(s)
+}
+
 // UpdateAgentRunLog replaces the run's streamed log.
 func UpdateAgentRunLog(runID, fullLog string) error {
 	if DB == nil {
 		return gorm.ErrInvalidDB
 	}
-	return DB.Model(&AgentRun{}).Where("run_id = ?", runID).Update("full_log", CleanText(fullLog)).Error
+	return DB.Model(&AgentRun{}).Where("run_id = ?", runID).Update("full_log", RunText(fullLog)).Error
 }
 
 // AgentRunResult is the agent work a finished run stores.
@@ -266,8 +280,8 @@ func FinishAgentRun(db *gorm.DB, runID string, result AgentRunResult) error {
 	now := time.Now()
 	return db.Model(&AgentRun{}).Where("run_id = ?", runID).Updates(map[string]any{
 		"session_id": result.SessionID,
-		"full_log":   CleanText(result.FullLog),
-		"response":   CleanText(result.Response),
+		"full_log":   RunText(result.FullLog),
+		"response":   RunText(result.Response),
 		"status": gorm.Expr("CASE WHEN status = ? THEN ? ELSE status END",
 			string(AgentRunStatusRunning), string(terminal)),
 		"completed_at": gorm.Expr("COALESCE(completed_at, ?)", now),
@@ -342,7 +356,7 @@ func CompleteAgentRun(runID string, metrics AgentRunMetrics, outcome string) err
 // which stores the error answer with FinishAgentRun(Failed: true).
 func FailAgentRun(runID, errorMessage string) error {
 	return recordAgentRunEnd(runID, map[string]any{
-		"error_message": CleanText(errorMessage),
+		"error_message": RunText(errorMessage),
 	})
 }
 

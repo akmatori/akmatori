@@ -842,6 +842,14 @@ describe("AgentRunner", () => {
       expect(mockSession.prompt).toHaveBeenCalledWith("Check memory usage");
     });
 
+    it("masks secrets in the first prompt and in a follow-up", async () => {
+      await runner.execute(makeExecuteParams({ task: "Login fails with password=hunter2" }));
+      await runner.resume(makeResumeParams({ message: "Try password=hunter2" }));
+      const prompts = mockSession.prompt.mock.calls.map((call: unknown[]) => String(call[0]));
+      expect(prompts[0]).toMatch(/^Login fails with password=\[MASKED:password#[0-9a-f]{6}\]$/);
+      expect(prompts[1]).toMatch(/^Try password=\[MASKED:password#[0-9a-f]{6}\]$/);
+    });
+
     it("should return ExecuteResult with session_id and response", async () => {
       const result = await runner.execute(makeExecuteParams());
 
@@ -2080,8 +2088,8 @@ describe("codemode spike flag", () => {
     const names = opts.customTools.map((t: any) => t.name);
     expect(names).not.toContain("gateway_fetch");
     const loaderArgs = (DefaultResourceLoader as any).mock.calls.at(-1)[0];
-    // Only the always-on tool output limit.
-    expect(loaderArgs.extensionFactories).toHaveLength(1);
+    // Only the always-on tool output limit and secret masking.
+    expect(loaderArgs.extensionFactories).toHaveLength(2);
     const settingsArgs = (SettingsManager.inMemory as any).mock.calls.at(-1)[0];
     expect(settingsArgs.defaultTools).toBeUndefined();
     const gatewayCall = opts.customTools.find((t: any) => t.name === "gateway_call");
@@ -2101,8 +2109,8 @@ describe("codemode spike flag", () => {
     expect(opts.customTools).toHaveLength(7);
     expect(createCodemodeExtension).toHaveBeenCalledWith({ mode: "on", models: false });
     const loaderArgs = (DefaultResourceLoader as any).mock.calls.at(-1)[0];
-    expect(loaderArgs.extensionFactories).toHaveLength(2);
-    expect(loaderArgs.extensionFactories[1]).toEqual({ __codemodeFactory: true, opts: { mode: "on", models: false } });
+    expect(loaderArgs.extensionFactories).toHaveLength(3);
+    expect(loaderArgs.extensionFactories[2]).toEqual({ __codemodeFactory: true, opts: { mode: "on", models: false } });
     const settingsArgs = (SettingsManager.inMemory as any).mock.calls.at(-1)[0];
     expect(settingsArgs.defaultTools).toEqual(["+codemode"]);
     const gatewayCall = opts.customTools.find((t: any) => t.name === "gateway_call");

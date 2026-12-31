@@ -123,5 +123,10 @@ describe("describeLLM / shortError", () => {
   it("keeps the error on one short line", () => {
     expect(shortError("a\n  b")).toBe("a b");
     expect(shortError("x".repeat(500)).length).toBe(200);
+    // A secret near the cut: masked whole or left out, never a part of a mark.
+    for (let length = 150; length < 200; length++) {
+      const error = shortError(`${"x".repeat(length)} password=hunter2&Kq9 rejected by the provider`);
+      expect(error).toMatch(/^x+ ?(?:password=?|p[a-z]*)?(?:\[MASKED:password#[0-9a-f]{6}\][^[]*)?…?$/);
+    }
   });
 });

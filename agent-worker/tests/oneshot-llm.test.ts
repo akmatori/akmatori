@@ -86,6 +86,19 @@ describe("runOneshotLLM", () => {
     expect(completeMock).toHaveBeenCalledTimes(1);
   });
 
+  it("masks secrets in both prompts", async () => {
+    completeMock.mockResolvedValue(assistantText("ok"));
+    await runOneshotLLM({
+      requestId: "req-mask",
+      system: "Example: password=hunter2",
+      user: "Alert text: password=hunter2",
+      llmSettings: validSettings,
+    });
+    const sent = JSON.stringify(completeMock.mock.calls[0][1]);
+    expect(sent).not.toContain("hunter2");
+    expect(sent.match(/\[MASKED:password#[0-9a-f]{6}\]/g)).toHaveLength(2);
+  });
+
   it("sends a model missing from the catalog to its provider's endpoint, not OpenAI", async () => {
     completeMock.mockResolvedValue(assistantText("ok"));
 

@@ -3,6 +3,7 @@ import {
   formatToolArgs,
   formatToolOutput,
   extractToolText,
+  addToolUpdate,
 } from "../src/tool-output-formatter.js";
 
 // ---------------------------------------------------------------------------
@@ -208,5 +209,29 @@ describe("formatToolOutput", () => {
       { text: "same text" },
     );
     expect(result).toBe("same text");
+  });
+});
+
+describe("addToolUpdate", () => {
+  const run = (updates: string[], result: unknown) => {
+    const trace = { toolName: "bash", args: {}, updates: [] as string[] };
+    for (const update of updates) addToolUpdate(trace, update);
+    return formatToolOutput(trace.updates, result);
+  };
+
+  it("drops a line that was cut in the middle when it comes again in full", () => {
+    expect(run(["a\npassword=hun", "a\npassword=hunter2\nb"], "a\npassword=hunter2\nb\nc")).toBe(
+      "a\na\npassword=hunter2\na\npassword=hunter2\nb\nc",
+    );
+  });
+
+  it("drops the cut line when the final result shows a mark instead", () => {
+    expect(run(["a\npassword=hun"], "a\npassword=[MASKED:password#1f3a9c]")).toBe(
+      "a\na\npassword=[MASKED:password#1f3a9c]",
+    );
+  });
+
+  it("keeps a last line that never comes again", () => {
+    expect(run(["50%", "80%"], "done")).toBe("50%\n80%\ndone");
   });
 });

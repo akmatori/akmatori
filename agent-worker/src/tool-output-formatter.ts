@@ -15,6 +15,28 @@ export interface ToolExecutionTrace {
   updates: string[];
 }
 
+/**
+ * Add a partial output to the trace. A partial output can end in the middle of
+ * a line, and half a token has no known format, so it would reach the log
+ * unmasked. The cut line is dropped as soon as a later text has it in full.
+ */
+export function addToolUpdate(trace: ToolExecutionTrace, text: string): void {
+  if (!text) return;
+  dropCutLine(trace.updates, text);
+  trace.updates.push(text);
+}
+
+function dropCutLine(updates: string[], later: string): void {
+  const last = updates[updates.length - 1];
+  if (last === undefined) return;
+  const lineStart = last.lastIndexOf("\n") + 1;
+  const cut = last.slice(lineStart);
+  // The final result is masked already: a mark may stand for the cut part.
+  if (cut !== "" && (later.includes(cut) || later.includes("[MASKED:"))) {
+    updates[updates.length - 1] = last.slice(0, lineStart);
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -45,13 +67,15 @@ export function formatToolArgs(args: unknown): string {
  */
 export function formatToolOutput(updates: string[], result: unknown): string {
   const parts: string[] = [];
+  const resultText = extractToolText(result).trim();
+  const complete = [...updates];
+  if (resultText) dropCutLine(complete, resultText);
 
-  for (const update of updates) {
+  for (const update of complete) {
     const trimmed = update.trim();
     if (trimmed) parts.push(trimmed);
   }
 
-  const resultText = extractToolText(result).trim();
   if (resultText) {
     parts.push(resultText);
   } else if (result && typeof result === "object") {

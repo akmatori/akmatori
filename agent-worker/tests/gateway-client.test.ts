@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
 import { GatewayClient, GatewayError, buildSmartPreview } from "../src/gateway-client.js";
+import { maskText, maskValue } from "../src/secret-mask.js";
 
 // ---------------------------------------------------------------------------
 // Mock HTTP server helpers
@@ -217,6 +218,22 @@ describe("GatewayClient", () => {
         const result = await client.call("tool.small", {});
         expect(result.data).toEqual(smallData);
         expect(result.outputFile).toBeUndefined();
+      } finally {
+        mock.server.close();
+      }
+    });
+
+    it("masks secrets in the preview of a large response, not in the file", async () => {
+      const data = [{ name: "DB_PASSWORD", value: "hunter2" }, ...Array.from({ length: 5000 }, () => "df -h")];
+      const mock = await createMockGateway(() =>
+        jsonRpcSuccess({ content: [{ type: "text", text: JSON.stringify(data) }] }),
+      );
+      try {
+        const client = new GatewayClient({ gatewayUrl: mock.url, incidentId: "inc-1", workDir: tmpDir });
+        const result = await client.call("tool.large", {});
+        expect(result.data).toContain("[MASKED:password#");
+        expect(result.data).not.toContain("hunter2");
+        expect(fs.readFileSync(result.outputFile!, "utf-8")).toBe(JSON.stringify(data));
       } finally {
         mock.server.close();
       }
@@ -863,6 +880,18 @@ describe("buildSmartPreview", () => {
   it("handles empty object", () => {
     const result = buildSmartPreview(ser({}), OUTPUT_FILE);
     expect(result).toContain("Object with 0 top-level key(s)");
+  });
+
+  it("never cuts a mark, so that the next pass gives no wrong code", () => {
+    for (let pad = 0; pad < 260; pad++) {
+      const text = `${"x".repeat(pad)} password=hunter2xyz9Q user=app`;
+      const secret = { kind: "Secret", metadata: { name: "x".repeat(pad) }, data: { pw: "aHVudGVyMnh5ejlR" } };
+      for (const payload of [[text], [{ text }, { a: 1 }], { text, password: "hunter2xyz9Q" }, [secret, { apiVersion: "v1" }]]) {
+        const preview = buildSmartPreview(JSON.stringify(maskValue(payload)), OUTPUT_FILE);
+        expect(maskText(preview)).toBe(preview);
+        expect(preview).not.toMatch(/\[MASKED?(?![\w:])|\[MASKED:[^\]\n]*\n/);
+      }
+    }
   });
 
   it("always appends the execute_script tip", () => {

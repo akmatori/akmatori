@@ -83,6 +83,7 @@ spec:
           env:
             {{- include "akmatori.databaseEnv" . | nindent 12 }}
             - { name: MCP_GATEWAY_URL, value: "http://{{ include "akmatori.gatewayHost" . }}:8080" }
+            - { name: AKMATORI_MASK_SECRETS, value: {{ .Values.maskSecrets | quote }} }
             {{- with .Values.baseUrl }}
             - { name: AKMATORI_BASE_URL, value: {{ . | quote }} }
             {{- end }}

@@ -20,6 +20,7 @@ import { applyProxyConfig } from "./proxy.js";
 import { isMissingBaseUrlError, resolveModel } from "./agent-runner.js";
 import { CODEX_PROVIDER, createCodexRuntime, isCodexAuthError, resolveCodexAccessToken } from "./codex-auth.js";
 import { createSamplingPayloadHook } from "./sampling.js";
+import { maskText } from "./secret-mask.js";
 import {
   emptyStopFailure,
   isFallbackEligibleError,
@@ -153,13 +154,13 @@ async function runOneshotBody(params: OneshotLLMParams): Promise<string> {
   const messages: Message[] = [
     {
       role: "user",
-      content: params.user,
+      content: maskText(params.user),
       timestamp: Date.now(),
     },
   ];
 
   const context: Context = {
-    ...(params.system ? { systemPrompt: params.system } : {}),
+    ...(params.system ? { systemPrompt: maskText(params.system) } : {}),
     messages,
   };
 

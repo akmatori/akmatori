@@ -10,6 +10,7 @@ import * as https from "node:https";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ToolAllowlistEntry } from "./types.js";
+import { cutMasked, maskText, maskValue } from "./secret-mask.js";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -96,7 +97,7 @@ export function buildSmartPreview(serialized: string, outputFile: string): strin
   try {
     parsed = JSON.parse(serialized);
   } catch {
-    return serialized.slice(0, 1024) + `\n\n... [truncated]` + tip;
+    return cutMasked(serialized, 1024) + `\n\n... [truncated]` + tip;
   }
 
   // Prometheus envelope ({ resultType, result: [] })
@@ -126,7 +127,7 @@ export function buildSmartPreview(serialized: string, outputFile: string): strin
 
     const sampleLines = prom.result.slice(0, 3).map((item, idx) => {
       const metricStr = JSON.stringify(item.metric ?? {});
-      return `  [${idx}] metric: ${metricStr.slice(0, 200)}`;
+      return `  [${idx}] metric: ${cutMasked(metricStr, 200)}`;
     });
 
     const lines: string[] = [
@@ -144,7 +145,7 @@ export function buildSmartPreview(serialized: string, outputFile: string): strin
     const count = parsed.length;
     const sampleLines = (parsed as unknown[]).slice(0, 3).map((item, idx) => {
       const str = JSON.stringify(item);
-      return `  [${idx}] ${str.slice(0, 200)}`;
+      return `  [${idx}] ${cutMasked(str, 200)}`;
     });
     const lines: string[] = [
       `Array with ${count} item(s):`,
@@ -164,7 +165,7 @@ export function buildSmartPreview(serialized: string, outputFile: string): strin
       const val = obj[k];
       const valStr = JSON.stringify(val) ?? String(val);
       const typeLabel = Array.isArray(val) ? `array[${(val as unknown[]).length}]` : typeof val;
-      return `  ${k} (${typeLabel}): ${valStr.slice(0, 200)}`;
+      return `  ${k} (${typeLabel}): ${cutMasked(valStr, 200)}`;
     });
 
     const lines: string[] = [
@@ -174,7 +175,7 @@ export function buildSmartPreview(serialized: string, outputFile: string): strin
     return lines.join("\n") + tip;
   }
 
-  return serialized.slice(0, 1024) + `\n\n... [truncated]` + tip;
+  return cutMasked(serialized, 1024) + `\n\n... [truncated]` + tip;
 }
 
 // ---------------------------------------------------------------------------
@@ -238,7 +239,9 @@ export class GatewayClient {
       const serialized = typeof data === "string" ? data : JSON.stringify(data);
       if (!options?.inline && serialized.length >= OUTPUT_SIZE_THRESHOLD && this.workDir) {
         const outputFile = this.writeOutputFile(toolName, serialized);
-        const preview = buildSmartPreview(serialized, outputFile);
+        // The file keeps the original; the model gets a masked preview.
+        const masked = typeof data === "string" ? maskText(data) : JSON.stringify(maskValue(data));
+        const preview = buildSmartPreview(masked, outputFile);
         return { data: preview, outputFile };
       }
 
@@ -293,7 +296,7 @@ export class GatewayClient {
     try {
       parsed = JSON.parse(respBody) as Record<string, unknown>;
     } catch {
-      throw new GatewayError(-32700, `Invalid JSON response: ${respBody.slice(0, 200)}`);
+      throw new GatewayError(-32700, `Invalid JSON response: ${cutMasked(maskText(respBody), 200)}`);
     }
 
     if (parsed.error) {
@@ -391,7 +394,7 @@ export class GatewayClient {
           res.on("end", () => {
             const body = Buffer.concat(chunks).toString("utf-8");
             if (res.statusCode && res.statusCode >= 400) {
-              reject(new GatewayError(-32000, `Gateway returned HTTP ${res.statusCode}: ${body.slice(0, 200)}`));
+              reject(new GatewayError(-32000, `Gateway returned HTTP ${res.statusCode}: ${cutMasked(maskText(body), 200)}`));
               return;
             }
             resolve(body);

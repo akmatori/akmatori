@@ -55,7 +55,7 @@ dependencies), `internal/services/incident_service.go` (agent spawning, AGENTS.m
 Detailed subsystem rules live in `.claude/rules/` and load automatically when you touch the matching
 files: `agent-runs`, `alerts-correlation-and-monitor`, `connectors`, `cron-and-root-skills`, `events`, `formatting-rules`,
 `memory-and-runbooks`, `messaging-channels-slack`, `mcp-gateway-tools`, `oneshot-llm`, `proposals`,
-`agent-worker-pi-sdk`, `tool-authorization`.
+`agent-worker-pi-sdk`, `tool-authorization`, `secret-masking`.
 
 ## Code Patterns
 
