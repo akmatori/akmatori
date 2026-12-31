@@ -128,6 +128,33 @@ rows (mirror models in `database/models_messaging.go`); nothing is configured tw
   `tool-authorization` rule). `connected-tools/SKILL.md` gets a `## telegram` section while the
   tool is available; integration and channel CRUD re-render it
 
+## Write switches (Grafana, PagerDuty, Catchpoint)
+
+`grafana_allow_writes`, `pagerduty_allow_writes` and `catchpoint_allow_writes` turn on the tools that
+change something outside Akmatori. Operator docs: `docs/connector-writes.md`.
+
+| Setting | Tools |
+|---|---|
+| `grafana_allow_writes` | `silence_alert`, `create_annotation` |
+| `pagerduty_allow_writes` | `acknowledge_incident`, `resolve_incident`, `reassign_incident`, `add_incident_note`, `send_event` |
+| `catchpoint_allow_writes` | `acknowledge_alerts`, `run_instant_test` |
+
+- a missing setting means off; no migration turns it on. Only the JSON boolean `true` is on
+- every write goes through `verifyWriteGate`: it reads the connector from the database on each call
+  (never from the 5-minute config cache), refuses when it can't, and returns the config of the same
+  row. Use that config for the request, not `getConfig`, or a write can go to another connector
+  than the one that was checked. Unlike Jira there is no fallback to the cached config when
+  `database.DB` is nil; tests use `internal/database/dbtest`
+- `send_event` is gated like the others, although it uses the routing key of the call and not the
+  connector's token
+- a new tool of these connectors goes into one of the two lists in `tools/connector_writes_test.go`
+  (`TestConnectorWrites_EveryToolIsListed` fails otherwise)
+- the API side is `internal/services/connector_writes.go`: the rule in `connected-tools/SKILL.md`
+  (write examples only while the switch is on) and the warning at start that names the enabled
+  connectors with the switch off
+- not covered: an external MCP server can do whatever it offers, and `query_data_source` passes SQL
+  on, which can write if the database user may. Both need read-only credentials
+
 ## SSH host document (/etc/agents)
 
 `tools/ssh/host_document.go`. On the first command of a scope (`X-Incident-ID`) on a host,

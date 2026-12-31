@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akmatori/mcp-gateway/internal/database"
+	"github.com/akmatori/mcp-gateway/internal/database/dbtest"
 	"github.com/akmatori/mcp-gateway/internal/ratelimit"
 )
 
@@ -43,6 +45,10 @@ func newTestTool(t *testing.T, handler http.HandlerFunc) (*GrafanaTool, *httptes
 	}
 	// Pre-populate config cache so getConfig doesn't hit the database
 	tool.configCache.Set(configCacheKey("test-incident"), config)
+	// Write operations read the connector from the database.
+	dbtest.AddConnector(t, dbtest.Open(t), "grafana", "prod-grafana", database.JSONB{
+		"grafana_url": server.URL, "grafana_api_token": "test-token", "grafana_allow_writes": true,
+	})
 
 	t.Cleanup(func() {
 		tool.Stop()

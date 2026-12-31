@@ -138,13 +138,23 @@ func (t *CatchpointTool) getConfig(ctx context.Context, incidentID string, logic
 		return nil, fmt.Errorf("failed to get Catchpoint credentials: %w", err)
 	}
 
+	config := t.buildConfig(ctx, creds.Settings)
+
+	// Cache the config
+	t.configCache.Set(cacheKey, config)
+	t.logger.Printf("Config cached for key %s", cacheKey)
+
+	return config, nil
+}
+
+// buildConfig turns the stored connector settings into a config. getConfig and
+// verifyWriteGate share it.
+func (t *CatchpointTool) buildConfig(ctx context.Context, settings map[string]interface{}) *CatchpointConfig {
 	config := &CatchpointConfig{
 		URL:       "https://io.catchpoint.com/api",
 		VerifySSL: true,
 		Timeout:   30,
 	}
-
-	settings := creds.Settings
 
 	if u, ok := settings["catchpoint_url"].(string); ok {
 		config.URL = strings.TrimSuffix(u, "/")
@@ -171,11 +181,27 @@ func (t *CatchpointTool) getConfig(ctx context.Context, incidentID string, logic
 		config.ProxyURL = proxySettings.ProxyURL
 	}
 
-	// Cache the config
-	t.configCache.Set(cacheKey, config)
-	t.logger.Printf("Config cached for key %s", cacheKey)
+	return config
+}
 
-	return config, nil
+// verifyWriteGate returns the config for a write, or an error when the operator
+// has not turned on catchpoint_allow_writes. It reads the connector from the database
+// on every call and not from the 5-minute config cache, so turning the switch
+// off works for the next call. The config comes from the same row as the switch:
+// a write can't go to another connector than the one that was checked. A missing
+// setting means off, and a setting that can't be read refuses the call.
+func (t *CatchpointTool) verifyWriteGate(ctx context.Context, incidentID, logicalName string) (*CatchpointConfig, error) {
+	if database.DB == nil {
+		return nil, fmt.Errorf("could not read catchpoint_allow_writes of the Catchpoint connector, so nothing was sent: no database connection")
+	}
+	creds, err := database.ResolveToolCredentials(ctx, incidentID, "catchpoint", nil, logicalName)
+	if err != nil {
+		return nil, fmt.Errorf("could not read catchpoint_allow_writes of the Catchpoint connector, so nothing was sent: %w", err)
+	}
+	if allowed, _ := creds.Settings["catchpoint_allow_writes"].(bool); !allowed {
+		return nil, fmt.Errorf("write operations are off for the Catchpoint connector %q (catchpoint_allow_writes), so nothing was sent; do not retry, put the action you suggest into your report instead", creds.ToolName)
+	}
+	return t.buildConfig(ctx, creds.Settings), nil
 }
 
 // getCachedProxySettings fetches proxy settings with caching
@@ -618,7 +644,7 @@ func (t *CatchpointTool) AcknowledgeAlerts(ctx context.Context, incidentID strin
 		return "", fmt.Errorf("failed to marshal request body: %w", err)
 	}
 
-	config, err := t.getConfig(ctx, incidentID, logicalName)
+	config, err := t.verifyWriteGate(ctx, incidentID, logicalName)
 	if err != nil {
 		return "", err
 	}
@@ -642,7 +668,7 @@ func (t *CatchpointTool) RunInstantTest(ctx context.Context, incidentID string, 
 
 	path := fmt.Sprintf("/v4/instanttests/%s", url.PathEscape(testID))
 
-	config, err := t.getConfig(ctx, incidentID, logicalName)
+	config, err := t.verifyWriteGate(ctx, incidentID, logicalName)
 	if err != nil {
 		return "", err
 	}

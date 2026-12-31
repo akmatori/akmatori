@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/akmatori/mcp-gateway/internal/database"
+	"github.com/akmatori/mcp-gateway/internal/database/dbtest"
 	"github.com/akmatori/mcp-gateway/internal/ratelimit"
 )
 
@@ -981,6 +983,10 @@ func newTestToolWithHeaders(t *testing.T, handler http.HandlerFunc) (*PagerDutyT
 		Timeout:   5,
 	}
 	tool.configCache.Set(configCacheKey("test-incident"), config)
+	// Write operations read the connector from the database.
+	dbtest.AddConnector(t, dbtest.Open(t), "pagerduty", "prod-pagerduty", database.JSONB{
+		"pagerduty_url": server.URL, "pagerduty_api_token": "test-token", "pagerduty_allow_writes": true,
+	})
 
 	t.Cleanup(func() {
 		tool.Stop()
@@ -2222,13 +2228,11 @@ func TestSendEvent_UsesFixedEventsAPIURL(t *testing.T) {
 	overrideEventsURL(t, server.URL)
 
 	tool := NewPagerDutyTool(testLogger(), nil)
-	config := &PagerDutyConfig{
-		URL:       "http://should-not-be-used-for-events",
-		APIToken:  "test-token",
-		VerifySSL: true,
-		Timeout:   5,
-	}
-	tool.configCache.Set(configCacheKey("test-incident"), config)
+	dbtest.AddConnector(t, dbtest.Open(t), "pagerduty", "prod-pagerduty", database.JSONB{
+		"pagerduty_url":          "http://should-not-be-used-for-events",
+		"pagerduty_api_token":    "test-token",
+		"pagerduty_allow_writes": true,
+	})
 	defer tool.Stop()
 
 	args := map[string]interface{}{

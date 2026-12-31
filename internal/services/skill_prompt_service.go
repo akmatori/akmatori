@@ -608,7 +608,7 @@ gateway_call("postgresql.get_database_stats", {}, "%s")
 - `+"`create_annotation`"+` **(write)**: text* | dashboard_id, panel_id, tags, time, time_end
 - `+"`get_annotations`"+`: from, to, dashboard_id, panel_id, tags, limit, type
 (* = required)
-**(write)** marks methods that mutate state — only call after confirming intent.
+%s
 
 Usage (via gateway_call):
 `+"```"+`
@@ -621,8 +621,13 @@ gateway_call("grafana.query_loki", {"datasource_uid": "loki-uid", "expr": "{app=
 gateway_call("grafana.get_alert_rules", {}, "%s")
 gateway_call("grafana.get_alert_instances", {"active": true}, "%s")
 `+"```"+`
-`, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName)
+`, writeMethodsRule(tool), logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName)
 	case "catchpoint":
+		writeExample := ""
+		if connectorWritesAllowed(tool) {
+			writeExample = fmt.Sprintf(`
+gateway_call("catchpoint.acknowledge_alerts", {"alert_ids": "12345", "action": "acknowledge"}, "%s")`, logicalName)
+		}
 		return fmt.Sprintf(`
 **Parameters:**
 - `+"`get_alerts`"+`: severity, start_time, end_time, test_ids, page_number, page_size
@@ -638,7 +643,7 @@ gateway_call("grafana.get_alert_instances", {"active": true}, "%s")
 - `+"`acknowledge_alerts`"+` **(write)**: alert_ids*, action* | assignee — `+"`assignee`"+` is required when `+"`action=\"assign\"`"+`
 - `+"`run_instant_test`"+` **(write)**: test_id*
 (* = required)
-**(write)** marks methods that mutate state — only call after confirming intent.
+%s
 
 Usage (via gateway_call):
 `+"```"+`
@@ -648,11 +653,17 @@ gateway_call("catchpoint.get_tests", {}, "%s")
 gateway_call("catchpoint.get_test_performance", {"test_ids": "12345", "metrics": "response_time,availability"}, "%s")
 gateway_call("catchpoint.get_test_errors", {"test_ids": "12345"}, "%s")
 gateway_call("catchpoint.get_internet_outages", {"country": "US"}, "%s")
-gateway_call("catchpoint.get_nodes", {}, "%s")
-gateway_call("catchpoint.acknowledge_alerts", {"alert_ids": "12345", "action": "acknowledge"}, "%s")
+gateway_call("catchpoint.get_nodes", {}, "%s")%s
 `+"```"+`
-`, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName)
+`, writeMethodsRule(tool), logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, writeExample)
 	case "pagerduty":
+		writeExamples := ""
+		if connectorWritesAllowed(tool) {
+			writeExamples = fmt.Sprintf(`
+gateway_call("pagerduty.acknowledge_incident", {"incident_id": "PABC123", "requester_email": "oncall@example.com"}, "%s")
+gateway_call("pagerduty.add_incident_note", {"incident_id": "PABC123", "requester_email": "oncall@example.com", "content": "Investigating elevated 5xx rate"}, "%s")
+gateway_call("pagerduty.send_event", {"routing_key": "R0UTINGKEY", "event_action": "trigger", "summary": "Disk usage > 90%%", "severity": "warning"}, "%s")`, logicalName, logicalName, logicalName)
+		}
 		return fmt.Sprintf(`
 **Parameters:**
 - `+"`get_incidents`"+`: statuses, urgencies, service_ids, since, until, sort_by, limit, offset
@@ -669,7 +680,7 @@ gateway_call("catchpoint.acknowledge_alerts", {"alert_ids": "12345", "action": "
 - `+"`add_incident_note`"+` **(write)**: incident_id*, requester_email*, content*
 - `+"`send_event`"+` **(write)**: routing_key*, event_action* | dedup_key, summary, severity, source, component, group, class, custom_details — `+"`summary`"+` is required when `+"`event_action=\"trigger\"`"+`; `+"`dedup_key`"+` is required when `+"`event_action=\"acknowledge\"`"+` or `+"`\"resolve\"`"+`
 (* = required)
-**(write)** marks methods that mutate state — only call after confirming intent.
+%s
 
 Usage (via gateway_call):
 `+"```"+`
@@ -677,12 +688,9 @@ gateway_call("pagerduty.get_incidents", {"statuses": "triggered,acknowledged"}, 
 gateway_call("pagerduty.get_incident", {"incident_id": "PABC123"}, "%s")
 gateway_call("pagerduty.get_incident_notes", {"incident_id": "PABC123"}, "%s")
 gateway_call("pagerduty.get_services", {"query": "api"}, "%s")
-gateway_call("pagerduty.get_on_calls", {"escalation_policy_ids": "PXYZ987"}, "%s")
-gateway_call("pagerduty.acknowledge_incident", {"incident_id": "PABC123", "requester_email": "oncall@example.com"}, "%s")
-gateway_call("pagerduty.add_incident_note", {"incident_id": "PABC123", "requester_email": "oncall@example.com", "content": "Investigating elevated 5xx rate"}, "%s")
-gateway_call("pagerduty.send_event", {"routing_key": "R0UTINGKEY", "event_action": "trigger", "summary": "Disk usage > 90%%", "severity": "warning"}, "%s")
+gateway_call("pagerduty.get_on_calls", {"escalation_policy_ids": "PXYZ987"}, "%s")%s
 `+"```"+`
-`, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName, logicalName)
+`, writeMethodsRule(tool), logicalName, logicalName, logicalName, logicalName, logicalName, writeExamples)
 	case "clickhouse":
 		return fmt.Sprintf(`
 **Parameters:**

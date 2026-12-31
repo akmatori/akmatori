@@ -181,6 +181,7 @@ func main() {
 		slog.Warn("failed to regenerate SKILL.md files", "err", err)
 	}
 	services.WarnRetiredKnowledgeReferences(database.GetDB(), skillService.GetSkillDir(""))
+	services.WarnConnectorWritesOff(database.GetDB())
 
 	// Initialize agent executor
 	agentExecutor := executor.NewExecutor()
