@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { useLatestRef } from '../../hooks/useLatestRef';
+import { useLLMTest } from '../../hooks/useLLMTest';
 import { Save, Plus, Trash2, Edit2, X, ChevronDown, ChevronRight } from 'lucide-react';
 import LoadingSpinner from '../LoadingSpinner';
 import ErrorMessage from '../ErrorMessage';
@@ -23,6 +24,7 @@ import {
 // Show the model filter only for long lists (OpenRouter has ~400 ids).
 const MODEL_FILTER_MIN = 50;
 import CodexAccount from './CodexAccount';
+import { LLMTestButton, LLMTestResultMessage } from './LLMTest';
 import {
   EMPTY_SAMPLING_FORM,
   SAMPLING_BOUNDS,
@@ -119,6 +121,8 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
   const [modelFilter, setModelFilter] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
+  // Every edit makes a new form object, so an old result disappears.
+  const llmTest = useLLMTest(form);
 
   const onStatusChangeRef = useLatestRef(onStatusChange);
 
@@ -260,6 +264,24 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleTest = async () => {
+    const samplingError = validateSampling(form.sampling);
+    if (samplingError) {
+      setError(samplingError);
+      return;
+    }
+    setError(null);
+    await llmTest.run({
+      id: editingId ?? undefined,
+      provider: form.provider,
+      api_key: form.apiKey && !form.apiKey.startsWith('****') ? form.apiKey : undefined,
+      model: form.model,
+      thinking_level: form.thinkingLevel,
+      base_url: form.baseUrl,
+      ...dehydrateSamplingForUpdate(form.sampling),
+    });
   };
 
   const handleDelete = async (id: number) => {
@@ -610,8 +632,21 @@ export default function LLMSettingsSection({ onStatusChange }: LLMSettingsSectio
           </div>
         )}
 
-        {/* Save / Cancel */}
-        <div className="flex items-center justify-end gap-3 pt-3 border-t border-line">
+        <LLMTestResultMessage result={llmTest.result} />
+
+        {/* Test / Save / Cancel */}
+        <div className="flex flex-wrap items-center justify-end gap-3 pt-3 border-t border-line">
+          {isCodex ? (
+            <p className="mr-auto text-xs text-fg-subtle">
+              No test for a Codex subscription: the ChatGPT account box above shows whether you are signed in.
+            </p>
+          ) : (
+            <LLMTestButton
+              testing={llmTest.testing}
+              disabled={saving || (isCreate && !form.apiKey) || (currentProvider === 'custom' && !form.baseUrl.trim())}
+              onClick={handleTest}
+            />
+          )}
           <button onClick={closeForm} className="btn btn-secondary" disabled={saving}>
             Cancel
           </button>

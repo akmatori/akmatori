@@ -1,17 +1,33 @@
 import { useState } from 'react';
 import { ArrowRight, Loader2, CheckCircle, Sparkles } from 'lucide-react';
 import { llmSettingsApi } from '../api/client';
+import { useLLMTest } from '../hooks/useLLMTest';
+import type { LLMConfig } from '../types';
+import { LLMTestButton, LLMTestResultMessage } from './settings/LLMTest';
 
 interface OnboardingWizardProps {
+  /** The active configuration, which gets the key. Without it there is no test. */
+  config?: LLMConfig;
   onComplete: () => void;
   onSkip: () => void;
 }
 
-export default function OnboardingWizard({ onComplete, onSkip }: OnboardingWizardProps) {
+export default function OnboardingWizard({ config, onComplete, onSkip }: OnboardingWizardProps) {
   const [apiKey, setApiKey] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
+  const llmTest = useLLMTest(apiKey);
+  const isCodex = config?.provider === 'openai-codex';
+
+  let hint = 'Enter an API key for your LLM provider. You can configure the provider in Settings.';
+  if (isCodex) {
+    hint = 'The active configuration uses a Codex subscription, so there is no API key to enter or test. '
+      + 'Skip this step and sign in with ChatGPT under Settings → AI models.';
+  } else if (config) {
+    hint = `The key is for "${config.name}"${config.model ? ` (${config.model})` : ''}. `
+      + 'For another provider, skip this step and open Settings → AI models.';
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -96,9 +112,21 @@ export default function OnboardingWizard({ onComplete, onSkip }: OnboardingWizar
               disabled={saving}
             />
             <p className="mt-2 text-sm text-fg-subtle">
-              Enter an API key for your LLM provider. You can configure the provider in Settings.
+              {hint}
             </p>
           </div>
+
+          <LLMTestResultMessage result={llmTest.result} />
+
+          {config && !isCodex && (
+            <div className="mb-4">
+              <LLMTestButton
+                testing={llmTest.testing}
+                disabled={!apiKey.trim() || saving}
+                onClick={() => llmTest.run({ id: config.id, api_key: apiKey.trim() })}
+              />
+            </div>
+          )}
 
           {error && (
             <div className="mb-4 p-3 bg-state-fail/10 border border-state-fail/40 rounded-lg text-sm text-state-fail">

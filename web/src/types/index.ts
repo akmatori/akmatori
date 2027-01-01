@@ -243,6 +243,16 @@ export interface UpdateLLMConfigRequest {
   max_tokens?: number | null;
 }
 
+// With an id the saved configuration is tested, with the other fields on top.
+export type TestLLMConfigRequest = Omit<UpdateLLMConfigRequest, 'name'> & { id?: number; provider?: string };
+
+export interface LLMTestResult {
+  ok: boolean;
+  /** Machine-readable, e.g. invalid_key or timeout. Only when ok is false. */
+  reason?: string;
+  message: string;
+}
+
 // Proxy Settings types
 export interface ProxyServiceConfig {
   enabled: boolean;

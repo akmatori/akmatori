@@ -19,6 +19,8 @@ import type {
   LLMSettingsListResponse,
   CreateLLMConfigRequest,
   UpdateLLMConfigRequest,
+  TestLLMConfigRequest,
+  LLMTestResult,
   ProxySettings,
   ProxySettingsUpdate,
   GeneralSettings,
@@ -381,6 +383,12 @@ export const llmSettingsApi = {
   activate: (id: number) =>
     fetchApi<LLMConfig>(`/api/settings/llm/${id}/activate`, {
       method: 'PUT',
+    }),
+
+  test: (data: TestLLMConfigRequest) =>
+    fetchApi<LLMTestResult>('/api/settings/llm/test', {
+      method: 'POST',
+      body: JSON.stringify(data),
     }),
 
   setFallback: (id: number) =>

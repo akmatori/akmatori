@@ -1,11 +1,14 @@
 import { useState, useEffect, useCallback } from 'react';
 import { llmSettingsApi } from '../api/client';
+import type { LLMConfig } from '../types';
 
 const ONBOARDING_DISMISSED_KEY = 'akmatori_onboarding_dismissed';
 
 interface SetupStatus {
   isLoading: boolean;
   isConfigured: boolean;
+  /** The configuration that investigations use. Undefined while it is not known. */
+  activeConfig?: LLMConfig;
   showOnboarding: boolean;
   dismissOnboarding: () => void;
   markComplete: () => void;
@@ -15,6 +18,7 @@ interface SetupStatus {
 export function useSetupStatus(): SetupStatus {
   const [isLoading, setIsLoading] = useState(true);
   const [isConfigured, setIsConfigured] = useState(false);
+  const [activeConfig, setActiveConfig] = useState<LLMConfig>();
   const [dismissed, setDismissed] = useState(() => {
     return localStorage.getItem(ONBOARDING_DISMISSED_KEY) === 'true';
   });
@@ -23,8 +27,9 @@ export function useSetupStatus(): SetupStatus {
     try {
       setIsLoading(true);
       const response = await llmSettingsApi.list();
-      const activeConfig = response.configs.find(c => c.id === response.active_id);
-      setIsConfigured(activeConfig?.is_configured ?? false);
+      const active = response.configs.find(c => c.id === response.active_id);
+      setActiveConfig(active);
+      setIsConfigured(active?.is_configured ?? false);
     } catch {
       // If we can't check, assume not configured
       setIsConfigured(false);
@@ -51,6 +56,7 @@ export function useSetupStatus(): SetupStatus {
   return {
     isLoading,
     isConfigured,
+    activeConfig,
     showOnboarding: !isLoading && !isConfigured && !dismissed,
     dismissOnboarding,
     markComplete,
