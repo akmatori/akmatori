@@ -112,8 +112,7 @@ jobs:
           echo "----- BEGIN FILES -----"; base64 -w 4000 out.tar.xz; echo "----- END FILES -----"
 
   demo:
-    # Off in this commit: first the build and the stand-in.
-    if: ${{ false }}
+    # The four runs that count, all from this commit. They start when the stand-in has passed.
     needs: [build, stand-in]
     name: ${{ matrix.model }} (${{ matrix.run }})
     runs-on: ubuntu-latest
